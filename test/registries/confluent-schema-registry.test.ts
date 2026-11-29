@@ -249,6 +249,52 @@ test('supports producing and consuming messages using Confluent Schema Registry 
   }
 })
 
+test('writes and reads the Confluent message indexes of ProtocolBuffers payloads', async t => {
+  const schema = `
+    syntax = "proto3";
+    package test.v1;
+    enum Color { RED = 0; }
+    message Other { string x = 1; }
+    message Datum {
+      int32 id = 1;
+      string name = 2;
+      message Inner { int32 count = 1; }
+    }
+  `
+
+  t.mock.method(globalThis, 'fetch', async () => {
+    return new Response(JSON.stringify({ schemaType: 'PROTOBUF', schema }))
+  })
+
+  let typeName = ''
+  const registry = new ConfluentSchemaRegistry<string, object, string, string>({
+    url: confluentSchemaRegistryUrl,
+    protobufTypeMapper: () => typeName
+  })
+
+  await new Promise<void>((resolve, reject) => {
+    registry.fetchSchema(1, error => (error ? reject(error) : resolve()))
+  })
+
+  const serialize = registry.getSerializers().value!
+  const deserialize = registry.getDeserializers().value!
+
+  // Magic byte and schema ID, then the message indexes ([0] is a single 0 byte), then the Protobuf message
+  const cases = [
+    { type: 'test.v1.Other', value: { x: 'a' }, hex: '00' + '00000001' + '00' + '0a0161' },
+    { type: 'test.v1.Datum', value: { id: 1, name: 'Alice' }, hex: '00' + '00000001' + '0202' + '08011205416c696365' },
+    { type: 'test.v1.Datum.Inner', value: { count: 5 }, hex: '00' + '00000001' + '040200' + '0805' }
+  ]
+
+  for (const { type, value, hex } of cases) {
+    typeName = type
+    const message = { topic: 'topic', metadata: { schemas: { value: 1 } } }
+
+    strictEqual(serialize(value, undefined, message as any)!.toString('hex'), hex)
+    deepStrictEqual(structuredClone(deserialize(Buffer.from(hex, 'hex'), undefined, message as any)), value)
+  }
+})
+
 test('supports producing and consuming messages using Confluent Schema Registry and JSON Schema', async t => {
   const topic = await createTopic(t, true)
 

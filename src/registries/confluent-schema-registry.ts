@@ -3,7 +3,7 @@ import type { Type } from 'avsc'
 import { createRequire } from 'node:module'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { type ConnectionOptions as TLSConnectionOptions } from 'node:tls'
-import type { parse, Root } from 'protobufjs'
+import type { Namespace, parse, ReflectionObject, Root, Type as ProtobufType } from 'protobufjs'
 import { type Callback } from '../apis/definitions.ts'
 import {
   type BeforeDeserializationHook,
@@ -29,7 +29,9 @@ import {
 import { type CredentialProvider } from '../network/connection.ts'
 import { EMPTY_BUFFER } from '../protocol/definitions.ts'
 import { type MessageToConsume, type MessageToProduce } from '../protocol/records.ts'
+import { Reader } from '../protocol/reader.ts'
 import { getCredential } from '../protocol/sasl/utils.ts'
+import { Writer } from '../protocol/writer.ts'
 import { AbstractSchemaRegistry } from './abstract.ts'
 
 const require = createRequire(import.meta.url)
@@ -208,6 +210,55 @@ export function trackConsumedPayloadLength (
   const metadata = (message.metadata ??= {}) as ConfluentSchemaRegistryConsumedMetadata
   metadata.lengths ??= {}
   metadata.lengths[type] = data.length
+}
+
+function isProtobufMessageType (object: ReflectionObject): object is ProtobufType {
+  return 'fields' in object
+}
+
+/*
+  In the Confluent wire format a Protobuf payload is preceded, right after the schema ID, by the position
+  of its message type inside the schema: a zigzag varint count followed by one zigzag varint index per
+  nesting level. The most common position, [0], is written as a single 0 byte.
+*/
+export function encodeProtobufMessageIndexes (type: ProtobufType): Buffer {
+  const indexes: number[] = []
+  let current = type
+
+  // Walk up through the messages the type is nested in, until the package (or the root) is reached
+  while (current.parent) {
+    const parent: Namespace = current.parent
+    indexes.unshift(parent.nestedArray.filter(isProtobufMessageType).indexOf(current))
+
+    if (!isProtobufMessageType(parent)) {
+      break
+    }
+
+    current = parent
+  }
+
+  if (indexes.length === 1 && indexes[0] === 0) {
+    return Buffer.from([0])
+  }
+
+  const writer = Writer.create().appendVarInt(indexes.length)
+  for (const index of indexes) {
+    writer.appendVarInt(index)
+  }
+
+  return writer.buffer
+}
+
+export function skipProtobufMessageIndexes (data: Buffer, offset: number): number {
+  const reader = Reader.from(data)
+  reader.position = offset
+
+  const count = reader.readVarInt()
+  for (let i = 0; i < count; i++) {
+    reader.readVarInt()
+  }
+
+  return reader.position
 }
 
 /* c8 ignore next 8 */
@@ -579,7 +630,10 @@ export class ConfluentSchemaRegistry<
         {
           const typeName = this.#protobufTypeMapper(schemaId, type, message as ConfluentSchemaRegistryMessageToProduce)
           const Type = (schema.schema as Root).lookupType(typeName)
-          encodedMessage = Buffer.from(Type.encode(Type.create(data as any)).finish())
+          encodedMessage = Buffer.concat([
+            encodeProtobufMessageIndexes(Type),
+            Type.encode(Type.create(data as any)).finish()
+          ])
         }
 
         break
@@ -665,7 +719,7 @@ export class ConfluentSchemaRegistry<
       case 'protobuf': {
         const typeName = this.#protobufTypeMapper(schemaId, type, message as MessageToConsume)
         const Type = (schema.schema as Root).lookupType(typeName)
-        return Type.decode(data.subarray(5))
+        return Type.decode(data.subarray(skipProtobufMessageIndexes(data, 5)))
       }
 
       case 'json': {

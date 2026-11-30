@@ -20,23 +20,23 @@ import type { ConnectionPool, ConnectionPoolEventPayload } from '../../network/c
 import {
   IS_CONTROL,
   IS_LOG_APPEND_TIME,
+  TimestampTypes,
   type Message,
   type MessageJSON,
   type MessageMetadata,
-  type MessageToConsume,
-  TimestampTypes
+  type MessageToConsume
 } from '../../protocol/records.ts'
 import { runAsyncSeries } from '../../registries/abstract.ts'
 import {
   kAutocommit,
-  kPendingCommitTargets,
-  kRevokingPartitions,
-  kResumeFetch,
   kDeserializationError,
-  kGetFetchNode,
   kForgetRevokedPartitions,
+  kGetFetchNode,
   kInstance,
+  kPendingCommitTargets,
   kRefreshOffsetsAndFetch,
+  kResumeFetch,
+  kRevokingPartitions,
   kUpdateCommittedOffset
 } from '../../symbols.ts'
 import { kConnections, kCreateConnectionPool, kInspect, kPrometheus } from '../base/base.ts'
@@ -87,6 +87,15 @@ export function defaultCorruptedMessageHandler (): boolean {
 type MessageToConsumeWithDeserializationError = MessageToConsume & {
   [kDeserializationError]?: MessageDeserializationError
 }
+
+// The arguments of a #pushRecords call whose delivery was suspended by backpressure
+type FetchResidual = [
+  metadata: ClusterMetadata,
+  topicIds: Map<string, string>,
+  response: FetchResponse,
+  requestedOffsets: Map<string, bigint>,
+  offsetsEpoch: number
+]
 
 /*
   The messages which are pushed to the stream.
@@ -265,6 +274,7 @@ export class MessagesStream<
   #commitWaiters: Map<string, Array<{ offset: bigint; callback: Callback<void> }>>
   #partitionsEpochs: Map<string, number>
   #inflightNodes: Map<number, { startedAt: number }>
+  #residuals: FetchResidual[]
   #keyDeserializer: DeserializerWithHeaders<Key, HeaderKey, HeaderValue>
   #valueDeserializer: DeserializerWithHeaders<Value, HeaderKey, HeaderValue>
   #headerKeyDeserializer: Deserializer<HeaderKey>
@@ -376,6 +386,7 @@ export class MessagesStream<
     this.#batchSize = batchSize
     this.#topics = structuredClone(options.topics)
     this.#inflightNodes = new Map()
+    this.#residuals = []
     this.#keyDeserializer =
       deserializers?.key ?? (noopDeserializer as DeserializerWithHeaders<Key, HeaderKey, HeaderValue>)
     this.#valueDeserializer =
@@ -440,7 +451,7 @@ export class MessagesStream<
     } else if (beforeDeserialization) {
       this.#pushRecordsOperation = this.#beforeDeserialization.bind(this, beforeDeserialization)
     } else {
-      this.#pushRecordsOperation = this.#pushRecords.bind(this)
+      this.#pushRecordsOperation = this.#deliver.bind(this)
     }
 
     // Restore offsets
@@ -537,6 +548,7 @@ export class MessagesStream<
     }
 
     this.#closed = true
+    this.#residuals = []
     this.push(null)
 
     if (this.#autocommitInterval) {
@@ -739,6 +751,8 @@ export class MessagesStream<
   }
 
   _destroy (error: Error | null, callback: (error?: Error | null) => void): void {
+    this.#residuals = []
+
     if (this.#autocommitInterval) {
       clearInterval(this.#autocommitInterval)
     }
@@ -778,6 +792,25 @@ export class MessagesStream<
 
     // No need to fetch if nobody is consuming the data
     if (this.readableFlowing === null || this.#paused || this.#refreshOffsetsInflight || this.#refreshOffsetsPending) {
+      return
+    }
+
+    /*
+      Resume a suspended delivery, in order, before fetching anything new. When it completes, #pushRecords
+      schedules the next fetch if the queue still has room. A refresh or a revocation invalidates the residuals.
+    */
+    while (this.#residuals.length > 0) {
+      const residual = this.#residuals[0]
+
+      if (residual[4] !== this.#offsetsEpoch) {
+        this.#residuals.shift()
+        continue
+      }
+
+      if (!this.#pushRecords(...residual)) {
+        this.#residuals.shift()
+      }
+
       return
     }
 
@@ -1089,9 +1122,9 @@ export class MessagesStream<
     response: FetchResponse,
     requestedOffsets: Map<string, bigint>,
     offsetsEpoch: number
-  ) {
+  ): boolean {
     if (offsetsEpoch !== this.#offsetsEpoch || this.#maxFetchesReached()) {
-      return
+      return false
     }
 
     const autocommit = this.#autocommitEnabled
@@ -1158,25 +1191,11 @@ export class MessagesStream<
 
           this.#partitionsEpochs.set(key, leaderEpoch)
 
-          // Track offsets
-          if (batch === recordsBatches[recordsBatches.length - 1]) {
-            // Track the last read offset
-            const lastOffset = batch.firstOffset + BigInt(batch.lastOffsetDelta)
-            this.#offsetsToFetch.set(key, lastOffset + 1n)
-
-            // Autocommit if needed
-            if (autocommit && !batchSize) {
-              this.#offsetsToCommit.set(key, {
-                topic,
-                partition,
-                offset: lastOffset + 1n,
-                leaderEpoch
-              })
-            }
-          }
-
-          // Filter control markers
-          if (batch.attributes & IS_CONTROL) {
+          // Filter control markers, and the batches already delivered before a suspension
+          if (
+            batch.attributes & IS_CONTROL ||
+            batch.firstOffset + BigInt(batch.lastOffsetDelta) < requestedOffsets.get(key)!
+          ) {
             continue
           }
 
@@ -1195,6 +1214,30 @@ export class MessagesStream<
             if (offset < requestedOffsets.get(key)!) {
               // Thi is a duplicate message, ignore it
               continue
+            }
+
+            /*
+              The queue is full: suspend before deserializing this record. The response is kept by reference and
+              requestedOffsets becomes the cursor, so that the records before this one are skipped when the
+              delivery resumes. In batch mode a partial batch keeps filling, while a full one is pushed first, with
+              this record as its commit boundary, so that no deserialized message is retained.
+            */
+            if (!canPush && (!batchSize || !pending?.length || pending.length === batchSize)) {
+              if (pending?.length) {
+                this.#pushBatch(topic, partition, leaderEpoch, pending, pendingContexts, offset)
+                if (this.#closed || this.destroyed) {
+                  return false
+                }
+              }
+
+              requestedOffsets.set(key, offset)
+              this.#offsetsToFetch.set(key, offset)
+
+              if (autocommit) {
+                this.#offsetsToCommit.set(key, { topic, partition, offset, leaderEpoch })
+              }
+
+              return true
             }
 
             if (tracing) {
@@ -1324,7 +1367,7 @@ export class MessagesStream<
                   this.destroy(
                     hookFailed ? (error as Error) : new UserError('Failed to deserialize a message.', { cause: error })
                   )
-                  return
+                  return false
                 }
               }
 
@@ -1357,14 +1400,14 @@ export class MessagesStream<
 
               if (batchSize) {
                 if (this.#closed || this.destroyed) {
-                  return
+                  return false
                 }
 
                 // The next deliverable record is the commit boundary, including any skipped offsets.
                 if (pending?.length === batchSize) {
                   canPush = this.#pushBatch(topic, partition, leaderEpoch, pending, pendingContexts, offset)
                   if (this.#closed || this.destroyed) {
-                    return
+                    return false
                   }
                   pending = []
                   pendingContexts = tracing ? [] : undefined
@@ -1393,7 +1436,7 @@ export class MessagesStream<
               }
 
               this.destroy(new UserError('Failed to process a message.', { cause: error }))
-              return
+              return false
             } finally {
               if (diagnosticContext) {
                 consumerReceivesChannel.end.publish(diagnosticContext)
@@ -1402,17 +1445,26 @@ export class MessagesStream<
           }
         }
 
-        if (batchSize && recordsBatches.length > 0) {
+        /*
+          Advance the offsets only once every record of the partition was delivered, so that a suspended
+          delivery never commits or skips the records it still retains. The last batch can be a control one.
+        */
+        if (recordsBatches.length > 0) {
+          const lastBatch = recordsBatches[recordsBatches.length - 1]
           const leaderEpoch = this.#partitionsEpochs.get(key)!
-          const offset = this.#offsetsToFetch.get(key)!
-          if (this.#closed || this.destroyed) {
-            return
-          }
+          const offset = lastBatch.firstOffset + BigInt(lastBatch.lastOffsetDelta) + 1n
+          this.#offsetsToFetch.set(key, offset)
 
-          if (pending) {
-            canPush = this.#pushBatch(topic, partition, leaderEpoch, pending, pendingContexts, offset)
+          if (batchSize) {
             if (this.#closed || this.destroyed) {
-              return
+              return false
+            }
+
+            if (pending) {
+              canPush = this.#pushBatch(topic, partition, leaderEpoch, pending, pendingContexts, offset)
+              if (this.#closed || this.destroyed) {
+                return false
+              }
             }
           }
 
@@ -1421,6 +1473,9 @@ export class MessagesStream<
             this.#offsetsToCommit.set(key, { topic, partition, offset, leaderEpoch })
           }
         }
+
+        // The partition is complete, a resumed delivery skips it
+        requestedOffsets.delete(key)
       }
     }
 
@@ -1430,7 +1485,7 @@ export class MessagesStream<
 
     if (this.#maxFetches > 0 && ++this.#fetches >= this.#maxFetches) {
       this.push(null)
-      return
+      return false
     }
 
     // Schedule the next fetch only when the readable buffer still has room.
@@ -1453,6 +1508,15 @@ export class MessagesStream<
       process.nextTick(() => {
         this.#fetch()
       })
+    }
+
+    return false
+  }
+
+  // Delivers a response, unless the delivery of a previous one is suspended: then it waits behind it.
+  #deliver (...residual: FetchResidual): void {
+    if (this.#residuals.length > 0 || this.#pushRecords(...residual)) {
+      this.#residuals.push(residual)
     }
   }
 
@@ -2042,7 +2106,7 @@ export class MessagesStream<
     }
 
     if (requests.length === 0) {
-      this.#pushRecords(metadata, topicIds, response, requestedOffsets, offsetsEpoch)
+      this.#deliver(metadata, topicIds, response, requestedOffsets, offsetsEpoch)
       return
     }
 
@@ -2084,7 +2148,7 @@ export class MessagesStream<
           return
         }
 
-        this.#pushRecords(metadata, topicIds, response, requestedOffsets, offsetsEpoch)
+        this.#deliver(metadata, topicIds, response, requestedOffsets, offsetsEpoch)
       }
     )
   }

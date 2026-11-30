@@ -39,6 +39,7 @@ import {
   type ShareConsumeOptions,
   type ShareConsumerOptions,
   type ShareDeserializationErrorContext,
+  type ShareDeserializationErrorHandler,
   type ShareMessage,
   type ShareMessagesStream,
   stringDeserializers,
@@ -2399,23 +2400,93 @@ for (const [action, type] of [
   })
 }
 
-test('a record which cannot be deserialized should fail the stream when the handler says so', async t => {
+test('in explicit mode, a message should be acknowledged from its data event', async t => {
   const consumer = createShareConsumer(t)
-  mockShareNetwork(consumer, {
-    fetch: scriptedFetch(fetchResponse('topic-id', [partitionResponse(0, [recordsBatch(0n, ['a'])], [[0n, 0n, 1]])]))
+  const network = mockShareNetwork(consumer, {
+    fetch: scriptedFetch(
+      fetchResponse('topic-id', [partitionResponse(0, [recordsBatch(0n, ['a', 'b'])], [[0n, 1n, 1]])]),
+      null
+    )
   })
 
+  const stream = await consumer.consume({ topics: ['topic'], acknowledgementMode: 'explicit' })
+  stream.on('data', message => message.acknowledge(message.value === 'a' ? 'accept' : 'reject'))
+
+  await waitFor(() => ok(acknowledgedOffsets(network.fetches).size === 2))
+  deepStrictEqual(
+    acknowledgedOffsets(network.fetches),
+    new Map([
+      [0n, [ACCEPT]],
+      [1n, [REJECT]]
+    ])
+  )
+})
+
+test('a record whose headers cannot be deserialized should only be acknowledged as the handler says', async t => {
+  const consumer = createShareConsumer(t)
+  const network = mockShareNetwork(consumer, {
+    fetch: scriptedFetch(
+      fetchResponse('topic-id', [
+        partitionResponse(0, [recordsBatch(0n, ['a'], { headers: [[Buffer.from('h'), Buffer.from('v')]] })], [
+          [0n, 1n, 1]
+        ])
+      ]),
+      null
+    )
+  })
+
+  const payloadTypes: string[] = []
   const stream = await consumer.consume({
     topics: ['topic'],
-    deserializers: failingDeserializers('a'),
-    onDeserializationError: () => 'fail'
+    deserializers: {
+      headerKey () {
+        throw new Error('Cannot deserialize.')
+      }
+    },
+    onDeserializationError ({ payloadType }) {
+      payloadTypes.push(payloadType)
+      return 'reject'
+    }
   })
 
   stream.resume()
-  const [error] = await once(stream, 'error')
-  strictEqual(error.message, 'Failed to deserialize a message.')
-  strictEqual(error.cause.message, 'Cannot deserialize.')
+
+  // The offset without a record is still a gap
+  await waitFor(() => ok(acknowledgedOffsets(network.fetches).size === 2))
+  deepStrictEqual(
+    acknowledgedOffsets(network.fetches),
+    new Map([
+      [0n, [REJECT]],
+      [1n, [GAP]]
+    ])
+  )
+  deepStrictEqual(payloadTypes, ['headerKey'])
 })
+
+for (const [returned, expected] of [
+  ['fail', 'Failed to deserialize a message.'],
+  ['a promise', 'The onDeserializationError handler must return "fail", "reject" or "release".']
+] as const) {
+  test(`a record which cannot be deserialized should fail the stream when the handler returns ${returned}`, async t => {
+    const consumer = createShareConsumer(t)
+    mockShareNetwork(consumer, {
+      fetch: scriptedFetch(fetchResponse('topic-id', [partitionResponse(0, [recordsBatch(0n, ['a'])], [[0n, 0n, 1]])]))
+    })
+
+    const stream = await consumer.consume({
+      topics: ['topic'],
+      deserializers: failingDeserializers('a'),
+      onDeserializationError: (returned === 'fail'
+        ? () => 'fail'
+        : async () => 'reject') as unknown as ShareDeserializationErrorHandler
+    })
+
+    stream.resume()
+    const [error] = await once(stream, 'error')
+    strictEqual(error.message, expected)
+    strictEqual(error.cause.message, 'Cannot deserialize.')
+  })
+}
 
 test('a deserialization error handler which throws should fail the stream', async t => {
   const consumer = createShareConsumer(t)

@@ -1008,7 +1008,13 @@ export class ShareMessagesStream<
     const type = deserializationErrorAcknowledgementTypes.get(action)
 
     if (type === undefined) {
-      this.destroy(new UserError('Failed to deserialize a message.', { cause: context.error as Error }))
+      // For instance an async handler, which returns a promise
+      const message =
+        action === ShareDeserializationErrorActions.FAIL
+          ? 'Failed to deserialize a message.'
+          : 'The onDeserializationError handler must return "fail", "reject" or "release".'
+
+      this.destroy(new UserError(message, { cause: context.error as Error }))
       return
     }
 

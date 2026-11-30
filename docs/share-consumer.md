@@ -139,8 +139,8 @@ By default a record which cannot be deserialized destroys the stream with an err
 The `onDeserializationError` option is a function which decides what to do instead. It receives a `ShareDeserializationErrorContext` with the `error`, the `payloadType` which failed (`key`, `value`, `headerKey` or `headerValue`), the raw `record`, and its `topic`, `partition`, `offset`, `timestamp` and `deliveryCount`. It returns one of the `ShareDeserializationErrorActions`:
 
 - `reject`: the record is rejected and the stream goes on with the next one.
-- `release`: the record is released and the stream goes on with the next one. The group delivers it again.
-- `fail`: the stream is destroyed with an error, as without the option.
+- `release`: the record is released and the stream goes on with the next one. The group delivers it again, until its delivery count reaches the limit.
+- `fail`: the stream is destroyed with an error, as without the option. So is any other value, like the promise of an `async` function.
 
 If the function throws, the stream is destroyed with that error. It works with both acknowledgement modes.
 

@@ -1199,8 +1199,25 @@ export class MessagesStream<
             continue
           }
 
-          // Process messages
-          for (const record of batch.records) {
+          // Find the first undelivered record without rescanning the prefix on every resume.
+          const requestedDelta = requestedOffsets.get(key)! - firstOffset
+          let start = 0
+          let end = batch.records.length
+          if (requestedDelta > 0n) {
+            while (start < end) {
+              const middle = start + Math.floor((end - start) / 2)
+              if (BigInt(batch.records[middle].offsetDelta) < requestedDelta) {
+                start = middle + 1
+              } else {
+                end = middle
+              }
+            }
+          }
+
+          // Process messages.
+          for (let index = start; index < batch.records.length; index++) {
+            const record = batch.records[index]
+
             /*
               The record was just decoded and is not shared with anything else, so it is extended in place rather
               than copied. The before-deserialization hook path already does the same.
@@ -1210,11 +1227,6 @@ export class MessagesStream<
             messageToConsume.partition = partition
 
             const offset = batch.firstOffset + BigInt(record.offsetDelta)
-
-            if (offset < requestedOffsets.get(key)!) {
-              // Thi is a duplicate message, ignore it
-              continue
-            }
 
             /*
               The queue is full: suspend before deserializing this record. The response is kept by reference and
@@ -1863,7 +1875,7 @@ export class MessagesStream<
   }
 
   #scheduleRefreshOffsetsAndFetch (destroyOnError = true) {
-    // The epoch is bumped right below, so there is nothing else to do if a position is dropped.
+    // The epoch is bumped right below, so revocations need no separate invalidation here.
     this.#forgetRevokedPartitions()
 
     // Invalidate outstanding fetches immediately, not only after restoration completes.
@@ -1935,19 +1947,19 @@ export class MessagesStream<
   // the partition is assigned back without a committed offset, and the stream silently skips
   // every record between the fallback offset and that position.
   //
-  // Returns true if any position was dropped.
+  // Returns true if any partition was revoked, regardless of the position retention mode.
   #forgetRevokedPartitions (): boolean {
-    // Only committed mode restores positions from the group, other modes keep their positions on purpose.
-    if (this.#mode !== MessagesStreamModes.COMMITTED) {
-      return false
-    }
-
     const assigned = this.#assignedPartitionKeys()
 
     let forgotten = false
     for (const key of this.#assignedPartitions) {
-      if (!assigned.has(key) && this.#offsetsToFetch.delete(key)) {
+      if (!assigned.has(key)) {
         forgotten = true
+
+        // Other modes keep their positions, but their outstanding responses must still be invalidated.
+        if (this.#mode === MessagesStreamModes.COMMITTED) {
+          this.#offsetsToFetch.delete(key)
+        }
       }
     }
 

@@ -536,7 +536,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       return callback[kCallbackPromise]
     }
 
-    options.acks ??= idempotent ? ProduceAcks.ALL : ProduceAcks.LEADER
+    options.acks ??= idempotent ? ProduceAcks.ALL : (this[kOptions].acks ?? ProduceAcks.LEADER)
 
     const sendTimeout = this.#transaction ? undefined : (options.sendTimeout ?? this[kOptions].sendTimeout)
 

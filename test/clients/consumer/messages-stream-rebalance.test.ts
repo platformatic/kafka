@@ -1,4 +1,4 @@
-import { deepStrictEqual, strictEqual } from 'node:assert'
+import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import { EventEmitter, once } from 'node:events'
 import { test, type TestContext } from 'node:test'
 import type { CallbackWithPromise } from '../../../src/apis/callbacks.ts'
@@ -1409,6 +1409,109 @@ async function refresh (stream: MessagesStream<unknown, unknown, unknown, unknow
   const restored = once(stream, 'offsets')
   stream[kRefreshOffsetsAndFetch]()
   await restored
+}
+
+test('should resume a large sparse batch without rescanning delivered records', { timeout: 5_000 }, async t => {
+  const consumer = createOffsetRefreshConsumerMock()
+  const total = 256
+  const batch = createRecordsBatch(
+    0n,
+    Array.from({ length: total }, (_, i) => String(i))
+  )
+  let inspected = 0
+  batch.lastOffsetDelta = (total - 1) * 2
+
+  for (const [index, record] of batch.records.entries()) {
+    Object.defineProperty(record, 'offsetDelta', {
+      get () {
+        inspected++
+        return index * 2
+      }
+    })
+  }
+
+  consumer.fetch = (_: object, callback: CallbackWithPromise<FetchResponse>) => {
+    const response = createFetchResponse(-1)
+    response.responses[0].partitions[0].records = [batch]
+    callback(null, response)
+  }
+  const stream = new MessagesStream(consumer, {
+    ...committedStreamOptions,
+    mode: MessagesStreamModes.EARLIEST,
+    highWaterMark: 1,
+    maxFetches: 1
+  })
+  t.after(() => stream.destroy())
+
+  const offsets: bigint[] = []
+  for await (const message of stream) {
+    offsets.push(message.offset)
+  }
+
+  deepStrictEqual(
+    offsets,
+    Array.from({ length: total }, (_, i) => BigInt(i * 2))
+  )
+  ok(inspected < total * 16, `${inspected} record offsets were inspected`)
+})
+
+for (const mode of [MessagesStreamModes.EARLIEST, MessagesStreamModes.LATEST, MessagesStreamModes.COMMITTED]) {
+  test(`should invalidate a suspended response on revocation in ${mode} mode`, { timeout: 5_000 }, async t => {
+    const consumer = createTwoPartitionUncommittedConsumerMock(() => 0n)
+    const commits: number[] = []
+    consumer.commit = (options: { offsets: Array<{ partition: number }> }, callback: CallbackWithPromise<void>) => {
+      commits.push(...options.offsets.map(offset => offset.partition))
+      callback(null)
+    }
+    let first = true
+    consumer.fetch = (_: object, callback: CallbackWithPromise<FetchResponse>) => {
+      const response = createFetchResponse(-1)
+      const partition = response.responses[0].partitions[0]
+      partition.records = [createRecordsBatch(0n, ['0', '1', '2', '3', '4'])]
+      if (first) {
+        first = false
+        response.responses[0].partitions.push({ ...partition, partitionIndex: 1 })
+      } else {
+        partition.partitionIndex = 1
+      }
+      callback(null, response)
+    }
+    const stream = new MessagesStream(consumer, {
+      ...committedStreamOptions,
+      mode,
+      highWaterMark: 1,
+      autocommit: 60_000
+    })
+    t.after(() => stream.destroy())
+
+    const readable = once(stream, 'readable')
+    stream.read(0)
+    await readable
+    strictEqual(stream.readableLength, 1)
+    await new Promise<void>((resolve, reject) => {
+      stream[kAutocommit](error => (error ? reject(error) : resolve()))
+    })
+    deepStrictEqual(commits, [0])
+    commits.length = 0
+
+    // Revocation must discard the retained response, not the already buffered message.
+    assign(consumer, stream, [1])
+    const offsets: bigint[][] = [[], []]
+    for await (const message of stream) {
+      offsets[message.partition].push(message.offset)
+      if (message.partition === 1 && message.offset === 4n) {
+        await new Promise<void>((resolve, reject) => {
+          stream[kAutocommit](error => (error ? reject(error) : resolve()))
+        })
+        break
+      }
+    }
+
+    deepStrictEqual(offsets, [[0n], [0n, 1n, 2n, 3n, 4n]])
+    ok(commits.length > 0)
+    ok(commits.every(partition => partition === 1))
+    strictEqual(stream.offsetsToFetch.get(`${topic}:0`), mode === MessagesStreamModes.COMMITTED ? undefined : 1n)
+  })
 }
 
 test(

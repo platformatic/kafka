@@ -61,7 +61,8 @@ const maxSessionEpoch = 2 ** 31 - 1
 const acknowledgementTypes = new Map<string, number>([
   [ShareAcknowledgementTypes.ACCEPT, ShareAcknowledgeTypes.ACCEPT],
   [ShareAcknowledgementTypes.RELEASE, ShareAcknowledgeTypes.RELEASE],
-  [ShareAcknowledgementTypes.REJECT, ShareAcknowledgeTypes.REJECT]
+  [ShareAcknowledgementTypes.REJECT, ShareAcknowledgeTypes.REJECT],
+  [ShareAcknowledgementTypes.RENEW, ShareAcknowledgeTypes.RENEW]
 ])
 
 const deserializationErrorAcknowledgementTypes = new Map<string, number>([
@@ -218,6 +219,8 @@ export class ShareMessagesStream<
   #deserializersUseHeaders: boolean
   #deserializationErrorHandler: ShareDeserializationErrorHandler | undefined
   #explicit: boolean
+  // Renewing needs version 2 of ShareFetch and ShareAcknowledge, which is known once the stream has fetched
+  #renewSupported: boolean
   #messageAcknowledger: MessageAcknowledger<Key, Value, HeaderKey, HeaderValue>
   #sessions: Map<number, ShareSession>
   // In the implicit acknowledgement mode, the records pushed to the stream which may still be in its buffer, in the
@@ -263,6 +266,7 @@ export class ShareMessagesStream<
       !dataOnlyDeserializers.has(this.#keyDeserializer) || !dataOnlyDeserializers.has(this.#valueDeserializer)
     this.#deserializationErrorHandler = options.onDeserializationError
     this.#explicit = options.acknowledgementMode === ShareAcknowledgementModes.EXPLICIT
+    this.#renewSupported = false
     this.#messageAcknowledger = this.#acknowledgeMessage.bind(this)
     this.#sessions = new Map()
     this.#buffered = []
@@ -488,6 +492,12 @@ export class ShareMessagesStream<
         continue
       }
 
+      // A renew cannot be sent with a fetch, so it is sent on its own before fetching again
+      if (hasRenew(session.acknowledgements)) {
+        this.#sendAcknowledgements(session)
+        continue
+      }
+
       // Sessions on brokers which no longer lead any assigned partition still send their acknowledgements
       this.#shareFetch(session, wanted ?? new Map())
     }
@@ -676,6 +686,8 @@ export class ShareMessagesStream<
         if (api!.version >= 2) {
           request.push(ShareAcquireModes.BATCH_OPTIMIZED, false)
         }
+
+        this.#renewSupported = api!.version >= 2
 
         api!(connection!, ...request, topics, forgottenTopicsData, callback)
       })
@@ -1084,8 +1096,28 @@ export class ShareMessagesStream<
       throw new UserError('The message has already been acknowledged.')
     }
 
+    // The record stays locked for the application, which still has to acknowledge it
+    if (acknowledgementType === ShareAcknowledgeTypes.RENEW) {
+      if (!this.#renewSupported) {
+        throw new UserError('The broker does not support renewing the acquisition locks.')
+      }
+
+      this.#renew(record)
+      return
+    }
+
     this.#unacknowledged.delete(message)
     this.#acknowledgeRecord(record, acknowledgementType)
+  }
+
+  // A renew cannot be sent with a fetch: it is sent right away when the session is idle, or after its request inflight
+  #renew ({ nodeId, partition, offset }: BufferedRecord): void {
+    const session = this.#sessions.get(nodeId)!
+    this.#acknowledge(session, partition, offset, offset, ShareAcknowledgeTypes.RENEW)
+
+    if (!session.inflight && !session.retryTimeout && this.#consumer.isActive()) {
+      this.#sendAcknowledgements(session)
+    }
   }
 
   #acknowledgeRecord ({ nodeId, partition, offset }: BufferedRecord, type: number): void {
@@ -1130,6 +1162,18 @@ export class ShareMessagesStream<
     type: number
   ): void {
     let pending = session.acknowledgements.get(partition.key)
+
+    if (type === ShareAcknowledgeTypes.RENEW) {
+      // A renew is useless when the record already has a pending acknowledgement, or a pending renew
+      if (pending?.ranges.some(range => range.firstOffset <= firstOffset && firstOffset <= range.lastOffset)) {
+        return
+      }
+    } else if (pending) {
+      // The other acknowledgements replace the pending renews of their records
+      pending.ranges = pending.ranges.filter(
+        range => range.type !== ShareAcknowledgeTypes.RENEW || range.firstOffset < firstOffset || range.firstOffset > lastOffset
+      )
+    }
 
     if (!pending) {
       pending = { partition, ranges: [] }
@@ -1223,7 +1267,7 @@ export class ShareMessagesStream<
 
         const request: ShareAcknowledgeRequestArguments = [this.#consumer.groupId, this.#consumer.memberId, epoch]
         if (api!.version >= 2) {
-          request.push(false)
+          request.push(hasRenew(acknowledgements))
         }
 
         api!(connection!, ...request, Array.from(topics.values()), callback)
@@ -1274,6 +1318,16 @@ export class ShareMessagesStream<
 
 function nextSessionEpoch (epoch: number): number {
   return epoch === maxSessionEpoch ? 1 : epoch + 1
+}
+
+function hasRenew (acknowledgements: Map<string, PendingAcknowledgements>): boolean {
+  for (const { ranges } of acknowledgements.values()) {
+    if (ranges.some(range => range.type === ShareAcknowledgeTypes.RENEW)) {
+      return true
+    }
+  }
+
+  return false
 }
 
 function isSessionLost (error: Error): boolean {

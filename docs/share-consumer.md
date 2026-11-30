@@ -110,6 +110,7 @@ With `acknowledgementMode: 'explicit'`, the application acknowledges each record
 - `accept` (the default): the record was processed, and it is never delivered again.
 - `release`: the record is delivered again, to this member or to another one.
 - `reject`: the record could not be processed, and it is never delivered again.
+- `renew`: the processing takes longer than the acquisition lock, so the lock is extended and the record stays with this member. The record still needs one of the other acknowledgements afterwards. It needs Apache Kafka 4.2 or later, and throws on older brokers.
 
 ```typescript
 const stream = await consumer.consume({ topics: ['jobs'], acknowledgementMode: 'explicit' })
@@ -126,7 +127,7 @@ for await (const message of stream) {
 
 `acknowledge` returns nothing: the errors of the broker are emitted with `share-consumer:acknowledgement:error`. It throws with the implicit acknowledgement mode, with an unknown type, and when the message was already acknowledged. Once the stream is closed it does nothing, since the record was released. A record which is never acknowledged stays locked until its acquisition lock expires, and is then delivered again.
 
-The acknowledgements are sent with the next fetch to the same broker, or when the stream is closed. A fetch can wait up to `maxWaitTime` on the broker, so an acknowledgement can wait as long, and so can `close()`. When the buffer is full and the stream stops fetching, the acknowledgements are sent with each heartbeat instead.
+The acknowledgements are sent with the next fetch to the same broker, or when the stream is closed. A renew cannot be sent with a fetch: it is sent on its own right away, or as soon as the fetch inflight on the same broker returns, so call it at least `maxWaitTime` before the lock expires. A fetch can wait up to `maxWaitTime` on the broker, so an acknowledgement can wait as long, and so can `close()`. When the buffer is full and the stream stops fetching, the acknowledgements are sent with each heartbeat instead.
 
 The records which are still buffered in the stream when it is closed have not reached the application: they are released, so the group delivers them again. With the explicit acknowledgement mode, so are the records which the application did not acknowledge. Their delivery count increases. Once it reaches the `group.share.delivery.count.limit` broker setting (5 by default), the record is archived and not delivered anymore.
 

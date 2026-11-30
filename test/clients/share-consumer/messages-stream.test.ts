@@ -51,7 +51,7 @@ import { IS_CONTROL, type RecordsBatch } from '../../../src/protocol/records.ts'
 import { isUnsupportedVersion, usableVersions } from '../../helpers/api-versions.ts'
 import { createAdmin, createProducer, createTopic, kafkaSingleBootstrapServers, waitFor } from '../../helpers.ts'
 
-const { ACCEPT, GAP, REJECT, RELEASE } = ShareAcknowledgeTypes
+const { ACCEPT, GAP, REJECT, RELEASE, RENEW } = ShareAcknowledgeTypes
 
 interface FetchRequest {
   broker: Broker
@@ -2255,6 +2255,109 @@ test('in explicit mode, records should only be acknowledged by the application',
   )
 })
 
+test('in explicit mode, a renew should be sent on its own right away when the session is idle', async t => {
+  const consumer = createShareConsumer(t)
+  const network = mockShareNetwork(consumer, {
+    fetch: scriptedFetch(
+      fetchResponse('topic-id', [partitionResponse(0, [recordsBatch(0n, ['a', 'b'])], [[0n, 1n, 1]])]),
+      null
+    )
+  })
+
+  // The buffer is full once a is read, so the loop stops and the session is idle
+  const stream = await consumer.consume({ topics: ['topic'], acknowledgementMode: 'explicit', highWaterMark: 1 })
+  const [a] = await read(stream, 1)
+  await sleep(50)
+  const fetches = network.fetches.length
+
+  a.acknowledge(ShareAcknowledgementTypes.RENEW)
+  await waitFor(() => ok(network.acknowledgements.length === 1))
+  deepStrictEqual(acknowledgementsOf(network.acknowledgements[0]), [[0, 0n, 0n, RENEW]])
+  deepStrictEqual(network.acknowledgements[0].extra, [true])
+  strictEqual(network.fetches.length, fetches)
+
+  // The record still needs an acknowledgement, which the heartbeats send
+  a.acknowledge('accept')
+  await waitFor(() => ok(network.acknowledgements.length === 2))
+  deepStrictEqual(acknowledgementsOf(network.acknowledgements[1]), [[0, 0n, 0n, ACCEPT]])
+  deepStrictEqual(network.acknowledgements[1].extra, [false])
+})
+
+test('in explicit mode, a renew should be sent after the fetch inflight and never with a fetch', async t => {
+  const consumer = createShareConsumer(t)
+  const network = mockShareNetwork(consumer, {
+    fetch: scriptedFetch(
+      fetchResponse('topic-id', [partitionResponse(0, [recordsBatch(0n, ['a'])], [[0n, 0n, 1]])]),
+      null,
+      null
+    )
+  })
+
+  const stream = await consumer.consume({ topics: ['topic'], acknowledgementMode: 'explicit' })
+  const [a] = await read(stream, 1)
+  stream.resume()
+  await waitFor(() => ok(network.fetches.length === 2))
+
+  a.acknowledge('renew')
+  await sleep(20)
+  strictEqual(network.acknowledgements.length, 0)
+
+  await waitFor(() => ok(network.acknowledgements.length === 1))
+  deepStrictEqual(acknowledgementsOf(network.acknowledgements[0]), [[0, 0n, 0n, RENEW]])
+  deepStrictEqual(network.acknowledgements[0].extra, [true])
+
+  // Fetching goes on, and closing releases the record which was renewed but not acknowledged
+  await waitFor(() => ok(network.fetches.length >= 3))
+  await stream.close()
+
+  ok(network.fetches.every(request => acknowledgementsOf(request).every(([, , , type]) => type !== RENEW)))
+  deepStrictEqual(acknowledgementsOf(network.acknowledgements.at(-1)!), [[0, 0n, 0n, RELEASE]])
+})
+
+test('in explicit mode, an acknowledgement should replace a pending renew, and a renew should not be repeated', async t => {
+  const consumer = createShareConsumer(t)
+  const network = mockShareNetwork(consumer, {
+    fetch: scriptedFetch(
+      fetchResponse('topic-id', [partitionResponse(0, [recordsBatch(0n, ['a', 'b'])], [[0n, 1n, 1]])]),
+      null
+    )
+  })
+
+  const stream = await consumer.consume({ topics: ['topic'], acknowledgementMode: 'explicit' })
+  const [a, b] = await read(stream, 2)
+  stream.resume()
+  await waitFor(() => ok(network.fetches.length === 2))
+
+  // Both are queued while the fetch is inflight
+  a.acknowledge('renew')
+  a.acknowledge('renew')
+  a.acknowledge('accept')
+  b.acknowledge('renew')
+  b.acknowledge('renew')
+
+  await waitFor(() => ok(network.acknowledgements.length === 1))
+  deepStrictEqual(acknowledgementsOf(network.acknowledgements[0]), [
+    [0, 0n, 0n, ACCEPT],
+    [0, 1n, 1n, RENEW]
+  ])
+  deepStrictEqual(network.acknowledgements[0].extra, [true])
+})
+
+test('renew should fail when the broker does not support it', async t => {
+  const consumer = createShareConsumer(t)
+  mockShareNetwork(consumer, {
+    fetchVersion: 1,
+    acknowledgeVersion: 1,
+    fetch: scriptedFetch(fetchResponse('topic-id', [partitionResponse(0, [recordsBatch(0n, ['a'])], [[0n, 0n, 1]])]))
+  })
+
+  const stream = await consumer.consume({ topics: ['topic'], acknowledgementMode: 'explicit' })
+  const [message] = await read(stream, 1)
+
+  throws(() => message.acknowledge('renew'), { message: 'The broker does not support renewing the acquisition locks.' })
+  message.acknowledge('accept')
+})
+
 test('acknowledge should fail in implicit mode', async t => {
   const consumer = createShareConsumer(t)
   mockShareNetwork(consumer, {
@@ -2278,7 +2381,7 @@ test('acknowledge should fail with an unknown type and when the message was alre
   const stream = await consumer.consume({ topics: ['topic'] })
   const [message] = await read(stream, 1)
 
-  throws(() => message.acknowledge('renew' as 'accept'), { message: 'Unsupported acknowledgement type "renew".' })
+  throws(() => message.acknowledge('gap' as 'accept'), { message: 'Unsupported acknowledgement type "gap".' })
   message.acknowledge('release')
   throws(() => message.acknowledge('accept'), { message: 'The message has already been acknowledged.' })
 
@@ -2509,7 +2612,7 @@ test('a deserialization error handler which throws should fail the stream', asyn
 
 // Joins a new share group on the single broker and produces the records in one batch, so that the first member
 // acquires all of them. It returns null when the broker has no share groups.
-async function joinBrokerShareGroup (t: TestContext, count: number): Promise<{
+async function joinBrokerShareGroup (t: TestContext, count: number, configs: Record<string, string> = {}): Promise<{
   topic: string
   first: ShareConsumer<string, string, string, string>
   createConsumer: () => ShareConsumer<string, string, string, string>
@@ -2550,7 +2653,12 @@ async function joinBrokerShareGroup (t: TestContext, count: number): Promise<{
             name: 'share.auto.offset.reset',
             configOperation: IncrementalAlterConfigOperationTypes.SET,
             value: 'earliest'
-          }
+          },
+          ...Object.entries(configs).map(([name, value]) => ({
+            name,
+            configOperation: IncrementalAlterConfigOperationTypes.SET,
+            value
+          }))
         ]
       }
     ]
@@ -2637,4 +2745,33 @@ test('a share consumer should acknowledge the records explicitly', async t => {
   await waitFor(() => ok(redelivered.length))
   await sleep(1500)
   deepStrictEqual(redelivered, [['value-1', 2]])
+})
+
+test('a share consumer should renew the acquisition lock of a record', async t => {
+  // 15 seconds is the shortest lock the broker accepts
+  const group = await joinBrokerShareGroup(t, 1, { 'share.record.lock.duration.ms': '15000' })
+  if (!group) {
+    return
+  }
+
+  const { topic, first, createConsumer } = group
+  const stream = await first.consume({ topics: [topic], acknowledgementMode: 'explicit' })
+  const [message] = await read(stream, 1)
+  const acquired = Date.now()
+
+  await sleep(10000)
+  message.acknowledge('renew')
+
+  // Without the renew, the record would be available again after 15 seconds
+  await sleep(acquired + 17000 - Date.now())
+  const second = createConsumer()
+  const secondStream = await second.consume({ topics: [topic] })
+  const delivered: string[] = []
+  secondStream.on('data', message => delivered.push(message.value))
+  await sleep(1500)
+
+  message.acknowledge('accept')
+  await stream.close()
+  await sleep(1000)
+  deepStrictEqual(delivered, [])
 })

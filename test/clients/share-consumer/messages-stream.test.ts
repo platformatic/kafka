@@ -2285,23 +2285,34 @@ test('in explicit mode, a renew should be sent on its own right away when the se
 
 test('in explicit mode, a renew should be sent after the fetch inflight and never with a fetch', async t => {
   const consumer = createShareConsumer(t)
+  let release: (() => void) | undefined
   const network = mockShareNetwork(consumer, {
-    fetch: scriptedFetch(
-      fetchResponse('topic-id', [partitionResponse(0, [recordsBatch(0n, ['a'])], [[0n, 0n, 1]])]),
-      null,
-      null
-    )
+    fetch (_, callback) {
+      const response =
+        network.fetches.length === 1
+          ? fetchResponse('topic-id', [partitionResponse(0, [recordsBatch(0n, ['a'])], [[0n, 0n, 1]])])
+          : emptyFetch()
+
+      // The second fetch waits on the broker until the test lets it return
+      if (network.fetches.length === 2) {
+        release = () => callback(null, response)
+        return
+      }
+
+      setTimeout(() => callback(null, response), 2)
+    }
   })
 
   const stream = await consumer.consume({ topics: ['topic'], acknowledgementMode: 'explicit' })
   const [a] = await read(stream, 1)
   stream.resume()
-  await waitFor(() => ok(network.fetches.length === 2))
+  await waitFor(() => ok(release))
 
   a.acknowledge('renew')
   await sleep(20)
   strictEqual(network.acknowledgements.length, 0)
 
+  release!()
   await waitFor(() => ok(network.acknowledgements.length === 1))
   deepStrictEqual(acknowledgementsOf(network.acknowledgements[0]), [[0, 0n, 0n, RENEW]])
   deepStrictEqual(network.acknowledgements[0].extra, [true])

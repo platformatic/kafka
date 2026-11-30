@@ -219,7 +219,8 @@ export class ShareMessagesStream<
   #deserializersUseHeaders: boolean
   #deserializationErrorHandler: ShareDeserializationErrorHandler | undefined
   #explicit: boolean
-  // Renewing needs version 2 of ShareFetch and ShareAcknowledge, which is known once the stream has fetched
+  // Renewing needs version 2 of ShareAcknowledge, which came with version 2 of ShareFetch. It is known once the stream
+  // has fetched, which it has done before it delivers any message.
   #renewSupported: boolean
   #messageAcknowledger: MessageAcknowledger<Key, Value, HeaderKey, HeaderValue>
   #sessions: Map<number, ShareSession>

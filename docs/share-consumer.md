@@ -145,7 +145,7 @@ Options:
 
 Leaves the share group.
 
-If a stream is consuming and `force` is not `true`, it fails with an error. With `force`, the stream is closed first: its buffered records are released and its pending acknowledgements are sent, since the broker refuses the acknowledgements of a member which left the group.
+If a stream is consuming and `force` is not `true`, it fails with an error. With `force`, the stream is closed first: its buffered records are released and its pending acknowledgements are sent, since the broker refuses the acknowledgements of a member which left the group. A stream which a `for await` loop left with `break` is not consuming anymore, so it does not need `force`.
 
 If leaving fails the error is returned, but the share consumer stops sending heartbeats anyway and the coordinator removes the member when its session times out.
 
@@ -157,9 +157,11 @@ The return value is `void`.
 
 Returns `true` if the share consumer is a member of the group.
 
-### `close([callback])`
+### `close([force][, callback])`
 
 Closes the stream, if any, leaves the share group, if needed, and closes all the connections.
+
+As with `leaveGroup`, if a stream is consuming and `force` is not `true`, it fails with an error and the share consumer stays open. With `force`, the stream is closed first, releasing its buffered records.
 
 The `leaveGroupTimeout` constructor option bounds only the group leave step. On timeout, the share consumer closes its connections without waiting for the broker, which removes the member when its session times out.
 

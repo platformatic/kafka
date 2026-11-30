@@ -117,7 +117,7 @@ function createShareConsumer (
     ...overrideOptions
   })
 
-  t.after(() => consumer.close())
+  t.after(() => consumer.close(true))
   return consumer
 }
 
@@ -1571,7 +1571,7 @@ test('leaveGroup with force should close the stream before leaving', async t => 
   ])
 })
 
-test('close should close the stream before leaving', async t => {
+test('close with force should close the stream before leaving', async t => {
   const consumer = createShareConsumer(t)
   const network = mockShareNetwork(consumer)
 
@@ -1582,7 +1582,7 @@ test('close should close the stream before leaving', async t => {
   const order: string[] = []
   stream.once('close', () => order.push('stream'))
   consumer.once('share-consumer:group:leave', () => order.push('group'))
-  await consumer.close()
+  await consumer.close(true)
 
   deepStrictEqual(order, ['stream', 'group'])
   strictEqual(network.acknowledgements.length, 1)
@@ -1635,6 +1635,64 @@ test('leaveGroup should fail while a stream is consuming, unless forced', async 
   strictEqual(stream.closed, true)
   strictEqual(consumer.isActive(), false)
 })
+
+test('close should fail while a stream is consuming, unless forced', async t => {
+  const consumer = createShareConsumer(t)
+  mockShareNetwork(consumer)
+
+  const stream = await consumer.consume({ topics: ['topic'] })
+  stream.resume()
+
+  await rejects(consumer.close(), { message: 'Cannot leave group while consuming messages.' })
+  await new Promise<void>(resolve => {
+    consumer.close(error => {
+      strictEqual(error?.message, 'Cannot leave group while consuming messages.')
+      resolve()
+    })
+  })
+
+  strictEqual(stream.closed, false)
+  strictEqual(consumer.closed, false)
+  strictEqual(consumer.isActive(), true)
+
+  await new Promise<void>((resolve, reject) => {
+    consumer.close(true, error => (error ? reject(error) : resolve()))
+  })
+
+  strictEqual(stream.closed, true)
+  strictEqual(consumer.closed, true)
+})
+
+for (const method of ['leaveGroup', 'close'] as const) {
+  test(`${method} should not need force once a for await loop breaks`, async t => {
+    const consumer = createShareConsumer(t)
+    const network = mockShareNetwork(consumer, {
+      fetch: scriptedFetch(
+        fetchResponse('topic-id', [partitionResponse(0, [recordsBatch(0n, ['a', 'b'])], [[0n, 1n, 1]])]),
+        null
+      )
+    })
+
+    const stream = await consumer.consume({ topics: ['topic'] })
+
+    // Breaking destroys the stream, which is closed once its share sessions are closed
+    for await (const message of stream) {
+      if (message.value === 'a') {
+        break
+      }
+    }
+
+    strictEqual(stream.closed, false)
+    await consumer[method]()
+
+    strictEqual(stream.closed, true)
+    strictEqual(consumer.isActive(), false)
+    deepStrictEqual(acknowledgementsOf(network.acknowledgements[0]), [
+      [0, 0n, 0n, ACCEPT],
+      [0, 1n, 1n, RELEASE]
+    ])
+  })
+}
 
 test('joinGroup and consume should fail while the consumer is joining', async t => {
   const consumer = createShareConsumer(t)

@@ -277,10 +277,7 @@ export class ShareConsumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, Hea
       return callback[kCallbackPromise]
     }
 
-    // As in the Consumer, only force closes the stream, which releases its buffered records.
-    // A call made while a forced leave is closing the stream waits for that leave.
-    if (this.#stream && !force && this.#state !== 'leaving') {
-      callback(new UserError('Cannot leave group while consuming messages.'))
+    if (this.#mustForce(force as boolean, callback)) {
       return callback[kCallbackPromise]
     }
 
@@ -326,15 +323,25 @@ export class ShareConsumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, Hea
     return callback[kCallbackPromise]
   }
 
-  close (callback: CallbackWithPromise<void>): void
-  close (): Promise<void>
-  close (callback?: CallbackWithPromise<void>): void | Promise<void> {
+  close (force?: boolean): Promise<void>
+  close (force: boolean | CallbackWithPromise<void>, callback?: CallbackWithPromise<void>): void
+  close (force?: boolean | CallbackWithPromise<void>, callback?: CallbackWithPromise<void>): void | Promise<void> {
+    if (typeof force === 'function') {
+      callback = force
+      force = false
+    }
+
     if (!callback) {
       callback = createPromisifiedCallback<void>()
     }
 
     if (this[kClosed]) {
       callback(null)
+      return callback[kCallbackPromise]
+    }
+
+    // Without force the consumer stays open, so that the caller can close the stream and try again
+    if (this.#mustForce(force as boolean, callback)) {
       return callback[kCallbackPromise]
     }
 
@@ -403,6 +410,18 @@ export class ShareConsumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, Hea
     })
 
     return stream
+  }
+
+  // As in the Consumer, only force closes the stream, which releases its buffered records. A stream which is already
+  // being destroyed, for instance by breaking out of a for await loop, and a forced leave which is already closing the
+  // stream are waited for instead.
+  #mustForce (force: boolean, callback: CallbackWithPromise<void>): boolean {
+    if (force || !this.#stream || this.#stream.destroyed || this.#state === 'leaving') {
+      return false
+    }
+
+    callback(new UserError('Cannot leave group while consuming messages.'))
+    return true
   }
 
   // Errors are ignored: the records which could not be acknowledged are delivered again once their lock expires

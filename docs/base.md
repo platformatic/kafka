@@ -213,6 +213,8 @@ It returns a plain `net.Socket` to the broker, or a promise of one, either conne
 
 The `signal` is aborted only when an attempt is given up, never once the connection is up, so it can be passed to `net.connect()`.
 
+A `timeout` set on the returned socket, for example by passing `timeout` to `net.connect()`, is in addition to the internal `connectTimeout` timer, which always runs: whichever fires first fails the attempt and aborts the `signal`. The client clears it once the socket is connected. When `tls` is set, only `connectTimeout` applies: a `timeout` set on the plain socket does not end the attempt.
+
 Only a `net.Socket` is accepted, since the client calls `setNoDelay()`, `setKeepAlive()` and `destroySoon()` on it. A tunnel that gives a plain stream, such as an SSH channel, has to be exposed as a socket, for example through a local forwarding server.
 
 An error thrown by the factory, or a promise it rejects, fails the connection with a `NetworkError` whose `cause` is that error. Like any connection error it is retried, unless the error, or one of its causes, has `canRetry` set to `false`.

@@ -182,6 +182,8 @@ interface SocketFactoryAttempt {
   end: () => void
   // The attempt ran out of time: every waiter gets the timeout
   expire: () => void
+  // The attempt timed out: it is over and its signal is aborted
+  giveUp: () => void
   // The connection was closed before the factory returned the socket
   abandon: () => void
 }
@@ -323,16 +325,21 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
         connectionOptions.servername = host
       }
 
-      /* c8 ignore next 13 - Hard to test */
       const connectingSocketTimeoutHandler = () => {
         const error = new TimeoutError(`Connection to ${host}:${port} timed out.`, {
           canRetry: true,
           broker: { host, port }
         })
         diagnosticContext.error = error
+
+        // The attempt is over: an error the socket emits from now on, such as the one of an aborted signal, must be
+        // neither reported again nor left unhandled
+        this.#socket?.removeListener('error', connectingSocketErrorHandler)
+        this.#socket?.once('error', noopCallback)
         this.#socket?.destroy()
 
         this.#status = ConnectionStatuses.ERROR
+        this.#factoryAttempt?.giveUp()
 
         connectionsConnectsChannel.error.publish(diagnosticContext)
         connectionsConnectsChannel.asyncStart.publish(diagnosticContext)
@@ -953,15 +960,21 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
       }
     }
 
+    // A socket that is not used has no other listener, and the aborted signal may be about to destroy it with an error
+    const discard = (socket: Partial<Socket> | undefined): void => {
+      socket?.on?.('error', noopCallback)
+      socket?.destroy?.()
+    }
+
     const attempt: SocketFactoryAttempt = {
       attached: false,
       end: () => {
         finish(false)
       },
       // Bounds the factory, the TCP connect of a socket it returns still connecting and the TLS handshake
-      expire: () => {
+      expire: handlers.onTimeout,
+      giveUp: () => {
         finish(true)
-        handlers.onTimeout()
       },
       // Only called before the factory returned the socket
       abandon: () => {
@@ -985,14 +998,14 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
         socket => {
           // A socket that arrives after the attempt timed out or was closed is not used
           if (this.#factoryAttempt !== attempt || this.#status !== ConnectionStatuses.CONNECTING) {
-            ;(socket as Partial<Socket> | undefined)?.destroy?.()
+            discard(socket)
             return
           }
 
           const problem = this.#socketFactoryProblem(socket)
 
           if (problem) {
-            ;(socket as Partial<Socket> | undefined)?.destroy?.()
+            discard(socket)
             handlers.onError(new UserError(problem))
             return
           }

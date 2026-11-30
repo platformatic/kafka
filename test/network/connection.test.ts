@@ -866,6 +866,170 @@ test('Connection.connect should support diagnostic channels when socketFactory f
   verifyTracingChannel()
 })
 
+// A socket that never gets past the DNS lookup
+function openHangingSocket (port: number, options: { signal?: AbortSignal; timeout?: number }): Socket {
+  return createConnection({ host: 'broker.invalid', port, lookup: () => {}, ...options })
+}
+
+// Counts how many times a connection reports a failed attempt. The errors are left to a listener of their own, so
+// that one emitted after the waiters are gone is counted rather than thrown.
+function trackFailures (t: TestContext, connection: Connection) {
+  const failures = { timeouts: 0, errors: [] as Error[], diagnostics: 0 }
+
+  const onDiagnosticError = (context: unknown) => {
+    if ((context as ConnectionDiagnosticEvent).connection === connection) {
+      failures.diagnostics++
+    }
+  }
+
+  connection.on('timeout', () => {
+    failures.timeouts++
+  })
+  connection.on('error', error => {
+    failures.errors.push(error)
+  })
+  connectionsConnectsChannel.error.subscribe(onDiagnosticError)
+  t.after(() => connectionsConnectsChannel.error.unsubscribe(onDiagnosticError))
+
+  return failures
+}
+
+function assertSingleTimeout (failures: ReturnType<typeof trackFailures>): void {
+  deepStrictEqual(
+    { ...failures, errors: failures.errors.map(error => error.message.replace(/:\d+ /, ' ')) },
+    { timeouts: 1, errors: ['Connection to localhost timed out.'], diagnostics: 1 }
+  )
+}
+
+test('Connection.connect should fail once when the timeout of a socketFactory socket fires first', async t => {
+  let signal: AbortSignal | undefined
+  const connection = new Connection('test-client', {
+    connectTimeout: 200,
+    socketFactory: options => {
+      signal = options.signal
+      return openHangingSocket(options.port, { signal, timeout: 50 })
+    }
+  })
+  t.after(() => connection.close())
+  const failures = trackFailures(t, connection)
+
+  await rejects(() => connection.connect('localhost', 9092) as Promise<unknown>, TimeoutError)
+  ok(signal?.aborted)
+
+  // Wait past connectTimeout
+  await scheduler.wait(300)
+  assertSingleTimeout(failures)
+})
+
+test('Connection.connect should not end a new socketFactory attempt with the timer of a timed out one', async t => {
+  const { port } = await createServer(t)
+  const second = Promise.withResolvers<Socket>()
+  let calls = 0
+
+  const connection = new Connection('test-client', {
+    connectTimeout: 300,
+    socketFactory: ({ port }) => (++calls === 1 ? openHangingSocket(port, { timeout: 150 }) : second.promise)
+  })
+  t.after(() => connection.close())
+  const failures = trackFailures(t, connection)
+
+  await rejects(() => connection.connect('localhost', port) as Promise<unknown>, TimeoutError)
+
+  const reconnecting = connection.connect('localhost', port) as Promise<void>
+  // The timer of the first attempt would fire in the meantime
+  setTimeout(() => openSocket(port).then(second.resolve, second.reject), 220)
+  await reconnecting
+
+  deepStrictEqual(connection.status, ConnectionStatuses.CONNECTED)
+  assertSingleTimeout(failures)
+})
+
+for (const { label, tls, open } of [
+  { label: 'a connecting socket', tls: undefined, open: openHangingSocket },
+  { label: 'a connecting socket with TLS', tls: { rejectUnauthorized: false }, open: openHangingSocket },
+  {
+    label: 'a stalled TLS handshake',
+    tls: { rejectUnauthorized: false },
+    open: (port: number, options: { signal: AbortSignal }) => createConnection({ host: 'localhost', port, ...options })
+  }
+]) {
+  test(`Connection.connect should fail once when the timeout aborts the signal of ${label}`, async t => {
+    const { port } = await createServer(t)
+    let socket: Socket | undefined
+
+    const connection = new Connection('test-client', {
+      connectTimeout: 100,
+      tls,
+      socketFactory: ({ port, signal }) => {
+        socket = open(port, { signal })
+        return socket
+      }
+    })
+    t.after(() => connection.close())
+    const failures = trackFailures(t, connection)
+
+    await rejects(() => connection.connect('localhost', port) as Promise<unknown>, TimeoutError)
+    await scheduler.wait(100)
+
+    ok(socket?.destroyed)
+    assertSingleTimeout(failures)
+  })
+}
+
+// The test runner fails a test on an uncaught exception, which is what an unhandled 'error' on these sockets is
+for (const { label, close } of [
+  { label: 'a timeout', close: false },
+  { label: 'a close', close: true }
+]) {
+  test(`Connection.connect should ignore the error of a late socketFactory socket after ${label}`, async t => {
+    const { port } = await createServer(t)
+    const released = Promise.withResolvers<void>()
+    const opened = Promise.withResolvers<Socket>()
+
+    const connection = new Connection('test-client', {
+      connectTimeout: 100,
+      async socketFactory ({ port, signal }) {
+        await released.promise
+        const socket = createConnection({ host: 'localhost', port, signal })
+        opened.resolve(socket)
+        return socket
+      }
+    })
+    t.after(() => connection.close())
+
+    const connecting = connection.connect('localhost', port) as Promise<void>
+
+    if (close) {
+      await connection.close()
+    }
+
+    await rejects(connecting, close ? NetworkError : TimeoutError)
+
+    released.resolve()
+    const socket = await opened.promise
+    await scheduler.wait(50)
+    ok(socket.destroyed)
+  })
+}
+
+test('Connection.connect should ignore the error of a socketFactory socket it refuses', async t => {
+  const { port } = await createServer(t)
+  const connection = new Connection('test-client', {
+    socketFactory: ({ port }) => {
+      const socket = createConnection({ host: 'localhost', port })
+      socket.destroy(new Error('Destroyed by the factory.'))
+      return socket
+    }
+  })
+  t.after(() => connection.close())
+
+  await rejects(() => connection.connect('localhost', port) as Promise<unknown>, (error: NetworkError) => {
+    ok(error.cause instanceof UserError)
+    return true
+  })
+  await scheduler.wait(50)
+})
+
 test('Connection should close after connectionsMaxIdle without requests', { timeout: 3000 }, async t => {
   const { port } = await createServer(t)
   const connection = new Connection('test-client', { connectionsMaxIdle: 100 })

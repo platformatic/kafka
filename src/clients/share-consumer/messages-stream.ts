@@ -25,10 +25,27 @@ import { IS_CONTROL, type KafkaRecord, type MessageToConsume } from '../../proto
 import { kConnections, kCreateConnectionPool, kGetApi, kMetadata, kOptions } from '../base/base.ts'
 import { type ClusterMetadata, type RetryDelayGetter } from '../base/types.ts'
 import { type GroupAssignment } from '../consumer/types.ts'
-import { type Deserializer, type DeserializerWithHeaders, jsonDeserializer, stringDeserializer } from '../serde.ts'
+import {
+  type BeforeHookPayloadType,
+  type Deserializer,
+  type DeserializerWithHeaders,
+  jsonDeserializer,
+  stringDeserializer
+} from '../serde.ts'
 import { defaultShareFetchOptions } from './options.ts'
 import { type ShareConsumer } from './share-consumer.ts'
-import { type ShareConsumeOptions, type ShareMessage, type ShareMessageJSON } from './types.ts'
+import {
+  ShareAcknowledgementModes,
+  type ShareAcknowledgementType,
+  ShareAcknowledgementTypes,
+  type ShareConsumeOptions,
+  type ShareDeserializationErrorAction,
+  ShareDeserializationErrorActions,
+  type ShareDeserializationErrorContext,
+  type ShareDeserializationErrorHandler,
+  type ShareMessage,
+  type ShareMessageJSON
+} from './types.ts'
 
 /* c8 ignore next 3 - Fallback deserializer, nothing to really test */
 function noopDeserializer (data?: Buffer): Buffer | undefined {
@@ -40,6 +57,17 @@ const dataOnlyDeserializers = new Set<unknown>([noopDeserializer, stringDeserial
 
 // Share session epochs wrap around to 1, since 0 opens a new session
 const maxSessionEpoch = 2 ** 31 - 1
+
+const acknowledgementTypes = new Map<string, number>([
+  [ShareAcknowledgementTypes.ACCEPT, ShareAcknowledgeTypes.ACCEPT],
+  [ShareAcknowledgementTypes.RELEASE, ShareAcknowledgeTypes.RELEASE],
+  [ShareAcknowledgementTypes.REJECT, ShareAcknowledgeTypes.REJECT]
+])
+
+const deserializationErrorAcknowledgementTypes = new Map<string, number>([
+  [ShareDeserializationErrorActions.REJECT, ShareAcknowledgeTypes.REJECT],
+  [ShareDeserializationErrorActions.RELEASE, ShareAcknowledgeTypes.RELEASE]
+])
 
 interface SharePartition {
   key: string
@@ -76,7 +104,7 @@ interface ShareSession {
   onSettled: (() => void) | null
 }
 
-// A record which was pushed to the stream, but not handed to the application yet
+// A record which was pushed to the stream, but not acknowledged yet
 // The broker locks the acquired records for the member, so any session of the member on that broker can acknowledge them
 interface BufferedRecord {
   nodeId: number
@@ -87,6 +115,12 @@ interface BufferedRecord {
 type ShareFetchRequestArguments = unknown[]
 type ShareAcknowledgeRequestArguments = unknown[]
 
+// Acknowledges a message in the explicit acknowledgement mode. It is shared by all the messages of a stream.
+type MessageAcknowledger<Key, Value, HeaderKey, HeaderValue> = (
+  message: ShareMessage<Key, Value, HeaderKey, HeaderValue>,
+  type: ShareAcknowledgementType
+) => void
+
 class ShareConsumedMessage<Key, Value, HeaderKey, HeaderValue> implements ShareMessage<
   Key,
   Value,
@@ -94,6 +128,7 @@ class ShareConsumedMessage<Key, Value, HeaderKey, HeaderValue> implements ShareM
   HeaderValue
 > {
   #headers: Map<HeaderKey, HeaderValue> | undefined
+  #acknowledger: MessageAcknowledger<Key, Value, HeaderKey, HeaderValue>
   key: Key
   value: Value
   headerEntries: Array<[HeaderKey, HeaderValue]>
@@ -112,9 +147,11 @@ class ShareConsumedMessage<Key, Value, HeaderKey, HeaderValue> implements ShareM
     partition: number,
     timestamp: bigint,
     offset: bigint,
-    deliveryCount: number
+    deliveryCount: number,
+    acknowledger: MessageAcknowledger<Key, Value, HeaderKey, HeaderValue>
   ) {
     this.#headers = headers
+    this.#acknowledger = acknowledger
     this.key = key
     this.value = value
     this.headerEntries = headerEntries
@@ -123,6 +160,11 @@ class ShareConsumedMessage<Key, Value, HeaderKey, HeaderValue> implements ShareM
     this.timestamp = timestamp
     this.offset = offset
     this.deliveryCount = deliveryCount
+  }
+
+  // A method rather than a function bound to each message, which would be created whether or not it is called
+  acknowledge (type: ShareAcknowledgementType = ShareAcknowledgementTypes.ACCEPT): void {
+    this.#acknowledger(this, type)
   }
 
   // The Map is built when it is first read, since headerEntries already holds the headers
@@ -153,9 +195,10 @@ class ShareConsumedMessage<Key, Value, HeaderKey, HeaderValue> implements ShareM
 }
 
 /*
-  Fetches the records of the partitions assigned to the member and acknowledges them implicitly: a record is
-  accepted once the stream has handed it to the application, and the acknowledgement is sent with the next request
-  to the same broker. Records still buffered when the stream is closed are released, so the group delivers them again.
+  Fetches the records of the partitions assigned to the member. In the implicit acknowledgement mode a record is
+  accepted once the stream has handed it to the application, while in the explicit one the application acknowledges
+  it. The acknowledgement is sent with the next request to the same broker. Records which are still buffered, or not
+  acknowledged, when the stream is closed are released, so the group delivers them again.
 */
 export class ShareMessagesStream<
   Key = Buffer,
@@ -173,11 +216,17 @@ export class ShareMessagesStream<
   #headerKeyDeserializer: Deserializer<HeaderKey>
   #headerValueDeserializer: Deserializer<HeaderValue>
   #deserializersUseHeaders: boolean
+  #deserializationErrorHandler: ShareDeserializationErrorHandler | undefined
+  #explicit: boolean
+  #messageAcknowledger: MessageAcknowledger<Key, Value, HeaderKey, HeaderValue>
   #sessions: Map<number, ShareSession>
-  // The records pushed to the stream which may still be in its buffer, in the order they were pushed
+  // In the implicit acknowledgement mode, the records pushed to the stream which may still be in its buffer, in the
+  // order they were pushed
   #buffered: BufferedRecord[]
-  // A session is only closed once none of its records is buffered, since closing it releases them
-  #bufferedPerNode: Map<number, number>
+  // In the explicit acknowledgement mode, the records pushed to the stream until the application acknowledges them
+  #unacknowledged: Map<ShareMessage<Key, Value, HeaderKey, HeaderValue>, BufferedRecord>
+  // A session is only closed once none of its records is buffered or unacknowledged, since closing it releases them
+  #lockedPerNode: Map<number, number>
   // Topics of the assignment which do not exist anymore, until the heartbeats bring a new assignment
   #missingTopics: Set<string>
   #missingTopicsAssignment: GroupAssignment[] | null
@@ -212,9 +261,13 @@ export class ShareMessagesStream<
       options.deserializers?.headerValue ?? (noopDeserializer as Deserializer<HeaderValue>)
     this.#deserializersUseHeaders =
       !dataOnlyDeserializers.has(this.#keyDeserializer) || !dataOnlyDeserializers.has(this.#valueDeserializer)
+    this.#deserializationErrorHandler = options.onDeserializationError
+    this.#explicit = options.acknowledgementMode === ShareAcknowledgementModes.EXPLICIT
+    this.#messageAcknowledger = this.#acknowledgeMessage.bind(this)
     this.#sessions = new Map()
     this.#buffered = []
-    this.#bufferedPerNode = new Map()
+    this.#unacknowledged = new Map()
+    this.#lockedPerNode = new Map()
     this.#missingTopics = new Set()
     this.#missingTopicsAssignment = null
     this.#closing = false
@@ -265,7 +318,7 @@ export class ShareMessagesStream<
     }
 
     this.#closing = true
-    this.#releaseBuffered()
+    this.#releaseUnacknowledged()
 
     // Ending the stream, rather than destroying it, lets a for await loop finish without an error.
     // The buffered records are released, so they are discarded instead of reaching the application.
@@ -293,7 +346,7 @@ export class ShareMessagesStream<
   _destroy (error: Error | null, callback: (error?: Error | null) => void): void {
     this.#closing = true
     this.#consumer.removeListener('share-consumer:heartbeat:end', this.#onHeartbeat)
-    this.#releaseBuffered()
+    this.#releaseUnacknowledged()
 
     // Closing the sessions sends their acknowledgements and releases the records which were not acknowledged
     runConcurrentCallbacks<void, ShareSession>(
@@ -424,7 +477,7 @@ export class ShareMessagesStream<
         !wanted &&
         !session.partitions.size &&
         !session.acknowledgements.size &&
-        !this.#bufferedPerNode.get(session.nodeId)
+        !this.#lockedPerNode.get(session.nodeId)
       ) {
         this.#sessions.delete(session.nodeId)
 
@@ -840,6 +893,7 @@ export class ShareMessagesStream<
         }
 
         const message = this.#createMessage(
+          session,
           record,
           partition,
           offset,
@@ -847,15 +901,25 @@ export class ShareMessagesStream<
           acquired[range].deliveryCount
         )
 
-        if (!message) {
-          return false
-        }
-
         delivered.push(offset)
 
+        // The record could not be deserialized: it was acknowledged as the handler said, or the stream failed
+        if (!message) {
+          if (this.destroyed) {
+            return false
+          }
+
+          continue
+        }
+
         // Tracked before pushing, as push can hand the record to a data listener synchronously
-        this.#buffered.push({ nodeId: session.nodeId, partition, offset })
-        this.#bufferedPerNode.set(session.nodeId, (this.#bufferedPerNode.get(session.nodeId) ?? 0) + 1)
+        if (this.#explicit) {
+          this.#unacknowledged.set(message, { nodeId: session.nodeId, partition, offset })
+        } else {
+          this.#buffered.push({ nodeId: session.nodeId, partition, offset })
+        }
+
+        this.#lockedPerNode.set(session.nodeId, (this.#lockedPerNode.get(session.nodeId) ?? 0) + 1)
         canPush = this.push(message)
       }
     }
@@ -865,6 +929,7 @@ export class ShareMessagesStream<
   }
 
   #createMessage (
+    session: ShareSession,
     record: KafkaRecord,
     partition: SharePartition,
     offset: bigint,
@@ -874,34 +939,80 @@ export class ShareMessagesStream<
     const messageToConsume = record as MessageToConsume
     messageToConsume.topic = partition.topic
     messageToConsume.partition = partition.partition
+    let payloadType: BeforeHookPayloadType = 'headerKey'
 
     try {
       const headers = this.#deserializersUseHeaders ? new Map<HeaderKey, HeaderValue>() : undefined
       const headerEntries: Array<[HeaderKey, HeaderValue]> = []
 
       for (const [headerKey, headerValue] of record.headers) {
-        /* c8 ignore next 2 - Header keys and values are never null on the wire */
+        payloadType = 'headerKey'
+        /* c8 ignore next 3 - Header keys and values are never null on the wire */
         const key = this.#headerKeyDeserializer(headerKey ?? undefined, messageToConsume) as HeaderKey
+        payloadType = 'headerValue'
         const value = this.#headerValueDeserializer(headerValue ?? undefined, messageToConsume) as HeaderValue
         headers?.set(key, value)
         headerEntries.push([key, value])
       }
 
+      payloadType = 'key'
+      const key = this.#keyDeserializer(record.key ?? undefined, headers, messageToConsume) as Key
+      payloadType = 'value'
+      const value = this.#valueDeserializer(record.value ?? undefined, headers, messageToConsume) as Value
+
       return new ShareConsumedMessage<Key, Value, HeaderKey, HeaderValue>(
-        this.#keyDeserializer(record.key ?? undefined, headers, messageToConsume) as Key,
-        this.#valueDeserializer(record.value ?? undefined, headers, messageToConsume) as Value,
+        key,
+        value,
         headers,
         headerEntries,
         partition.topic,
         partition.partition,
         timestamp,
         offset,
-        deliveryCount
+        deliveryCount,
+        this.#messageAcknowledger
       )
     } catch (error) {
-      this.destroy(new UserError('Failed to deserialize a message.', { cause: error }))
+      this.#deserializationFailed(session, partition, {
+        error,
+        payloadType,
+        record,
+        topic: partition.topic,
+        partition: partition.partition,
+        offset,
+        timestamp,
+        deliveryCount
+      })
+
       return null
     }
+  }
+
+  // The handler can reject or release the record. Otherwise, or if the handler throws, the stream fails.
+  #deserializationFailed (
+    session: ShareSession,
+    partition: SharePartition,
+    context: ShareDeserializationErrorContext
+  ): void {
+    let action: ShareDeserializationErrorAction = ShareDeserializationErrorActions.FAIL
+
+    if (this.#deserializationErrorHandler) {
+      try {
+        action = this.#deserializationErrorHandler(context)
+      } catch (error) {
+        this.destroy(error as Error)
+        return
+      }
+    }
+
+    const type = deserializationErrorAcknowledgementTypes.get(action)
+
+    if (type === undefined) {
+      this.destroy(new UserError('Failed to deserialize a message.', { cause: context.error as Error }))
+      return
+    }
+
+    this.#acknowledge(session, partition, context.offset, context.offset, type)
   }
 
   // Offsets of the acquired records which are not delivered, like transaction markers or compacted records
@@ -940,21 +1051,55 @@ export class ShareMessagesStream<
       return
     }
 
-    for (const { nodeId, partition, offset } of this.#buffered.splice(0, delivered)) {
-      this.#bufferedPerNode.set(nodeId, this.#bufferedPerNode.get(nodeId)! - 1)
-      this.#acknowledge(this.#sessions.get(nodeId)!, partition, offset, offset, ShareAcknowledgeTypes.ACCEPT)
+    for (const record of this.#buffered.splice(0, delivered)) {
+      this.#acknowledgeRecord(record, ShareAcknowledgeTypes.ACCEPT)
     }
   }
 
-  #releaseBuffered (): void {
+  #acknowledgeMessage (message: ShareMessage<Key, Value, HeaderKey, HeaderValue>, type: ShareAcknowledgementType): void {
+    if (!this.#explicit) {
+      throw new UserError('Messages can only be acknowledged with the explicit acknowledgement mode.')
+    }
+
+    const acknowledgementType = acknowledgementTypes.get(type)
+
+    if (acknowledgementType === undefined) {
+      throw new UserError(`Unsupported acknowledgement type "${type}".`)
+    }
+
+    const record = this.#unacknowledged.get(message)
+
+    if (!record) {
+      // Closing the stream released the record
+      if (this.#closing || this.destroyed) {
+        return
+      }
+
+      throw new UserError('The message has already been acknowledged.')
+    }
+
+    this.#unacknowledged.delete(message)
+    this.#acknowledgeRecord(record, acknowledgementType)
+  }
+
+  #acknowledgeRecord ({ nodeId, partition, offset }: BufferedRecord, type: number): void {
+    this.#lockedPerNode.set(nodeId, this.#lockedPerNode.get(nodeId)! - 1)
+    this.#acknowledge(this.#sessions.get(nodeId)!, partition, offset, offset, type)
+  }
+
+  // The records which are buffered, or which the application did not acknowledge, are delivered again by the group
+  #releaseUnacknowledged (): void {
     this.#acknowledgeDelivered()
 
-    for (const { nodeId, partition, offset } of this.#buffered) {
-      this.#acknowledge(this.#sessions.get(nodeId)!, partition, offset, offset, ShareAcknowledgeTypes.RELEASE)
+    for (const records of [this.#buffered, this.#unacknowledged.values()]) {
+      for (const { nodeId, partition, offset } of records) {
+        this.#acknowledge(this.#sessions.get(nodeId)!, partition, offset, offset, ShareAcknowledgeTypes.RELEASE)
+      }
     }
 
     this.#buffered = []
-    this.#bufferedPerNode.clear()
+    this.#unacknowledged.clear()
+    this.#lockedPerNode.clear()
   }
 
   #requeue (session: ShareSession, acknowledgements: Map<string, PendingAcknowledgements>): void {

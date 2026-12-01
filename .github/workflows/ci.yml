@@ -29,7 +29,7 @@ jobs:
         uses: actions/cache@v3
         with:
           path: ~/.pnpm-store
-          key: node-modules-${{ hashFiles('package.json') }}
+          key: node-modules-${{ matrix.node-version }}-${{ hashFiles('package.json', 'pnpm-lock.yaml') }}
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
@@ -39,7 +39,7 @@ jobs:
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y krb5-user
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --store-dir ~/.pnpm-store
       - name: Start Kafka (${{ matrix.confluent-kafka-version }}) Cluster
         run: docker compose up --build --force-recreate -d --wait
         env:
@@ -81,13 +81,13 @@ jobs:
         uses: actions/cache@v3
         with:
           path: ~/.pnpm-store
-          key: node-modules-${{ hashFiles('package.json') }}
+          key: node-modules-24.x-${{ hashFiles('package.json', 'pnpm-lock.yaml') }}
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
           version: latest
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --store-dir ~/.pnpm-store
       - name: Start Kafka (${{ matrix.confluent-kafka-version }}) Cluster
         run: >
           docker compose ${{ matrix.compose-files }} up --build --force-recreate -d --wait
@@ -117,13 +117,13 @@ jobs:
         uses: actions/cache@v3
         with:
           path: ~/.pnpm-store
-          key: node-modules-${{ hashFiles('package.json') }}
+          key: node-modules-24.x-${{ hashFiles('package.json', 'pnpm-lock.yaml') }}
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
           version: latest
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --store-dir ~/.pnpm-store
       - name: Start Kafka 1.1.0
         run: docker compose -f docker-compose.legacy.yml up -d --wait
       - name: Run API compatibility sweeps
@@ -166,13 +166,13 @@ jobs:
         uses: actions/cache@v3
         with:
           path: ~/.pnpm-store
-          key: node-modules-${{ hashFiles('package.json') }}
+          key: node-modules-24.x-${{ hashFiles('package.json', 'pnpm-lock.yaml') }}
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
           version: latest
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --store-dir ~/.pnpm-store
       - name: Start Redpanda
         run: docker compose -f docker-compose.redpanda.yml up -d --wait
       - name: Run Redpanda E2E smoke test

@@ -1398,6 +1398,50 @@ test('Connection.send should time out eventually (custom timeout)', async t => {
   }
 })
 
+test('Connection.send should add the time the broker may hold a request to its timeout', async t => {
+  const { server, port } = await createServer(t)
+  const connection = new Connection('test-client', { requestTimeout: 500 })
+  t.after(() => connection.close())
+
+  // The response arrives after requestTimeout, but before requestTimeout plus the time the broker may hold the request
+  server.on('connection', socket => {
+    socket.on('data', () => {
+      setTimeout(() => socket.write(Buffer.from([0, 0, 0, 0, 0, 0, 0, 1])), 1000)
+    })
+  })
+
+  await connection.connect('localhost', port)
+
+  function payloadFn () {
+    const writer = Writer.create()
+    writer.appendInt32(42)
+    writer.context.brokerWait = 1000
+    return writer
+  }
+
+  const result = await new Promise<string>((resolve, reject) => {
+    connection.send(
+      0, // apiKey
+      0, // apiVersion
+      payloadFn,
+      function () {
+        return 'Success'
+      }, // Dummy parser
+      false, // hasRequestHeaderTaggedFields
+      false, // hasResponseHeaderTaggedFields
+      (err, returnValue) => {
+        if (err) {
+          reject(err)
+        } else {
+          resolve(returnValue!)
+        }
+      }
+    )
+  })
+
+  strictEqual(result, 'Success')
+})
+
 test('Connection.send should destroy the socket and close the connection when a request times out', { timeout: 3000 }, async t => {
   const { server, port } = await createServer(t)
   const customTimeout = 500

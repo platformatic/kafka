@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok, throws } from 'node:assert'
+import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert'
 import test from 'node:test'
 import { joinGroupV7 } from '../../../src/apis/index.ts'
 import { Reader, ResponseError, Writer } from '../../../src/index.ts'
@@ -32,6 +32,7 @@ test('createRequest serializes basic parameters correctly', () => {
     protocolType,
     protocols
   )
+  strictEqual(writer.context.brokerWait, rebalanceTimeoutMs)
 
   // Verify it returns a Writer
   ok(writer instanceof Writer)

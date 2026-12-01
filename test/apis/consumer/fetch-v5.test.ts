@@ -5,6 +5,7 @@ import { Reader, Writer } from '../../../src/index.ts'
 
 test('Fetch v5 preserves the Consumer request arguments and parses record batches', () => {
   const request = fetchV5.createRequest(100, 1, 1024, 0, 9, 2, [{ topicId: 'topic', partitions: [{ partition: 0, currentLeaderEpoch: -1, lastFetchedEpoch: -1, fetchOffset: 4n, partitionMaxBytes: 512 }] }], [{ topicId: 'forgotten-topic', partitions: [0] }], '')
+  strictEqual(request.context.brokerWait, 100)
   const requestReader = Reader.from(request)
   deepStrictEqual([requestReader.readInt32(), requestReader.readInt32(), requestReader.readInt32(), requestReader.readInt32(), requestReader.readInt8()], [-1, 100, 1, 1024, 0])
   deepStrictEqual(requestReader.readArray(r => ({ topic: r.readString(false), partitions: r.readArray(r => [r.readInt32(), r.readInt64(), r.readInt64(), r.readInt32()], false, false) }), false, false), [{ topic: 'topic', partitions: [[0, 4n, -1n, 512]] }])

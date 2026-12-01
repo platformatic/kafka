@@ -63,7 +63,7 @@ export function createRequest (
   topics: ShareFetchRequestTopic[],
   forgottenTopicsData: ShareFetchRequestForgottenTopic[]
 ): Writer {
-  return Writer.create()
+  const writer = Writer.create()
     .appendString(groupId)
     .appendString(memberId)
     .appendInt32(shareSessionEpoch)
@@ -79,6 +79,10 @@ export function createRequest (
       w.appendUUID(t.topicId).appendArray(t.partitions, (w, p) => w.appendInt32(p), true, false)
     })
     .appendTaggedFields()
+
+  writer.context.brokerWait = maxWaitMs
+
+  return writer
 }
 
 /* ShareFetch v2 has the same response layout as v1. */

@@ -44,7 +44,7 @@ export function createRequest (
   protocols: JoinGroupRequestProtocol[],
   _reason?: NullableString
 ): Writer {
-  return Writer.create()
+  const writer = Writer.create()
     .appendString(groupId, false)
     .appendInt32(sessionTimeoutMs)
     .appendString(memberId, false)
@@ -55,6 +55,11 @@ export function createRequest (
       false,
       false
     )
+
+  // Version 0 has no rebalance timeout, so the broker holds the request for up to the session timeout
+  writer.context.brokerWait = sessionTimeoutMs
+
+  return writer
 }
 /*
   JoinGroup Response (Version: 0) => error_code generation_id protocol_name leader member_id [members]

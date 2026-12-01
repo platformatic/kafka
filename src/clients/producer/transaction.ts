@@ -3,18 +3,7 @@ import { type Callback } from '../../apis/definitions.ts'
 import { createDiagnosticContext, producerTransactionsChannel } from '../../diagnostic.ts'
 import { UserError } from '../../errors.ts'
 import { type Message, type MessageConsumerMetadata, type MessageRecord } from '../../protocol/records.ts'
-import {
-  kInstance,
-  kTransaction,
-  kTransactionAddOffsets,
-  kTransactionAddPartitions,
-  kTransactionCancel,
-  kTransactionCommitOffset,
-  kTransactionEnd,
-  kTransactionFindCoordinator,
-  kTransactionPrepare
-} from '../../symbols.ts'
-import { kOptions } from '../base/base.ts'
+import { kTransaction } from '../../symbols.ts'
 import { type ClusterMetadata } from '../base/types.ts'
 import { type Consumer } from '../consumer/consumer.ts'
 import { type Producer } from './producer.ts'
@@ -28,13 +17,14 @@ export class Transaction<Key = Buffer, Value = Buffer, HeaderKey = Buffer, Heade
 
   #producer: Producer<Key, Value, HeaderKey, HeaderValue>
   #partitions: Set<string>
-  #consumerGroups: Set<string>;
+  #consumerGroups: Set<string>
 
-  [kInstance]: number
+  /** @internal */
+  _instance: number
 
   constructor (producer: Producer<Key, Value, HeaderKey, HeaderValue>) {
-    this[kInstance] = currentInstance++
-    this.id = producer[kOptions].transactionalId!
+    this._instance = currentInstance++
+    this.id = producer._options.transactionalId!
     this.#producer = producer
     this.#partitions = new Set()
     this.#consumerGroups = new Set()
@@ -45,12 +35,13 @@ export class Transaction<Key = Buffer, Value = Buffer, HeaderKey = Buffer, Heade
     return this.#completed
   }
 
-  [kTransactionPrepare] (
+  /** @internal */
+  _transactionPrepare (
     transactionalId: string | undefined,
     options: ProduceOptions<Key, Value, HeaderKey, HeaderValue>,
     callback: Callback<Transaction<Key, Value, HeaderKey, HeaderValue>>
   ): void {
-    this.#producer[kTransactionFindCoordinator](error => {
+    this.#producer._transactionFindCoordinator(error => {
       if (error) {
         callback(error)
         return
@@ -88,7 +79,7 @@ export class Transaction<Key = Buffer, Value = Buffer, HeaderKey = Buffer, Heade
       return callback[kCallbackPromise]
     }
 
-    this.#producer.send({ ...options, [kTransaction]: this[kInstance] }, callback)
+    this.#producer.send({ ...options, [kTransaction]: this._instance }, callback)
     return callback[kCallbackPromise]
   }
 
@@ -137,11 +128,11 @@ export class Transaction<Key = Buffer, Value = Buffer, HeaderKey = Buffer, Heade
     }
 
     producerTransactionsChannel.traceCallback(
-      this.#producer[kTransactionAddPartitions],
+      this.#producer._transactionAddPartitions,
       2,
       createDiagnosticContext({ client: this.#producer, transaction: this, operation: 'addPartitions' }),
       this.#producer,
-      this[kInstance],
+      this._instance,
       topicPartitions,
       error => {
         if (!error) {
@@ -185,7 +176,7 @@ export class Transaction<Key = Buffer, Value = Buffer, HeaderKey = Buffer, Heade
     }
 
     producerTransactionsChannel.traceCallback(
-      this.#producer[kTransactionAddOffsets],
+      this.#producer._transactionAddOffsets,
       2,
       createDiagnosticContext({
         client: this.#producer,
@@ -194,7 +185,7 @@ export class Transaction<Key = Buffer, Value = Buffer, HeaderKey = Buffer, Heade
         groupId
       }),
       this.#producer,
-      this[kInstance],
+      this._instance,
       groupId,
       error => {
         if (!error) {
@@ -238,11 +229,11 @@ export class Transaction<Key = Buffer, Value = Buffer, HeaderKey = Buffer, Heade
     }
 
     producerTransactionsChannel.traceCallback(
-      this.#producer[kTransactionCommitOffset],
+      this.#producer._transactionCommitOffset,
       2,
       createDiagnosticContext({ client: this.#producer, transaction: this, operation: 'commitOffset', message }),
       this.#producer,
-      this[kInstance],
+      this._instance,
       message,
       callback
     )
@@ -263,11 +254,11 @@ export class Transaction<Key = Buffer, Value = Buffer, HeaderKey = Buffer, Heade
     }
 
     producerTransactionsChannel.traceCallback(
-      this.#producer[kTransactionEnd],
+      this.#producer._transactionEnd,
       2,
       createDiagnosticContext({ client: this.#producer, transaction: this, operation: 'commit' }),
       this.#producer,
-      this[kInstance],
+      this._instance,
       true,
       this.#updateCompletionCallback.bind(this, callback)
     )
@@ -288,11 +279,11 @@ export class Transaction<Key = Buffer, Value = Buffer, HeaderKey = Buffer, Heade
     }
 
     producerTransactionsChannel.traceCallback(
-      this.#producer[kTransactionEnd],
+      this.#producer._transactionEnd,
       2,
       createDiagnosticContext({ client: this.#producer, transaction: this, operation: 'abort' }),
       this.#producer,
-      this[kInstance],
+      this._instance,
       false,
       this.#updateCompletionCallback.bind(this, callback)
     )
@@ -307,7 +298,7 @@ export class Transaction<Key = Buffer, Value = Buffer, HeaderKey = Buffer, Heade
       callback = createPromisifiedCallback<void>()
     }
 
-    this.#producer[kTransactionCancel](this[kInstance], this.#updateCompletionCallback.bind(this, callback))
+    this.#producer._transactionCancel(this._instance, this.#updateCompletionCallback.bind(this, callback))
 
     return callback[kCallbackPromise]
   }

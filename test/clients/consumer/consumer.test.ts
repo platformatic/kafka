@@ -10,7 +10,6 @@ import {
   type FindCoordinatorRequest,
   type FindCoordinatorResponse
 } from '../../../src/apis/metadata/find-coordinator-v6.ts'
-import { kApis, kConnections, kCreateConnectionPool, kGetApi, kOptions } from '../../../src/clients/base/base.ts'
 import { TopicsMap } from '../../../src/clients/consumer/topics-map.ts'
 import {
   consumerGroupHeartbeatV1,
@@ -81,7 +80,6 @@ import {
   UserError,
   type Writer
 } from '../../../src/index.ts'
-import { kAutocommit, kGetFetchNode, kRevokingPartitions } from '../../../src/symbols.ts'
 import {
   createConsumer,
   createCreationChannelVerifier,
@@ -238,7 +236,7 @@ test('fetch normalizes legacy response error topic names to IDs', async t => {
     }
   } as unknown as Connection
 
-  consumer[kApis] = [{ apiKey: fetchV12.api.key, name: 'Fetch', minVersion: 12, maxVersion: 12 }]
+  consumer._apis = [{ apiKey: fetchV12.api.key, name: 'Fetch', minVersion: 12, maxVersion: 12 }]
   mockMetadata(
     consumer,
     () => true,
@@ -250,7 +248,7 @@ test('fetch normalizes legacy response error topic names to IDs', async t => {
     }
   )
   mockConnectionPoolGet(
-    consumer[kConnections],
+    consumer._connections,
     () => true,
     null,
     null,
@@ -322,7 +320,7 @@ function mockConsumerGroupCoordinator (
   operationError?: Error,
   legacyFindCoordinator: boolean = false
 ): void {
-  mockConnectionPoolGetFirstAvailable(consumer[kConnections], 1, null, {} as any)
+  mockConnectionPoolGetFirstAvailable(consumer._connections, 1, null, {} as any)
 
   mockMetadata(
     consumer,
@@ -343,7 +341,7 @@ function mockConsumerGroupCoordinator (
 
   mockMethod(
     consumer,
-    kGetApi,
+    '_getApi',
     () => true,
     null,
     undefined,
@@ -390,14 +388,14 @@ async function seedPreferredReadReplicas (
   metadata: ClusterMetadata,
   response: FetchResponse
 ): Promise<void> {
-  const pool = consumer[kCreateConnectionPool]()
+  const pool = consumer._createConnectionPool()
   const connection = { instanceId: 0, send () {} }
 
   t.after(() => pool.close())
 
   mockMetadata(consumer, 1, null, metadata)
   mockConnectionPoolGet(pool, 1, null, connection)
-  mockMethod(consumer, kGetApi, 1, null, null, (
+  mockMethod(consumer, '_getApi', 1, null, null, (
     _original,
     _name,
     callback: CallbackWithPromise<typeof fetchV17.api>
@@ -493,7 +491,7 @@ test('constructor should expose context and default streamContext', t => {
 
   strictEqual(consumer.context, context)
   strictEqual(consumer.streamContext, streamContext)
-  strictEqual(consumer[kConnections].context, context)
+  strictEqual(consumer._connections.context, context)
 })
 
 test('consume should prefer per-call context over the constructor streamContext', async t => {
@@ -509,7 +507,7 @@ test('consume should prefer per-call context over the constructor streamContext'
   })
 
   strictEqual(stream.context, streamContext)
-  strictEqual(stream[kConnections].context, streamContext)
+  strictEqual(stream._connections.context, streamContext)
 
   await stream.close()
 })
@@ -856,7 +854,7 @@ test('close should not let an inflight rejoin without a member id revive the con
 
   // Hold the next JoinGroup response until close completed, as for a rejoin after UNKNOWN_MEMBER_ID
   const joinAnswered = Promise.withResolvers<() => void>()
-  mockAPI(consumer[kConnections], joinGroupV9.api.key, null, null, (originalSend, ...args) => {
+  mockAPI(consumer._connections, joinGroupV9.api.key, null, null, (originalSend, ...args) => {
     const callback = args.pop()
     originalSend(...args, (error: Error | null, response: unknown) => {
       joinAnswered.resolve(() => callback(error, response))
@@ -898,7 +896,7 @@ test('close should handle errors from leaveGroup', async t => {
   await consumer.joinGroup()
 
   const broker = consumer.currentMetadata!.brokers.get(consumer.coordinatorId!)!
-  const connection = await consumer[kConnections].get(broker)
+  const connection = await consumer._connections.get(broker)
   mockConnectionAPI(connection, leaveGroupV5.api.key)
 
   // Attempt to leave the group with the mocked connection
@@ -920,7 +918,7 @@ test('close with force=true should close the connections even if leaveGroup fail
   const stream = await consumer.consume({ topics: [] })
 
   const broker = consumer.currentMetadata!.brokers.get(consumer.coordinatorId!)!
-  const connection = await consumer[kConnections].get(broker)
+  const connection = await consumer._connections.get(broker)
   mockConnectionAPI(connection, leaveGroupV5.api.key)
 
   let closeEvents = 0
@@ -949,9 +947,9 @@ test('close with force=true should report both errors if leaveGroup and Base.clo
   await consumer.joinGroup()
 
   const broker = consumer.currentMetadata!.brokers.get(consumer.coordinatorId!)!
-  const connection = await consumer[kConnections].get(broker)
+  const connection = await consumer._connections.get(broker)
   mockConnectionAPI(connection, leaveGroupV5.api.key)
-  mockMethod(consumer[kConnections], 'close')
+  mockMethod(consumer._connections, 'close')
 
   await rejects(consumer.close(true), (error: Error) => {
     strictEqual(error instanceof MultipleErrors, true)
@@ -969,7 +967,7 @@ test('close should stop retrying leaveGroup when the broker is unavailable', asy
 
   let attempts = 0
   const broker = consumer.currentMetadata!.brokers.get(consumer.coordinatorId!)!
-  const connection = await consumer[kConnections].get(broker)
+  const connection = await consumer._connections.get(broker)
   mockConnectionAPI(connection, leaveGroupV5.api.key, null, null, (
     _original,
     _apiKey,
@@ -1004,7 +1002,7 @@ test(
 
     let attempts = 0
     const broker = consumer.currentMetadata!.brokers.get(consumer.coordinatorId!)!
-    const connection = await consumer[kConnections].get(broker)
+    const connection = await consumer._connections.get(broker)
     mockConnectionAPI(connection, consumerGroupHeartbeatV1.api.key, null, null, (
       _original,
       _apiKey,
@@ -1033,7 +1031,7 @@ test('close should not refresh metadata while leaving the classic consumer group
   const consumer = createConsumer(t, { retries: true })
   await consumer.joinGroup()
   const broker = consumer.currentMetadata!.brokers.get(consumer.coordinatorId!)!
-  await consumer[kConnections].get(broker)
+  await consumer._connections.get(broker)
 
   let metadataAttempts = 0
   mockMetadata(
@@ -1065,7 +1063,7 @@ test(
     await consumer.findGroupCoordinator()
     await consumer.joinGroup()
     const broker = consumer.currentMetadata!.brokers.get(consumer.coordinatorId!)!
-    await consumer[kConnections].get(broker)
+    await consumer._connections.get(broker)
 
     let metadataAttempts = 0
     mockMetadata(
@@ -1092,7 +1090,7 @@ test(
 test('close should skip leaveGroup when the consumer is disconnected', async t => {
   const consumer = createConsumer(t)
   await consumer.joinGroup()
-  await consumer[kConnections].close()
+  await consumer._connections.close()
 
   await consumer.close()
 
@@ -1180,7 +1178,7 @@ for (const groupProtocol of ['classic', 'consumer'] as const) {
           await consumer.joinGroup()
           const stream = force ? await consumer.consume({ topics: [] }) : undefined
           const broker = consumer.currentMetadata!.brokers.get(consumer.coordinatorId!)!
-          const connection = await consumer[kConnections].get(broker)
+          const connection = await consumer._connections.get(broker)
           const apiKey = groupProtocol === 'classic' ? leaveGroupV5.api.key : consumerGroupHeartbeatV1.api.key
           let leaveCallback: CallbackWithPromise<unknown> | undefined
           let attempts = 0
@@ -1255,7 +1253,7 @@ for (const groupProtocol of ['classic', 'consumer'] as const) {
     await consumer.findGroupCoordinator()
     await consumer.joinGroup()
     const broker = consumer.currentMetadata!.brokers.get(consumer.coordinatorId!)!
-    const connection = await consumer[kConnections].get(broker)
+    const connection = await consumer._connections.get(broker)
     const apiKey = groupProtocol === 'classic' ? leaveGroupV5.api.key : consumerGroupHeartbeatV1.api.key
     let leaveEvents = 0
     consumer.on('consumer:group:leave', () => {
@@ -1275,7 +1273,7 @@ test('leaveGroupTimeout should not affect explicit leaveGroup', async t => {
   const consumer = createConsumer(t, { leaveGroupTimeout: 0 })
   await consumer.joinGroup()
   const broker = consumer.currentMetadata!.brokers.get(consumer.coordinatorId!)!
-  const connection = await consumer[kConnections].get(broker)
+  const connection = await consumer._connections.get(broker)
   let attempts = 0
   mockConnectionAPI(connection, leaveGroupV5.api.key, null, null, (
     _original,
@@ -1305,7 +1303,7 @@ test('close should handle errors from Base.close', async t => {
   await consumer.joinGroup()
 
   // Mock the super.close method to fail
-  mockMethod(consumer[kConnections], 'close')
+  mockMethod(consumer._connections, 'close')
 
   // Attempt to close with the mocked error
   try {
@@ -1426,7 +1424,7 @@ test('consume should return a MessagesStream instance and support diagnostic cha
   })
 
   // Call consume with empty topics array
-  consumer[kOptions].autocommit = undefined
+  consumer._options.autocommit = undefined
   const stream = await consumer.consume({ topics: [] })
 
   // Verify the stream is a MessagesStream instance
@@ -2003,7 +2001,7 @@ test('fetch should send clientRack as the fetch rack id', async t => {
   const clientRack = 'rack-1'
   const topicId = '00000000-0000-0000-0000-000000000001'
   const consumer = createConsumer(t, { clientRack })
-  const pool = consumer[kCreateConnectionPool]()
+  const pool = consumer._createConnectionPool()
   const connection = { instanceId: 1, send () {} }
   let requestRackId = ''
 
@@ -2014,7 +2012,7 @@ test('fetch should send clientRack as the fetch rack id', async t => {
     topics: new Map()
   })
   mockConnectionPoolGet(pool, 1, null, connection)
-  mockMethod(consumer, kGetApi, 1, null, fetchV17.api)
+  mockMethod(consumer, '_getApi', 1, null, fetchV17.api)
   mockAPI(pool, fetchV17.api.key, null, null, (
     _original,
     _apiKey,
@@ -2087,7 +2085,7 @@ test('fetch should send incremental fetch requests and forget partitions no long
   const topicId = '00000000-0000-0000-0000-000000000001'
   const otherTopicId = '00000000-0000-0000-0000-000000000002'
   const consumer = createConsumer(t)
-  const pool = consumer[kCreateConnectionPool]()
+  const pool = consumer._createConnectionPool()
   const connection = { instanceId: 1, send () {} }
   const fetchRequests: {
     sessionId: number
@@ -2124,7 +2122,7 @@ test('fetch should send incremental fetch requests and forget partitions no long
   )
   mockMethod(
     consumer,
-    kGetApi,
+    '_getApi',
     () => true,
     null,
     null,
@@ -2233,8 +2231,8 @@ test('fetch should send incremental fetch requests and forget partitions no long
 test('fetch should not share incremental fetch sessions across connection pools', async t => {
   const topicId = '00000000-0000-0000-0000-000000000001'
   const consumer = createConsumer(t)
-  const pool = consumer[kCreateConnectionPool]()
-  const otherPool = consumer[kCreateConnectionPool]()
+  const pool = consumer._createConnectionPool()
+  const otherPool = consumer._createConnectionPool()
   const connection = { instanceId: 1, send () {} }
   const fetchRequests: { sessionId: number; sessionEpoch: number; partitions: number }[] = []
 
@@ -2271,7 +2269,7 @@ test('fetch should not share incremental fetch sessions across connection pools'
 
   mockMethod(
     consumer,
-    kGetApi,
+    '_getApi',
     () => true,
     null,
     null,
@@ -2332,7 +2330,7 @@ test('fetch should not share incremental fetch sessions across connection pools'
 test('fetch should retry with a full fetch when the broker evicts the session', async t => {
   const topicId = '00000000-0000-0000-0000-000000000001'
   const consumer = createConsumer(t, { retryDelay: 0 })
-  const pool = consumer[kCreateConnectionPool]()
+  const pool = consumer._createConnectionPool()
   const connection = { instanceId: 1, send () {} }
   const fetchRequests: { sessionId: number; sessionEpoch: number; partitions: number }[] = []
 
@@ -2364,7 +2362,7 @@ test('fetch should retry with a full fetch when the broker evicts the session', 
   )
   mockMethod(
     consumer,
-    kGetApi,
+    '_getApi',
     () => true,
     null,
     null,
@@ -2434,7 +2432,7 @@ test('fetch should retry with a full fetch when the broker evicts the session', 
 test('fetch should refresh metadata and reset leader epoch when leadership moves (NOT_LEADER_OR_FOLLOWER)', async t => {
   const topicId = '00000000-0000-0000-0000-000000000001'
   const consumer = createConsumer(t, { retryDelay: 0 })
-  const pool = consumer[kCreateConnectionPool]()
+  const pool = consumer._createConnectionPool()
   const connection = { instanceId: 1, send () {} }
   const fetchAttempts: { currentLeaderEpoch: number; lastFetchedEpoch: number }[] = []
   let metadataCalls = 0
@@ -2473,7 +2471,7 @@ test('fetch should refresh metadata and reset leader epoch when leadership moves
   )
   mockMethod(
     consumer,
-    kGetApi,
+    '_getApi',
     () => true,
     null,
     null,
@@ -2550,7 +2548,7 @@ async function fetchAcrossLeadershipChange (
   const topic = 'test-topic'
   const topicId = '00000000-0000-0000-0000-000000000001'
   const consumer = createConsumer(t, { retryDelay: 0 })
-  const pool = consumer[kCreateConnectionPool]()
+  const pool = consumer._createConnectionPool()
   const sentTo: number[] = []
   let metadataCalls = 0
   let connectedTo = -1
@@ -2604,7 +2602,7 @@ async function fetchAcrossLeadershipChange (
   )
   mockMethod(
     consumer,
-    kGetApi,
+    '_getApi',
     () => true,
     null,
     null,
@@ -2676,7 +2674,7 @@ test('fetch should keep retrying against the preferred read replica the request 
   const topicId = '00000000-0000-0000-0000-000000000001'
   const consumer = createConsumer(t, { retryDelay: 0 })
   const metadata = createPreferredReplicaMetadata(topic, topicId)
-  const pool = consumer[kCreateConnectionPool]()
+  const pool = consumer._createConnectionPool()
   const sentTo: number[] = []
   let apiCalls = 0
   let connectedTo = -1
@@ -2734,7 +2732,7 @@ test('fetch should keep retrying against the preferred read replica the request 
   )
   mockMethod(
     consumer,
-    kGetApi,
+    '_getApi',
     () => true,
     null,
     null,
@@ -2779,7 +2777,7 @@ test('fetch should keep retrying against the preferred read replica the request 
 test('fetch should start a new session with no forgotten partitions when the broker drops the session', async t => {
   const topicId = '00000000-0000-0000-0000-000000000001'
   const consumer = createConsumer(t)
-  const pool = consumer[kCreateConnectionPool]()
+  const pool = consumer._createConnectionPool()
   const connection = { instanceId: 1, send () {} }
   const fetchRequests: {
     sessionId: number
@@ -2815,7 +2813,7 @@ test('fetch should start a new session with no forgotten partitions when the bro
   )
   mockMethod(
     consumer,
-    kGetApi,
+    '_getApi',
     () => true,
     null,
     null,
@@ -2877,7 +2875,7 @@ test('fetch should route direct requests to cached preferred read replicas', asy
   const topic = 'test-topic'
   const topicId = '00000000-0000-0000-0000-000000000001'
   const consumer = createConsumer(t)
-  const pool = consumer[kCreateConnectionPool]()
+  const pool = consumer._createConnectionPool()
   const connection = {
     instanceId: 1,
     send (
@@ -2931,7 +2929,7 @@ test('fetch should route direct requests to cached preferred read replicas', asy
   })
 
   mockMetadata(consumer, 1, null, metadata)
-  mockMethod(consumer, kGetApi, 1, null, fetchV17.api)
+  mockMethod(consumer, '_getApi', 1, null, fetchV17.api)
   pool.get = ((broker, callback) => {
     fetchedNode = (broker as { nodeId?: number }).nodeId
     callback(null, connection as any)
@@ -3028,9 +3026,9 @@ test('fetch should clear preferred read replicas for all partitions in a failed 
 
   await seedPreferredReadReplicas(t, consumer, metadata, preferredResponse)
   mockMetadata(consumer, () => true, null, metadata)
-  mockMethod(consumer, kGetApi, () => true, null, fetchV17.api)
+  mockMethod(consumer, '_getApi', () => true, null, fetchV17.api)
 
-  const failingPool = consumer[kCreateConnectionPool]()
+  const failingPool = consumer._createConnectionPool()
   t.after(() => failingPool.close())
   failingPool.get = ((broker, callback) => {
     fetchedNode = (broker as { nodeId?: number }).nodeId
@@ -3047,7 +3045,7 @@ test('fetch should clear preferred read replicas for all partitions in a failed 
   strictEqual(fetchedNode, 1)
   mockMetadata(consumer, 1, null, metadata)
 
-  const successfulPool = consumer[kCreateConnectionPool]()
+  const successfulPool = consumer._createConnectionPool()
   const connection = {
     instanceId: 1,
     send (
@@ -3118,10 +3116,10 @@ test('preferred read replica should expire and fall back to leader', async t => 
     ]
   })
 
-  strictEqual(consumer[kGetFetchNode](metadata, topic, 0, now), 1)
+  strictEqual(consumer._getFetchNode(metadata, topic, 0, now), 1)
 
-  now += consumer[kOptions].metadataMaxAge! + 1
-  strictEqual(consumer[kGetFetchNode](metadata, topic, 0, now), 0)
+  now += consumer._options.metadataMaxAge! + 1
+  strictEqual(consumer._getFetchNode(metadata, topic, 0, now), 0)
 })
 
 test('preferred read replica should clear and refresh metadata when cached node is offline', async t => {
@@ -3162,9 +3160,9 @@ test('preferred read replica should clear and refresh metadata when cached node 
     ]
   })
 
-  strictEqual(consumer[kGetFetchNode](offlineMetadata, topic, 0, Date.now()), 0)
+  strictEqual(consumer._getFetchNode(offlineMetadata, topic, 0, Date.now()), 0)
   strictEqual(metadataCleared, true)
-  strictEqual(consumer[kGetFetchNode](metadata, topic, 0, Date.now()), 0)
+  strictEqual(consumer._getFetchNode(metadata, topic, 0, Date.now()), 0)
 })
 
 test('fetch should fall back to requested node when partitions prefer different replicas', async t => {
@@ -3172,7 +3170,7 @@ test('fetch should fall back to requested node when partitions prefer different 
   const topicId = '00000000-0000-0000-0000-000000000001'
   const consumer = createConsumer(t)
   const metadata = createPreferredReplicaMetadata(topic, topicId, 2)
-  const pool = consumer[kCreateConnectionPool]()
+  const pool = consumer._createConnectionPool()
   const connection = {
     instanceId: 1,
     send (
@@ -3238,7 +3236,7 @@ test('fetch should fall back to requested node when partitions prefer different 
   })
 
   mockMetadata(consumer, 1, null, metadata)
-  mockMethod(consumer, kGetApi, 1, null, fetchV17.api)
+  mockMethod(consumer, '_getApi', 1, null, fetchV17.api)
   pool.get = ((broker, callback) => {
     fetchedNode = (broker as { nodeId?: number }).nodeId
     callback(null, connection as any)
@@ -3363,7 +3361,7 @@ test('fetch should handle errors from Connection.get', async t => {
     topics: new Map()
   })
 
-  const pool = consumer[kCreateConnectionPool]()
+  const pool = consumer._createConnectionPool()
   t.after(() => pool.close())
 
   mockConnectionPoolGet(pool, 1)
@@ -3469,7 +3467,7 @@ test('fetch should handle errors from the API', async t => {
     topics: new Map()
   })
 
-  const pool = consumer[kCreateConnectionPool]()
+  const pool = consumer._createConnectionPool()
   mockAPI(pool, fetchV17.api.key)
   t.after(() => pool.close())
 
@@ -3665,7 +3663,7 @@ test('fetch with READ_COMMITTED should not crash on an abort marker with no matc
   const topic = 'test-topic'
   const topicId = '00000000-0000-0000-0000-000000000001'
   const consumer = createConsumer(t)
-  const pool = consumer[kCreateConnectionPool]()
+  const pool = consumer._createConnectionPool()
   const metadata = createPreferredReplicaMetadata(topic, topicId)
 
   // The control batch is not included in abortedTransactions because the fetch starts
@@ -3764,7 +3762,7 @@ test('fetch with READ_COMMITTED should not crash on an abort marker with no matc
   t.after(() => pool.close())
 
   mockMetadata(consumer, 1, null, metadata)
-  mockMethod(consumer, kGetApi, 1, null, fetchV17.api)
+  mockMethod(consumer, '_getApi', 1, null, fetchV17.api)
   pool.get = ((_broker, callback) => {
     callback(null, connection as any)
   }) as typeof pool.get
@@ -3912,7 +3910,7 @@ test('commit should validate the supplied options', async t => {
 test('commit should handle errors from the API (findGroupCoordinator)', async t => {
   const consumer = createConsumer(t)
 
-  mockAPI(consumer[kConnections], findCoordinatorV6.api.key)
+  mockAPI(consumer._connections, findCoordinatorV6.api.key)
 
   // Attempt to commit with mocked error
   try {
@@ -3953,7 +3951,7 @@ test('commit should handle errors from the API (offsetCommit)', async t => {
   // First join the group
   await consumer.joinGroup()
 
-  mockAPI(consumer[kConnections], offsetCommitV9.api.key)
+  mockAPI(consumer._connections, offsetCommitV9.api.key)
 
   // Attempt to commit with mocked error
   try {
@@ -4171,7 +4169,7 @@ test('listOffsets should handle errors from Connection.get', async t => {
   const topic = await createTopic(t, true)
   await consumer.metadata({ topics: [topic] })
 
-  mockConnectionPoolGet(consumer[kConnections], 1)
+  mockConnectionPoolGet(consumer._connections, 1)
 
   // Attempt to list offsets with the mocked connection
   try {
@@ -4226,7 +4224,7 @@ test('listOffsets should accept a custom isolation level in strict mode', async 
 test('listOffsets should refresh metadata and retry when leadership moves (NOT_LEADER_OR_FOLLOWER)', async t => {
   const topic = 'test-topic'
   // retries: 0 isolates the outer forceUpdateMetadata retry (the fix under test) from
-  // kPerformWithRetry's own internal retry loop, which would otherwise resend the same
+  // _performWithRetry's own internal retry loop, which would otherwise resend the same
   // request against the same stale leader before this code ever sees the error.
   const consumer = createConsumer(t, { retryDelay: 0, retries: 0 })
   const connection = { instanceId: 1, send () {} }
@@ -4253,7 +4251,7 @@ test('listOffsets should refresh metadata and retry when leadership moves (NOT_L
   )
 
   mockConnectionPoolGet(
-    consumer[kConnections],
+    consumer._connections,
     () => true,
     null,
     null,
@@ -4265,7 +4263,7 @@ test('listOffsets should refresh metadata and retry when leadership moves (NOT_L
 
   mockMethod(
     consumer,
-    kGetApi,
+    '_getApi',
     () => true,
     null,
     null,
@@ -4601,7 +4599,7 @@ test('listCommittedOffsets should handle errors from the API', async t => {
   const consumer = createConsumer(t)
   const topic = await createTopic(t, true, 2)
 
-  mockAPI(consumer[kConnections], offsetFetchV9.api.key)
+  mockAPI(consumer._connections, offsetFetchV9.api.key)
 
   // First join the group
   await consumer.joinGroup()
@@ -4630,10 +4628,10 @@ test('listCommittedOffsets should normalize legacy OffsetFetch responses', async
   const topic = await createTopic(t, true)
 
   await consumer.joinGroup()
-  consumer[kApis] = consumer[kApis].map(api =>
+  consumer._apis = consumer._apis.map(api =>
     api.name === 'OffsetFetch' ? { ...api, minVersion: 0, maxVersion: 3 } : api)
 
-  mockAPI(consumer[kConnections], offsetFetchV3.api.key, null, null, (
+  mockAPI(consumer._connections, offsetFetchV3.api.key, null, null, (
     _original,
     _apiKey,
     apiVersion,
@@ -4692,7 +4690,7 @@ test('listCommittedOffsets should refresh member epoch and retry STALE_MEMBER_EP
   consumer.memberId = 'test-member'
 
   mockConnectionPoolGet(
-    consumer[kConnections],
+    consumer._connections,
     () => true,
     null,
     null,
@@ -4715,7 +4713,7 @@ test('listCommittedOffsets should refresh member epoch and retry STALE_MEMBER_EP
 
   mockMethod(
     consumer,
-    kGetApi,
+    '_getApi',
     () => true,
     null,
     null,
@@ -4743,7 +4741,7 @@ test('listCommittedOffsets should refresh member epoch and retry STALE_MEMBER_EP
   )
 
   mockAPI(
-    consumer[kConnections],
+    consumer._connections,
     apiKey => apiKey === offsetFetchV9.api.key || apiKey === consumerGroupHeartbeatV1.api.key,
     null,
     null,
@@ -4995,7 +4993,7 @@ test('getLag should reflect successful manual commits for streams with the parti
 
     // Neither an older successful commit nor a failed commit can advance the local high-water mark.
     await consumer.commit({ offsets: [{ topic, partition: 0, offset: 1n, leaderEpoch: 0 }] })
-    mockMethod(consumer, kGetApi)
+    mockMethod(consumer, '_getApi')
     await rejects(consumer.commit({ offsets: [{ topic, partition: 0, offset: 3n, leaderEpoch: 0 }] }))
     for (const stream of streams) {
       strictEqual(stream.offsetsCommitted.get(key), 2n)
@@ -5126,7 +5124,7 @@ test('getLag should handle errors from Connection.get', async t => {
   const topic = await createTopic(t, true)
   await consumer.metadata({ topics: [topic] })
 
-  mockConnectionPoolGet(consumer[kConnections], 1)
+  mockConnectionPoolGet(consumer._connections, 1)
 
   // Attempt to list offsets with the mocked connection
   try {
@@ -5322,7 +5320,7 @@ test('commit should invalidate cached coordinator on coordinator protocol errors
 
   strictEqual(consumer.coordinatorId, coordinatorId)
 
-  mockConnectionPoolGet(consumer[kConnections], 1, null, {} as any)
+  mockConnectionPoolGet(consumer._connections, 1, null, {} as any)
 
   await rejects(
     async () => {
@@ -5342,7 +5340,7 @@ test('commit should invalidate cached coordinator on coordinator connection erro
 
   strictEqual(consumer.coordinatorId, coordinatorId)
 
-  mockConnectionPoolGet(consumer[kConnections], 1, new NetworkError('Cannot connect to coordinator.'))
+  mockConnectionPoolGet(consumer._connections, 1, new NetworkError('Cannot connect to coordinator.'))
 
   await rejects(
     async () => {
@@ -5389,7 +5387,7 @@ test('a closed connection pool should surface a library error rather than an unc
   await consumer.findGroupCoordinator()
 
   // Close the pool underneath the running client, which is the state the original crash hit.
-  await consumer[kConnections].close()
+  await consumer._connections.close()
 
   await rejects(
     async () => {
@@ -5458,7 +5456,7 @@ test('findGroupCoordinator should fail when consumer is closed', async t => {
 test('findGroupCoordinator should handle errors from Connection.getFirstAvailable', async t => {
   const consumer = createConsumer(t)
 
-  mockConnectionPoolGetFirstAvailable(consumer[kConnections])
+  mockConnectionPoolGetFirstAvailable(consumer._connections)
 
   // Attempt to find coordinator with the mocked connection
   try {
@@ -5473,7 +5471,7 @@ test('findGroupCoordinator should handle errors from Connection.getFirstAvailabl
 test('findGroupCoordinator should handle errors from the API', async t => {
   const consumer = createConsumer(t)
 
-  mockAPI(consumer[kConnections], findCoordinatorV6.api.key)
+  mockAPI(consumer._connections, findCoordinatorV6.api.key)
 
   try {
     await consumer.findGroupCoordinator()
@@ -5653,14 +5651,14 @@ test('joinGroup should use negotiated legacy APIs and continue to SyncGroup', as
         }
       }
 
-      consumer[kApis] = [
+      consumer._apis = [
         { apiKey: joinGroupV5.api.key, name: 'JoinGroup', minVersion: version, maxVersion: version },
         { apiKey: syncGroupV5.api.key, name: 'SyncGroup', minVersion: 5, maxVersion: 5 },
         { apiKey: leaveGroupV5.api.key, name: 'LeaveGroup', minVersion: 5, maxVersion: 5 }
       ]
 
       mockConnectionPoolGet(
-        consumer[kConnections],
+        consumer._connections,
         () => true,
         null,
         null,
@@ -5681,7 +5679,7 @@ test('joinGroup should use negotiated legacy APIs and continue to SyncGroup', as
       )
       mockMethod(
         consumer,
-        kGetApi,
+        '_getApi',
         () => true,
         null,
         null,
@@ -5779,14 +5777,14 @@ test('joinGroup should use negotiated legacy SyncGroup APIs and continue with as
         }
       }
 
-      consumer[kApis] = [
+      consumer._apis = [
         { apiKey: joinGroupV5.api.key, name: 'JoinGroup', minVersion: 5, maxVersion: 5 },
         { apiKey: syncGroupV5.api.key, name: 'SyncGroup', minVersion: version, maxVersion: version },
         { apiKey: leaveGroupV5.api.key, name: 'LeaveGroup', minVersion: 5, maxVersion: 5 }
       ]
 
       mockConnectionPoolGet(
-        consumer[kConnections],
+        consumer._connections,
         () => true,
         null,
         null,
@@ -5807,7 +5805,7 @@ test('joinGroup should use negotiated legacy SyncGroup APIs and continue with as
       )
       mockMethod(
         consumer,
-        kGetApi,
+        '_getApi',
         () => true,
         null,
         null,
@@ -5910,7 +5908,7 @@ test('heartbeat should use negotiated legacy APIs and continue the consumer stat
         }
       }
 
-      consumer[kApis] = [
+      consumer._apis = [
         { apiKey: joinGroupV5.api.key, name: 'JoinGroup', minVersion: 5, maxVersion: 5 },
         { apiKey: syncGroupV5.api.key, name: 'SyncGroup', minVersion: 5, maxVersion: 5 },
         { apiKey: api.key, name: 'Heartbeat', minVersion: version, maxVersion: version },
@@ -5918,7 +5916,7 @@ test('heartbeat should use negotiated legacy APIs and continue the consumer stat
       ]
 
       mockConnectionPoolGet(
-        consumer[kConnections],
+        consumer._connections,
         () => true,
         null,
         null,
@@ -5939,7 +5937,7 @@ test('heartbeat should use negotiated legacy APIs and continue the consumer stat
       )
       mockMethod(
         consumer,
-        kGetApi,
+        '_getApi',
         () => true,
         null,
         null,
@@ -6155,13 +6153,13 @@ for (const cooperative of [false, true]) {
 
     await second.topics.trackAll(topic)
     const join = second.joinGroup()
-    await waitFor(() => strictEqual(first[kRevokingPartitions]?.size, cooperative ? 1 : 2))
+    await waitFor(() => strictEqual(first._revokingPartitions?.size, cooperative ? 1 : 2))
     const generation = first.generationId
     if (cooperative) {
       // Hold the commit beyond the 6s session timeout, but within the rebalance deadline.
       await sleep(7000)
       strictEqual(first.generationId, generation)
-      strictEqual(first[kRevokingPartitions]?.size, 1)
+      strictEqual(first._revokingPartitions?.size, 1)
     }
     await Promise.all(commits.map(commit => commit()))
     await join
@@ -6870,7 +6868,7 @@ test('joinGroup should provide default values for missing options', async t => {
 test('joinGroup should handle errors from Connection.get', async t => {
   const consumer = createConsumer(t)
 
-  mockConnectionPoolGet(consumer[kConnections], 3)
+  mockConnectionPoolGet(consumer._connections, 3)
 
   // Attempt to join group with the mocked error
   try {
@@ -6886,7 +6884,7 @@ test('joinGroup should handle errors from Connection.get', async t => {
 test('joinGroup should handle errors from the API (joinGroup)', async t => {
   const consumer = createConsumer(t)
 
-  mockAPI(consumer[kConnections], joinGroupV9.api.key)
+  mockAPI(consumer._connections, joinGroupV9.api.key)
 
   // Attempt to join group with the mocked error
   try {
@@ -6902,7 +6900,7 @@ test('joinGroup should handle errors from the API (joinGroup)', async t => {
 test('joinGroup should handle errors from the API (syncGroup)', async t => {
   const consumer = createConsumer(t)
 
-  mockAPI(consumer[kConnections], syncGroupV5.api.key)
+  mockAPI(consumer._connections, syncGroupV5.api.key)
 
   // Attempt to join group with the mocked error
   try {
@@ -6918,7 +6916,7 @@ test('joinGroup should handle errors from the API (syncGroup)', async t => {
 test('joinGroup should handle errors from the API (findCoordinator)', async t => {
   const consumer = createConsumer(t)
 
-  mockAPI(consumer[kConnections], findCoordinatorV6.api.key)
+  mockAPI(consumer._connections, findCoordinatorV6.api.key)
 
   // Attempt to join group with the mocked error
   try {
@@ -7039,7 +7037,7 @@ test('joinGroup should cancel when membership has been cancelled during join', a
 test('joinGroup should cancel when membership has been cancelled during sync', async t => {
   const consumer = createConsumer(t)
 
-  mockAPI(consumer[kConnections], syncGroupV5.api.key, null, null, (original: Function, ...args: any[]) => {
+  mockAPI(consumer._connections, syncGroupV5.api.key, null, null, (original: Function, ...args: any[]) => {
     consumer.leaveGroup()
     original(...args)
   })
@@ -7075,7 +7073,7 @@ test('joinGroup should cancel when membership has been cancelled during rejoin (
   const consumer = createConsumer(t)
 
   mockAPI(
-    consumer[kConnections],
+    consumer._connections,
     syncGroupV5.api.key,
     new ProtocolError('REBALANCE_IN_PROGRESS', null, { cancelMembership: true })
   )
@@ -7087,7 +7085,7 @@ test('joinGroup should cancel when membership has been cancelled during rejoin (
   const consumer = createConsumer(t)
 
   mockAPI(
-    consumer[kConnections],
+    consumer._connections,
     syncGroupV5.api.key,
     new ProtocolError('UNKNOWN_MEMBER_ID', null, { cancelMembership: true })
   )
@@ -7098,7 +7096,7 @@ test('joinGroup should cancel when membership has been cancelled during rejoin (
 test('joinGroup should fail with a bounded error rather than retrying forever when the broker keeps requesting a rejoin', async t => {
   const consumer = createConsumer(t, { retries: 1, retryDelay: 0 })
 
-  mockAPI(consumer[kConnections], syncGroupV5.api.key, null, null, (_original: Function, ...args: any[]) => {
+  mockAPI(consumer._connections, syncGroupV5.api.key, null, null, (_original: Function, ...args: any[]) => {
     const groupCallback = args.at(-1)
     groupCallback(new ProtocolError('REBALANCE_IN_PROGRESS'))
     return true // Keep mocking: the broker never stops asking for a rejoin
@@ -7116,7 +7114,7 @@ test('joinGroup should fail with a bounded error rather than retrying forever wh
 test('joinGroup should bound retries when JoinGroup keeps requesting a rejoin', async t => {
   const consumer = createConsumer(t, { retries: 1, retryDelay: 0 })
 
-  mockAPI(consumer[kConnections], joinGroupV5.api.key, null, null, (_original: Function, ...args: any[]) => {
+  mockAPI(consumer._connections, joinGroupV5.api.key, null, null, (_original: Function, ...args: any[]) => {
     const groupCallback = args.at(-1)
     groupCallback(new ProtocolError('MEMBER_ID_REQUIRED'))
     return true
@@ -7140,7 +7138,7 @@ test('joinGroup should not consume retries for the MEMBER_ID_REQUIRED handshake'
   })
   let joinGroupCalls = 0
 
-  mockAPI(consumer[kConnections], joinGroupV9.api.key, null, null, (_original: Function, ...args: any[]) => {
+  mockAPI(consumer._connections, joinGroupV9.api.key, null, null, (_original: Function, ...args: any[]) => {
     joinGroupCalls++
     const groupCallback = args.at(-1)
 
@@ -7285,7 +7283,7 @@ test('leaveGroup should use a negotiated legacy API with one member', async t =>
   mockConsumerGroupCoordinator(consumer, 1)
   mockMethod(
     consumer,
-    kGetApi,
+    '_getApi',
     () => true,
     null,
     null,
@@ -7322,7 +7320,7 @@ test('leaveGroup should handle errors from Connection.get', async t => {
   // First join the group
   await consumer.joinGroup()
 
-  mockConnectionPoolGet(consumer[kConnections], 1)
+  mockConnectionPoolGet(consumer._connections, 1)
 
   // Attempt to leave group with the mocked connection
   try {
@@ -7340,7 +7338,7 @@ test('leaveGroup should handle errors from the API', async t => {
   // First join the group
   await consumer.joinGroup()
 
-  mockAPI(consumer[kConnections], leaveGroupV5.api.key)
+  mockAPI(consumer._connections, leaveGroupV5.api.key)
 
   // Attempt to leave group with the mocked API
   try {
@@ -7374,7 +7372,7 @@ test('leaveGroup should handle unknown member errors gracefully', async t => {
   // First join the group
   await consumer.joinGroup()
 
-  mockAPI(consumer[kConnections], leaveGroupV5.api.key, new ProtocolError('UNKNOWN_MEMBER_ID'))
+  mockAPI(consumer._connections, leaveGroupV5.api.key, new ProtocolError('UNKNOWN_MEMBER_ID'))
 
   // This should succeed despite the error because we handle the unknown member case
   await consumer.leaveGroup()
@@ -7458,7 +7456,7 @@ test('#heartbeat should regularly trigger events and support diagnostic channels
 test('#heartbeat should handle errors from the API', async t => {
   const consumer = createConsumer(t)
 
-  mockAPI(consumer[kConnections], heartbeatV4.api.key)
+  mockAPI(consumer._connections, heartbeatV4.api.key)
 
   await consumer.joinGroup()
 
@@ -7527,13 +7525,13 @@ test('group loss should report failed heartbeat recovery and re-arm after a succ
   consumer.on('error', () => {})
 
   await consumer.joinGroup()
-  consumer[kOptions].retries = 0
+  consumer._options.retries = 0
 
   for (let episode = 0; episode < 2; episode++) {
     const lost = new Promise<ConsumerGroupLostPayload>(resolve => consumer.once('consumer:group:lost', resolve))
     const failure = new ProtocolError('COORDINATOR_NOT_AVAILABLE')
-    mockAPI(consumer[kConnections], joinGroupV9.api.key, failure)
-    mockAPI(consumer[kConnections], heartbeatV4.api.key, new ProtocolError('REBALANCE_IN_PROGRESS'))
+    mockAPI(consumer._connections, joinGroupV9.api.key, failure)
+    mockAPI(consumer._connections, heartbeatV4.api.key, new ProtocolError('REBALANCE_IN_PROGRESS'))
 
     const payload = await lost
     strictEqual(payload.groupId, consumer.groupId)
@@ -7558,11 +7556,11 @@ test('group loss should report exhausted rejoin retries once', async t => {
   consumer.on('consumer:group:lost', payload => losses.push(payload))
   await consumer.joinGroup()
 
-  consumer[kOptions].retries = 1
-  consumer[kOptions].retryDelay = 10
+  consumer._options.retries = 1
+  consumer._options.retryDelay = 10
   mockMethod(
     consumer,
-    kGetApi,
+    '_getApi',
     () => true,
     null,
     null,
@@ -7619,7 +7617,7 @@ test('a late UNKNOWN_MEMBER_ID from OffsetCommit should preserve the rejoined me
   const firstMember = await consumer.joinGroup()
 
   const request = Promise.withResolvers<() => void>()
-  mockAPI(consumer[kConnections], offsetCommitV9.api.key, null, null, (_original, ...args) => {
+  mockAPI(consumer._connections, offsetCommitV9.api.key, null, null, (_original, ...args) => {
     request.resolve(() => args.at(-1)(new ProtocolError('UNKNOWN_MEMBER_ID')))
   })
   const commit = consumer.commit({ offsets: [{ topic, partition: 0, offset: 1n, leaderEpoch: -1 }] })
@@ -7630,7 +7628,7 @@ test('a late UNKNOWN_MEMBER_ID from OffsetCommit should preserve the rejoined me
   ok(rejoinedMember && rejoinedMember !== firstMember)
 
   // Inspect the membership before the recovery JoinGroup can replace it or restore assignments.
-  mockAPI(consumer[kConnections], joinGroupV9.api.key, null, null, (original, ...args) => {
+  mockAPI(consumer._connections, joinGroupV9.api.key, null, null, (original, ...args) => {
     strictEqual(consumer.memberId, rejoinedMember)
     deepStrictEqual(consumer.assignments, [{ topic, partitions: [0] }])
     original(...args)
@@ -7648,7 +7646,7 @@ test('group loss should report a failed commit-triggered rejoin', async t => {
 
   const losses: ConsumerGroupLostPayload[] = []
   consumer.on('consumer:group:lost', payload => losses.push(payload))
-  mockAPI(consumer[kConnections], offsetCommitV9.api.key, new ProtocolError('ILLEGAL_GENERATION'))
+  mockAPI(consumer._connections, offsetCommitV9.api.key, new ProtocolError('ILLEGAL_GENERATION'))
   mockUnavailableAPI(consumer, 'JoinGroup')
 
   await rejects(
@@ -7668,7 +7666,7 @@ test('group loss should report a failed OffsetFetch-triggered rejoin', async t =
 
   const losses: ConsumerGroupLostPayload[] = []
   consumer.on('consumer:group:lost', payload => losses.push(payload))
-  mockAPI(consumer[kConnections], offsetFetchV9.api.key, new ProtocolError('UNKNOWN_MEMBER_ID'))
+  mockAPI(consumer._connections, offsetFetchV9.api.key, new ProtocolError('UNKNOWN_MEMBER_ID'))
   mockUnavailableAPI(consumer, 'JoinGroup')
 
   await rejects(consumer.listCommittedOffsets({ topics: [{ topic, partitions: [0] }] }), UnsupportedApiError)
@@ -7687,7 +7685,7 @@ test('group loss should not fire during a successful OffsetFetch-triggered rejoi
   consumer.on('consumer:group:lost', () => {
     lost = true
   })
-  mockAPI(consumer[kConnections], offsetFetchV9.api.key, new ProtocolError('UNKNOWN_MEMBER_ID'))
+  mockAPI(consumer._connections, offsetFetchV9.api.key, new ProtocolError('UNKNOWN_MEMBER_ID'))
 
   await consumer.listCommittedOffsets({ topics: [{ topic, partitions: [0] }] })
 
@@ -7706,13 +7704,13 @@ test('group loss and errors should not fire when closing during a rejoin retry d
   await consumer.joinGroup()
 
   const retrying = new Promise<void>(resolve => {
-    mockAPI(consumer[kConnections], joinGroupV9.api.key, null, null, (_original, ...args) => {
+    mockAPI(consumer._connections, joinGroupV9.api.key, null, null, (_original, ...args) => {
       args.at(-1)(new ProtocolError('UNKNOWN_MEMBER_ID'))
       resolve()
       return false
     })
   })
-  mockAPI(consumer[kConnections], heartbeatV4.api.key, new ProtocolError('REBALANCE_IN_PROGRESS'))
+  mockAPI(consumer._connections, heartbeatV4.api.key, new ProtocolError('REBALANCE_IN_PROGRESS'))
 
   await retrying
   await consumer.close(true)
@@ -7764,7 +7762,7 @@ test('#heartbeat should emit a stalled event when a rejoin fails', async t => {
   await once(consumer, 'consumer:heartbeat:end')
 
   mockUnavailableAPI(consumer, 'JoinGroup', false)
-  mockAPI(consumer[kConnections], heartbeatV4.api.key, new ProtocolError('REBALANCE_IN_PROGRESS'))
+  mockAPI(consumer._connections, heartbeatV4.api.key, new ProtocolError('REBALANCE_IN_PROGRESS'))
 
   const payload = (await stalled) as ConsumerHeartbeatStalledPayload
 
@@ -7798,7 +7796,7 @@ test('#heartbeat should emit a stalled event when a rejoin retries indefinitely'
   // Fail every JoinGroup lookup with a retriable error so the rejoin loop never terminates
   mockMethod(
     consumer,
-    kGetApi,
+    '_getApi',
     () => true,
     null,
     null,
@@ -7814,7 +7812,7 @@ test('#heartbeat should emit a stalled event when a rejoin retries indefinitely'
       return true
     }
   )
-  mockAPI(consumer[kConnections], heartbeatV4.api.key, new ProtocolError('REBALANCE_IN_PROGRESS'))
+  mockAPI(consumer._connections, heartbeatV4.api.key, new ProtocolError('REBALANCE_IN_PROGRESS'))
 
   const payload = (await stalled) as ConsumerHeartbeatStalledPayload
 
@@ -7843,7 +7841,7 @@ test('#heartbeat should not emit a stalled event when a rejoin succeeds within t
   // Delay the first rejoin attempt so it succeeds close to the rebalance bound
   mockMethod(
     consumer,
-    kGetApi,
+    '_getApi',
     () => true,
     null,
     null,
@@ -7859,7 +7857,7 @@ test('#heartbeat should not emit a stalled event when a rejoin succeeds within t
       return true
     }
   )
-  mockAPI(consumer[kConnections], heartbeatV4.api.key, new ProtocolError('REBALANCE_IN_PROGRESS'))
+  mockAPI(consumer._connections, heartbeatV4.api.key, new ProtocolError('REBALANCE_IN_PROGRESS'))
 
   await once(consumer, 'consumer:group:join')
   // Cover the rest of the extended window (rejoin entry + rebalanceTimeout + stall timeout)
@@ -7887,7 +7885,7 @@ test('#heartbeat should honor a per-operation heartbeatStallTimeout', async t =>
 test('#heartbeat should emit events when it was cancelled while waiting for Heartbeat API response', async t => {
   const consumer = createConsumer(t)
 
-  mockAPI(consumer[kConnections], heartbeatV4.api.key, null, null, (original: Function, ...args: any[]) => {
+  mockAPI(consumer._connections, heartbeatV4.api.key, null, null, (original: Function, ...args: any[]) => {
     consumer.leaveGroup(false, () => {})
     original(...args)
   })
@@ -8299,7 +8297,7 @@ test('cooperative sticky rebalance should only pause streams subscribed to revok
     original()
     return true
   })
-  mockMethod(streamB, kAutocommit, () => true, null, null, (original, ...args) => {
+  mockMethod(streamB, '_autocommit', () => true, null, null, (original, ...args) => {
     streamBFlushes++
     original(...args)
     return true
@@ -8381,7 +8379,7 @@ test(
       original()
       return true
     })
-    mockMethod(streamB, kAutocommit, () => true, null, null, (original, ...args) => {
+    mockMethod(streamB, '_autocommit', () => true, null, null, (original, ...args) => {
       streamBFlushes++
       original(...args)
       return true

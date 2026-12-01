@@ -43,33 +43,9 @@ import {
   type MessageToProduce
 } from '../../protocol/records.ts'
 import { runAsyncSeries } from '../../registries/abstract.ts'
-import {
-  kInstance,
-  kTransaction,
-  kTransactionAddOffsets,
-  kTransactionAddPartitions,
-  kTransactionCancel,
-  kTransactionCommitOffset,
-  kTransactionEnd,
-  kTransactionFindCoordinator,
-  kTransactionPrepare
-} from '../../symbols.ts'
+import { kTransaction } from '../../symbols.ts'
 import { emitExperimentalApiWarning, NumericMap } from '../../utils.ts'
-import {
-  Base,
-  kAfterCreate,
-  kCheckNotClosed,
-  kClosed,
-  kGetApi,
-  kGetBootstrapConnection,
-  kGetConnection,
-  kMetadata,
-  kOptions,
-  kPerformDeduplicated,
-  kPerformWithRetry,
-  kPrometheus,
-  kValidateOptions
-} from '../base/base.ts'
+import { Base } from '../base/base.ts'
 import { type ClusterMetadata } from '../base/types.ts'
 import { type Counter, ensureMetric, type Gauge } from '../metrics.ts'
 import {
@@ -275,7 +251,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
     super(options)
 
-    this[kValidateOptions](options, producerOptionsValidator, '/options')
+    this._validateOptions(options, producerOptionsValidator, '/options')
 
     if (options.beforeSerialization) {
       emitExperimentalApiWarning('beforeSerialization')
@@ -312,13 +288,13 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     this.#orderedSends = options.orderedSends ?? false
     this.#batchMaxBytes = options.batchMaxBytes ?? defaultBatchMaxBytes
     this.#lingerInflight = 0
-    this[kOptions].transactionalId ??= randomUUID()
+    this._options.transactionalId ??= randomUUID()
 
-    if (this[kPrometheus]) {
-      ensureMetric<Gauge>(this[kPrometheus], 'Gauge', 'kafka_producers', 'Number of active Kafka producers').inc()
+    if (this._prometheus) {
+      ensureMetric<Gauge>(this._prometheus, 'Gauge', 'kafka_producers', 'Number of active Kafka producers').inc()
 
       this.#metricsProducedMessages = ensureMetric<Counter>(
-        this[kPrometheus],
+        this._prometheus,
         'Counter',
         'kafka_produced_messages',
         'Number of produced Kafka messages'
@@ -333,7 +309,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       this.#sendOperation = this.#send.bind(this)
     }
 
-    this[kAfterCreate]('producer')
+    this._afterCreate('producer')
   }
 
   get producerId (): bigint | undefined {
@@ -368,7 +344,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       callback = createPromisifiedCallback<void>()
     }
 
-    if (this[kClosed]) {
+    if (this._closed) {
       callback(null)
       return callback[kCallbackPromise]
     }
@@ -382,7 +358,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       return callback[kCallbackPromise]
     }
 
-    this[kClosed] = true
+    this._closed = true
 
     this.#performClose(force as boolean, callback)
 
@@ -399,7 +375,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
     if (this.#streams.size) {
       if (!force) {
-        this[kClosed] = false
+        this._closed = false
         callback(new UserError('Cannot close producer while producing messages.'))
         return
       }
@@ -413,7 +389,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         error => {
           /* c8 ignore next 5 - Hard to test */
           if (error) {
-            this[kClosed] = false
+            this._closed = false
             callback(error)
             return
           }
@@ -428,13 +404,13 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
     super.close(error => {
       if (error) {
-        this[kClosed] = false
+        this._closed = false
         callback(error)
         return
       }
 
-      if (this[kPrometheus]) {
-        ensureMetric<Gauge>(this[kPrometheus], 'Gauge', 'kafka_producers', 'Number of active Kafka producers').dec()
+      if (this._prometheus) {
+        ensureMetric<Gauge>(this._prometheus, 'Gauge', 'kafka_producers', 'Number of active Kafka producers').dec()
       }
 
       callback(null)
@@ -454,11 +430,11 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       callback = createPromisifiedCallback<ProducerInfo>()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, produceOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, produceOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
@@ -489,11 +465,11 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       callback = createPromisifiedCallback<ProduceResult>()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    if (this.#transaction && options[kTransaction] !== this.#transaction[kInstance]) {
+    if (this.#transaction && options[kTransaction] !== this.#transaction._instance) {
       callback(
         new UserError(
           options[kTransaction]
@@ -505,13 +481,13 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, sendOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, sendOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
     }
 
-    const idempotent = options.idempotent ?? this[kOptions].idempotent
+    const idempotent = options.idempotent ?? this._options.idempotent
 
     if (idempotent) {
       if (typeof options.producerId !== 'undefined' || typeof options.producerEpoch !== 'undefined') {
@@ -536,9 +512,9 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       return callback[kCallbackPromise]
     }
 
-    options.acks ??= idempotent ? ProduceAcks.ALL : (this[kOptions].acks ?? ProduceAcks.LEADER)
+    options.acks ??= idempotent ? ProduceAcks.ALL : (this._options.acks ?? ProduceAcks.LEADER)
 
-    const sendTimeout = this.#transaction ? undefined : (options.sendTimeout ?? this[kOptions].sendTimeout)
+    const sendTimeout = this.#transaction ? undefined : (options.sendTimeout ?? this._options.sendTimeout)
 
     producerSendsChannel.traceCallback(
       typeof sendTimeout === 'number' ? this.#sendWithTimeout.bind(this, sendTimeout) : this.#sendOperation,
@@ -557,7 +533,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   ): ProducerStream<Key, Value, HeaderKey, HeaderValue> {
     options ??= {}
 
-    const validationError = this[kValidateOptions](options, producerStreamOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, producerStreamOptionsValidator, '/options', false)
     if (validationError) {
       throw validationError
     }
@@ -587,7 +563,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       callback = createPromisifiedCallback<Transaction<Key, Value, HeaderKey, HeaderValue>>()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
@@ -595,13 +571,13 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       options = {}
     }
 
-    const validationError = this[kValidateOptions](options, produceOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, produceOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
     }
 
-    if (!this[kOptions].idempotent) {
+    if (!this._options.idempotent) {
       callback(new UserError('Cannot begin a transaction on a non-idempotent producer.'))
       return callback[kCallbackPromise]
     }
@@ -620,7 +596,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     this.#transaction = new Transaction(this)
 
     producerTransactionsChannel.traceCallback(
-      this.#transaction[kTransactionPrepare],
+      this.#transaction._transactionPrepare,
       2,
       createDiagnosticContext({ client: this, operation: 'begin' }),
       this.#transaction,
@@ -634,7 +610,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
   getSendTopicPartitions (options: SendOptions<Key, Value, HeaderKey, HeaderValue>): Map<string, Set<number>> {
     const topicsPartitions = new Map<string, Set<number>>()
-    const partitioner = options.partitioner ?? this[kOptions].partitioner
+    const partitioner = options.partitioner ?? this._options.partitioner
 
     for (const message of options.messages) {
       const topic = message.topic
@@ -681,7 +657,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       callback = createPromisifiedCallback<Record<string, Broker>>()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
@@ -694,7 +670,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       return callback[kCallbackPromise]
     }
 
-    this[kMetadata]({ topics: Array.from(topicsPartitions!.keys()), autocreateTopics: options.autocreateTopics }, (
+    this._metadata({ topics: Array.from(topicsPartitions!.keys()), autocreateTopics: options.autocreateTopics }, (
       error,
       metadata
     ) => {
@@ -734,7 +710,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       callback = createPromisifiedCallback<Record<string, Connection>>()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
@@ -748,7 +724,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         'Preparing producer connections failed.',
         Object.entries(brokers!),
         ([topicPartition, broker], concurrentCallback) => {
-          this[kGetConnection](broker, (error, connection) => {
+          this._getConnection(broker, (error, connection) => {
             if (error) {
               concurrentCallback(error)
               return
@@ -771,7 +747,8 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     return callback[kCallbackPromise]
   }
 
-  [kTransactionFindCoordinator] (callback: CallbackWithPromise<void>): void {
+  /** @internal */
+  _transactionFindCoordinator (callback: CallbackWithPromise<void>): void {
     if (this.#coordinatorId !== undefined) {
       callback(null)
       return
@@ -779,19 +756,19 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
     const transactionalId = this.#transaction!.id
 
-    this[kPerformDeduplicated](
+    this._performDeduplicated(
       'findCoordinator',
       deduplicateCallback => {
-        this[kPerformWithRetry]<FindCoordinatorResponse>(
+        this._performWithRetry<FindCoordinatorResponse>(
           'findCoordinator',
           (retryCallback, attempt) => {
-            this[kGetBootstrapConnection]((error, connection) => {
+            this._getBootstrapConnection((error, connection) => {
               if (error) {
                 retryCallback(error)
                 return
               }
 
-              this[kGetApi]<FindCoordinatorRequest, FindCoordinatorResponse>('FindCoordinator', (error, api) => {
+              this._getApi<FindCoordinatorRequest, FindCoordinatorResponse>('FindCoordinator', (error, api) => {
                 if (error) {
                   retryCallback(error)
                   return
@@ -825,12 +802,13 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     )
   }
 
-  [kTransactionAddPartitions] (
+  /** @internal */
+  _transactionAddPartitions (
     transactionId: number,
     topicsPartitions: Map<string, Set<number>>,
     callback: CallbackWithPromise<void>
   ): void {
-    if (transactionId !== this.#transaction?.[kInstance]) {
+    if (transactionId !== this.#transaction?._instance) {
       callback(new UserError('The producer is in use by another transaction.'))
       return
     }
@@ -844,10 +822,10 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       })
     }
 
-    this[kPerformDeduplicated](
+    this._performDeduplicated(
       'addPartitionsToTransaction',
       deduplicateCallback => {
-        this[kPerformWithRetry]<void>(
+        this._performWithRetry<void>(
           'addPartitionsToTransaction',
           retryCallback => {
             this.#getCoordinatorConnection((error, connection) => {
@@ -856,7 +834,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                 return
               }
 
-              this[kGetApi]<AddPartitionsToTxnRequest, AddOffsetsToTxnResponse>('AddPartitionsToTxn', (error, api) => {
+              this._getApi<AddPartitionsToTxnRequest, AddOffsetsToTxnResponse>('AddPartitionsToTxn', (error, api) => {
                 if (error) {
                   retryCallback(this.#handleError(error))
                   return
@@ -892,16 +870,17 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     )
   }
 
-  [kTransactionAddOffsets] (transactionId: number, groupId: string, callback: CallbackWithPromise<void>): void {
-    if (transactionId !== this.#transaction?.[kInstance]) {
+  /** @internal */
+  _transactionAddOffsets (transactionId: number, groupId: string, callback: CallbackWithPromise<void>): void {
+    if (transactionId !== this.#transaction?._instance) {
       callback(new UserError('The producer is in use by another transaction.'))
       return
     }
 
-    this[kPerformDeduplicated](
+    this._performDeduplicated(
       'addOffsetsToTransaction',
       deduplicateCallback => {
-        this[kPerformWithRetry]<void>(
+        this._performWithRetry<void>(
           'addOffsetsToTransaction',
           retryCallback => {
             this.#getCoordinatorConnection((error, connection) => {
@@ -910,7 +889,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                 return
               }
 
-              this[kGetApi]<AddOffsetsToTxnRequest, AddOffsetsToTxnResponse>('AddOffsetsToTxn', (error, api) => {
+              this._getApi<AddOffsetsToTxnRequest, AddOffsetsToTxnResponse>('AddOffsetsToTxn', (error, api) => {
                 if (error) {
                   retryCallback(this.#handleError(error))
                   return
@@ -941,7 +920,8 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     )
   }
 
-  [kTransactionCommitOffset]<
+  /** @internal */
+  _transactionCommitOffset<
     MessageKey = Buffer,
     MessageValue = Buffer,
     MessageHeaderKey = Buffer,
@@ -951,18 +931,18 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     message: Message<MessageKey, MessageValue, MessageHeaderKey, MessageHeaderValue>,
     callback: CallbackWithPromise<void>
   ): void {
-    if (transactionId !== this.#transaction?.[kInstance]) {
+    if (transactionId !== this.#transaction?._instance) {
       callback(new UserError('The producer is in use by another transaction.'))
       return
     }
 
-    this[kPerformDeduplicated](
+    this._performDeduplicated(
       'commit',
       deduplicateCallback => {
-        this[kPerformWithRetry]<void>(
+        this._performWithRetry<void>(
           'commit',
           retryCallback => {
-            this[kMetadata]({ topics: [message.topic] }, (error, metadata) => {
+            this._metadata({ topics: [message.topic] }, (error, metadata) => {
               if (error) {
                 retryCallback(error)
                 return
@@ -971,13 +951,13 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
               const { groupId, generationId, memberId, coordinatorId } = message.metadata
                 .consumer as MessageConsumerMetadata
 
-              this[kGetConnection](metadata!.brokers.get(coordinatorId)!, (error, connection) => {
+              this._getConnection(metadata!.brokers.get(coordinatorId)!, (error, connection) => {
                 if (error) {
                   retryCallback(error)
                   return
                 }
 
-                this[kGetApi]<TxnOffsetCommitRequest, TxnOffsetCommitResponse>('TxnOffsetCommit', (error, api) => {
+                this._getApi<TxnOffsetCommitRequest, TxnOffsetCommitResponse>('TxnOffsetCommit', (error, api) => {
                   if (error) {
                     retryCallback(error)
                     return
@@ -1026,16 +1006,17 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     )
   }
 
-  [kTransactionEnd] (transactionId: number, commit: boolean, callback: CallbackWithPromise<void>): void {
-    if (transactionId !== this.#transaction?.[kInstance]) {
+  /** @internal */
+  _transactionEnd (transactionId: number, commit: boolean, callback: CallbackWithPromise<void>): void {
+    if (transactionId !== this.#transaction?._instance) {
       callback(new UserError('The producer is in use by another transaction.'))
       return
     }
 
-    this[kPerformDeduplicated](
+    this._performDeduplicated(
       'endTransaction',
       deduplicateCallback => {
-        this[kPerformWithRetry]<void>(
+        this._performWithRetry<void>(
           'endTransaction',
           retryCallback => {
             this.#getCoordinatorConnection((error, connection) => {
@@ -1044,7 +1025,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                 return
               }
 
-              this[kGetApi]<EndTxnRequest, EndTxnResponse>('EndTxn', (error, api) => {
+              this._getApi<EndTxnRequest, EndTxnResponse>('EndTxn', (error, api) => {
                 if (error) {
                   retryCallback(this.#handleError(error))
                   return
@@ -1077,8 +1058,9 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     )
   }
 
-  [kTransactionCancel] (transactionId: number, callback: CallbackWithPromise<void>): void {
-    if (transactionId !== this.#transaction?.[kInstance]) {
+  /** @internal */
+  _transactionCancel (transactionId: number, callback: CallbackWithPromise<void>): void {
+    if (transactionId !== this.#transaction?._instance) {
       callback(new UserError('The producer is in use by another transaction.'))
       return
     }
@@ -1093,10 +1075,10 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   ) {
     const transactionalId = this.#transaction?.id
 
-    this[kPerformDeduplicated](
+    this._performDeduplicated(
       'initProducerId',
       deduplicateCallback => {
-        this[kPerformWithRetry]<InitProducerIdResponse>(
+        this._performWithRetry<InitProducerIdResponse>(
           'initProducerId',
           (retryCallback, attempt) => {
             const onConnection: CallbackWithPromise<Connection> = (error, connection) => {
@@ -1105,7 +1087,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                 return
               }
 
-              this[kGetApi]<InitProducerIdRequest, InitProducerIdResponse>('InitProducerId', (error, api) => {
+              this._getApi<InitProducerIdRequest, InitProducerIdResponse>('InitProducerId', (error, api) => {
                 if (error) {
                   retryCallback(error)
                   return
@@ -1114,9 +1096,9 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                 api!(
                   connection!,
                   transactionalId,
-                  this[kOptions].timeout!,
-                  api!.version >= 3 ? (options.producerId ?? this[kOptions].producerId ?? -1n) : undefined,
-                  api!.version >= 3 ? (options.producerEpoch ?? this[kOptions].producerEpoch ?? -1) : undefined,
+                  this._options.timeout!,
+                  api!.version >= 3 ? (options.producerId ?? this._options.producerId ?? -1n) : undefined,
+                  api!.version >= 3 ? (options.producerEpoch ?? this._options.producerEpoch ?? -1) : undefined,
                   (error, response) => {
                     retryCallback(this.#handleError(error), response)
                   }
@@ -1125,12 +1107,12 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
             }
 
             // The transactional path fails over inside #getCoordinatorConnection (via
-            // #findCoordinator -> kGetBootstrapConnection). The idempotent path must thread
-            // `attempt` so kGetBootstrapConnection rotates past a reachable-but-hung broker.
+            // #findCoordinator -> _getBootstrapConnection). The idempotent path must thread
+            // `attempt` so _getBootstrapConnection rotates past a reachable-but-hung broker.
             if (transactionalId) {
               this.#getCoordinatorConnection(onConnection)
             } else {
-              this[kGetBootstrapConnection](onConnection, attempt)
+              this._getBootstrapConnection(onConnection, attempt)
             }
           },
           (error, response) => {
@@ -1189,9 +1171,9 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   }
 
   #send (options: SendOptions<Key, Value, HeaderKey, HeaderValue>, callback: CallbackWithPromise<ProduceResult>): void {
-    options.idempotent ??= this[kOptions].idempotent
-    options.repeatOnStaleMetadata ??= this[kOptions].repeatOnStaleMetadata
-    options.partitioner ??= this[kOptions].partitioner
+    options.idempotent ??= this._options.idempotent
+    options.repeatOnStaleMetadata ??= this._options.repeatOnStaleMetadata
+    options.partitioner ??= this._options.partitioner
 
     const { idempotent, partitioner } = options as Required<SendOptions<Key, Value, HeaderKey, HeaderValue>>
     let producerId: bigint | undefined = options.producerId
@@ -1224,7 +1206,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     }
 
     const produceOptions: Partial<CreateRecordsBatchOptions> = {
-      compression: options.compression ?? this[kOptions].compression,
+      compression: options.compression ?? this._options.compression,
       producerId,
       producerEpoch,
       sequences: idempotent ? this.#sequences : undefined,
@@ -1327,7 +1309,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
     if (this.#transaction) {
       // Get the metadata for topics, we need to normalize the partitions
-      this[kMetadata]({ topics: topicsArray, autocreateTopics: options.autocreateTopics }, (error, metadata) => {
+      this._metadata({ topics: topicsArray, autocreateTopics: options.autocreateTopics }, (error, metadata) => {
         if (error) {
           callback(error)
           return
@@ -1565,7 +1547,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     }
 
     // Get the metadata with the topic/partitions informations
-    this[kMetadata]({ topics, autocreateTopics: sendOptions.autocreateTopics }, (error, metadata) => {
+    this._metadata({ topics, autocreateTopics: sendOptions.autocreateTopics }, (error, metadata) => {
       if (error) {
         callback(error)
         return
@@ -1666,7 +1648,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     callback: CallbackWithPromise<ProduceResult>
   ): void {
     // Get the metadata with the topic/partitions informations
-    this[kMetadata]({ topics, autocreateTopics: sendOptions.autocreateTopics }, (error, metadata) => {
+    this._metadata({ topics, autocreateTopics: sendOptions.autocreateTopics }, (error, metadata) => {
       if (error) {
         callback(error)
         return
@@ -1855,7 +1837,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     const { sendOptions, produceOptions } = operation
 
     if (!metadata) {
-      this[kMetadata](
+      this._metadata(
         { topics: operation.topics, autocreateTopics: sendOptions.autocreateTopics },
         (error, metadata) => {
           if (error) {
@@ -2042,7 +2024,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         this.#performSingleDestinationSend(
           topics,
           destination,
-          this[kOptions].timeout!,
+          this._options.timeout!,
           sendOptions.acks,
           sendOptions.autocreateTopics,
           repeatOnStaleMetadata,
@@ -2095,7 +2077,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         }
 
         this.clearMetadata()
-        this[kMetadata]({ topics, autocreateTopics: sendOptions.autocreateTopics }, (error, metadata) => {
+        this._metadata({ topics, autocreateTopics: sendOptions.autocreateTopics }, (error, metadata) => {
           if (error) {
             callback(error, results)
             return
@@ -2163,7 +2145,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   ): void {
     let refreshMetadata = false
 
-    this[kPerformWithRetry]<boolean | ProduceResponse>(
+    this._performWithRetry<boolean | ProduceResponse>(
       'produce',
       retryCallback => {
         // No attempt starts for calls which have all failed with their sendTimeout
@@ -2172,7 +2154,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           return
         }
 
-        this[kMetadata]({ topics, autocreateTopics, forceUpdate: refreshMetadata, retries: 0 }, (error, metadata) => {
+        this._metadata({ topics, autocreateTopics, forceUpdate: refreshMetadata, retries: 0 }, (error, metadata) => {
           if (error) {
             refreshMetadata = NetworkError.isRetryable(error)
             retryCallback(error)
@@ -2183,14 +2165,14 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           const { topic, partition } = destination.messages[0]
           const leader = metadata!.topics.get(topic)!.partitions[partition!].leader
 
-          this[kGetConnection](metadata!.brokers.get(leader)!, (error, connection) => {
+          this._getConnection(metadata!.brokers.get(leader)!, (error, connection) => {
             if (error) {
               refreshMetadata = NetworkError.isRetryable(error)
               retryCallback(error)
               return
             }
 
-            this[kGetApi]<ProduceRequest, ProduceResponse>('Produce', (error, api) => {
+            this._getApi<ProduceRequest, ProduceResponse>('Produce', (error, api) => {
               if (error) {
                 refreshMetadata = NetworkError.isRetryable(error)
                 retryCallback(error)
@@ -2383,7 +2365,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
   #getCoordinatorConnection (callback: CallbackWithPromise<Connection>): void {
     if (this.#coordinatorId === undefined) {
-      this[kTransactionFindCoordinator](error => {
+      this._transactionFindCoordinator(error => {
         if (error) {
           callback(error)
           return
@@ -2395,13 +2377,13 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     }
 
     // Get a connection to the coordinator
-    this[kMetadata]({}, (error, metadata) => {
+    this._metadata({}, (error, metadata) => {
       if (error) {
         callback(error)
         return
       }
 
-      this[kGetConnection](metadata!.brokers.get(this.#coordinatorId!)!, (error, connection) => {
+      this._getConnection(metadata!.brokers.get(this.#coordinatorId!)!, (error, connection) => {
         if (error) {
           callback(this.#handleError(error))
           return

@@ -16,23 +16,7 @@ import { type FindCoordinatorRequest, type FindCoordinatorResponse } from '../..
 import { createDiagnosticContext, shareConsumerGroupChannel, shareConsumerHeartbeatChannel } from '../../diagnostic.ts'
 import { findErrorBy, UserError } from '../../errors.ts'
 import { type Broker, type Connection } from '../../network/connection.ts'
-import {
-  Base,
-  type BaseEvents,
-  kAfterCreate,
-  kCheckNotClosed,
-  kClosed,
-  kConnections,
-  kFormatValidationErrors,
-  kGetApi,
-  kGetBootstrapConnection,
-  kGetConnection,
-  kMetadata,
-  kOptions,
-  kPerformDeduplicated,
-  kPerformWithRetry,
-  kPrometheus
-} from '../base/base.ts'
+import { Base, type BaseEvents } from '../base/base.ts'
 import { type GroupAssignment } from '../consumer/types.ts'
 import { ensureMetric, type Gauge } from '../metrics.ts'
 import { defaultShareHeartbeatInterval } from './options.ts'
@@ -85,7 +69,7 @@ export class ShareConsumer extends Base<ShareConsumerOptions, ShareConsumerEvent
 
   constructor (options: ShareConsumerOptions) {
     super(options)
-    this.#validate(this[kOptions], shareConsumerOptionsValidator)
+    this.#validate(this._options, shareConsumerOptionsValidator)
 
     this.groupId = options.groupId
     this.memberId = randomUUID()
@@ -100,16 +84,16 @@ export class ShareConsumer extends Base<ShareConsumerOptions, ShareConsumerEvent
     this.#heartbeatInterval = defaultShareHeartbeatInterval
     this.#pendingAssignment = null
 
-    if (this[kPrometheus]) {
+    if (this._prometheus) {
       ensureMetric<Gauge>(
-        this[kPrometheus],
+        this._prometheus,
         'Gauge',
         'kafka_share_consumers',
         'Number of active Kafka share consumers'
       ).inc()
     }
 
-    this[kAfterCreate]('share-consumer')
+    this._afterCreate('share-consumer')
   }
 
   get memberEpoch (): number {
@@ -131,7 +115,7 @@ export class ShareConsumer extends Base<ShareConsumerOptions, ShareConsumerEvent
       callback = createPromisifiedCallback<string>()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
@@ -190,7 +174,7 @@ export class ShareConsumer extends Base<ShareConsumerOptions, ShareConsumerEvent
       callback = createPromisifiedCallback<void>()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
@@ -200,7 +184,7 @@ export class ShareConsumer extends Base<ShareConsumerOptions, ShareConsumerEvent
     }
 
     // Concurrent calls wait for the same request
-    this[kPerformDeduplicated](
+    this._performDeduplicated(
       'leaveGroup',
       deduplicateCallback => {
         this.#state = 'leaving'
@@ -239,26 +223,26 @@ export class ShareConsumer extends Base<ShareConsumerOptions, ShareConsumerEvent
       callback = createPromisifiedCallback<void>()
     }
 
-    if (this[kClosed]) {
+    if (this._closed) {
       callback(null)
       return callback[kCallbackPromise]
     }
 
-    this[kClosed] = true
+    this._closed = true
     this.#cancelHeartbeat()
     this.#generation++
 
     const closeConnections = () => {
       super.close(error => {
         if (error) {
-          this[kClosed] = false
+          this._closed = false
           callback(error)
           return
         }
 
-        if (this[kPrometheus]) {
+        if (this._prometheus) {
           ensureMetric<Gauge>(
-            this[kPrometheus],
+            this._prometheus,
             'Gauge',
             'kafka_share_consumers',
             'Number of active Kafka share consumers'
@@ -298,14 +282,14 @@ export class ShareConsumer extends Base<ShareConsumerOptions, ShareConsumerEvent
 
   #performHeartbeat (generation: number, callback: CallbackWithPromise<void>): void {
     // The membership ended while the heartbeat was inflight or waiting for a retry
-    const stale = () => this[kClosed] || generation !== this.#generation
+    const stale = () => this._closed || generation !== this.#generation
 
     this.emitWithDebug('share-consumer:heartbeat', 'start', this.#groupPayload())
 
     this.#performGroupOperation<ShareGroupHeartbeatResponse>(
       'shareGroupHeartbeat',
       (connection, groupCallback) => {
-        this[kGetApi]<ShareGroupHeartbeatRequest, ShareGroupHeartbeatResponse>('ShareGroupHeartbeat', (error, api) => {
+        this._getApi<ShareGroupHeartbeatRequest, ShareGroupHeartbeatResponse>('ShareGroupHeartbeat', (error, api) => {
           if (error) {
             groupCallback(error)
             return
@@ -321,7 +305,7 @@ export class ShareConsumer extends Base<ShareConsumerOptions, ShareConsumerEvent
             this.groupId,
             this.memberId,
             this.#memberEpoch,
-            this[kOptions].clientRack || null,
+            this._options.clientRack || null,
             this.#topics,
             groupCallback
           )
@@ -413,7 +397,7 @@ export class ShareConsumer extends Base<ShareConsumerOptions, ShareConsumerEvent
       'Resolving the assignment failed.',
       this.#topics,
       (topic, concurrentCallback) => {
-        this[kMetadata]({ topics: [topic], forceUpdate }, (error, metadata) => {
+        this._metadata({ topics: [topic], forceUpdate }, (error, metadata) => {
           // Loading the metadata fails with a UserError when the topic does not exist
           if (error instanceof UserError) {
             concurrentCallback(null, null)
@@ -460,7 +444,7 @@ export class ShareConsumer extends Base<ShareConsumerOptions, ShareConsumerEvent
 
       // Errors have already been emitted: the next heartbeat retries anyway
       this.#heartbeat(generation, () => {
-        if (!this[kClosed] && generation === this.#generation) {
+        if (!this._closed && generation === this.#generation) {
           this.#scheduleHeartbeat()
         }
       })
@@ -490,7 +474,7 @@ export class ShareConsumer extends Base<ShareConsumerOptions, ShareConsumerEvent
   }
 
   #sendLeaveGroup (connection: Connection, callback: CallbackWithPromise<ShareGroupHeartbeatResponse>): void {
-    this[kGetApi]<ShareGroupHeartbeatRequest, ShareGroupHeartbeatResponse>('ShareGroupHeartbeat', (error, api) => {
+    this._getApi<ShareGroupHeartbeatRequest, ShareGroupHeartbeatResponse>('ShareGroupHeartbeat', (error, api) => {
       if (error) {
         callback(error)
         return
@@ -502,7 +486,7 @@ export class ShareConsumer extends Base<ShareConsumerOptions, ShareConsumerEvent
   }
 
   #leaveGroupWhileClosing (callback: () => void): void {
-    const timeout = this[kOptions].leaveGroupTimeout
+    const timeout = this._options.leaveGroupTimeout
     const connection = this.#getGroupCoordinatorConnection()
     if (timeout === 0 || !connection) {
       callback()
@@ -562,19 +546,19 @@ export class ShareConsumer extends Base<ShareConsumerOptions, ShareConsumerEvent
   }
 
   #performFindGroupCoordinator (callback: CallbackWithPromise<GroupCoordinator>): void {
-    this[kPerformDeduplicated](
+    this._performDeduplicated(
       'findGroupCoordinator',
       deduplicateCallback => {
-        this[kPerformWithRetry]<FindCoordinatorResponse>(
+        this._performWithRetry<FindCoordinatorResponse>(
           'findGroupCoordinator',
           retryCallback => {
-            this[kGetBootstrapConnection]((error, connection) => {
+            this._getBootstrapConnection((error, connection) => {
               if (error) {
                 retryCallback(error)
                 return
               }
 
-              this[kGetApi]<FindCoordinatorRequest, FindCoordinatorResponse>('FindCoordinator', (error, api) => {
+              this._getApi<FindCoordinatorRequest, FindCoordinatorResponse>('FindCoordinator', (error, api) => {
                 if (error) {
                   retryCallback(error)
                   return
@@ -605,9 +589,9 @@ export class ShareConsumer extends Base<ShareConsumerOptions, ShareConsumerEvent
     operationId: string,
     operation: (connection: Connection, callback: CallbackWithPromise<ReturnType>) => void,
     callback: CallbackWithPromise<ReturnType>,
-    shouldSkipRetry: () => boolean = () => this[kClosed]
+    shouldSkipRetry: () => boolean = () => this._closed
   ): void {
-    this[kPerformWithRetry]<ReturnType>(
+    this._performWithRetry<ReturnType>(
       operationId,
       retryCallback => {
         this.#findGroupCoordinator((error, coordinator) => {
@@ -617,7 +601,7 @@ export class ShareConsumer extends Base<ShareConsumerOptions, ShareConsumerEvent
           }
 
           // The address comes from FindCoordinator, so a missing subscribed topic cannot block the request
-          this[kGetConnection](coordinator!, (error, connection) => {
+          this._getConnection(coordinator!, (error, connection) => {
             if (error) {
               retryCallback(this.#handleError(error))
               return
@@ -658,13 +642,13 @@ export class ShareConsumer extends Base<ShareConsumerOptions, ShareConsumerEvent
       return null
     }
 
-    const connection = this[kConnections].getEstablishedConnection(this.#coordinator)
+    const connection = this._connections.getEstablishedConnection(this.#coordinator)
     return connection?.isConnected() === true ? connection : null
   }
 
   #validate (target: unknown, validator: ValidateFunction): void {
     if (!validator(target)) {
-      throw new UserError(this[kFormatValidationErrors](validator, '/options'))
+      throw new UserError(this._formatValidationErrors(validator, '/options'))
     }
   }
 }

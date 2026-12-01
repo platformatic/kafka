@@ -2,7 +2,6 @@ import { deepStrictEqual, strictEqual } from 'node:assert'
 import { once } from 'node:events'
 import { connect, createServer, type AddressInfo, type Socket } from 'node:net'
 import { test } from 'node:test'
-import { kGetConnection } from '../../src/clients/base/base.ts'
 import { createConsumer, createProducer, createTopic, kafkaSingleBootstrapServers, mockMethod } from '../helpers.ts'
 
 // A TCP chunk can contain part of a Kafka frame, or several complete frames.
@@ -83,7 +82,7 @@ for (const loseAck of [false, true]) {
     })
 
     // Route the advertised partition leader through the proxy as well as the bootstrap broker.
-    mockMethod(producer, kGetConnection, () => true, null, undefined, (original, broker, callback) => {
+    mockMethod(producer, '_getConnection', () => true, null, undefined, (original, broker, callback) => {
       original({ ...broker, host: '127.0.0.1', port }, callback)
       return true
     })

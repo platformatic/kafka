@@ -1586,7 +1586,7 @@ test('Connection.send should deliver a retriable timeout error so the client can
       { message: 'Request timed out' }
     )
 
-    // The timeout error must be retriable so kPerformWithRetry (and the ListOffsets metadata-refresh
+    // The timeout error must be retriable so _performWithRetry (and the ListOffsets metadata-refresh
     // gate) re-issues the request on a fresh connection, rather than surfacing a dead-end failure.
     strictEqual((capturedError as unknown as { canRetry?: boolean } | null)?.canRetry, true, 'timeout error must carry canRetry === true')
     strictEqual(NetworkError.isRetryable(capturedError), true, 'timeout error must be retriable per NetworkError.isRetryable')

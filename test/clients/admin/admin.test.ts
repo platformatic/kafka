@@ -24,7 +24,6 @@ import {
   type GroupMember,
   type ListConsumerGroupOffsetsGroup
 } from '../../../src/clients/admin/index.ts'
-import { kApis, kConnections, kGetApi, kGetBootstrapConnection } from '../../../src/clients/base/base.ts'
 import { type Connection } from '../../../src/network/connection.ts'
 import { Reader } from '../../../src/protocol/reader.ts'
 import { type DescribeGroupsResponse } from '../../../src/apis/admin/describe-groups-v5.ts'
@@ -503,8 +502,8 @@ test('listTopics should tolerate only partition metadata errors without retrying
           }
         } as unknown as Connection
 
-        admin[kApis] = [{ apiKey: 3, name: 'Metadata', minVersion: version, maxVersion: version }]
-        admin[kGetBootstrapConnection] = callback => callback(null, connection)
+        admin._apis = [{ apiKey: 3, name: 'Metadata', minVersion: version, maxVersion: version }]
+        admin._getBootstrapConnection = callback => callback(null, connection)
 
         if (onlyPartitionErrors) {
           deepStrictEqual(await admin.listTopics(), ['a-topic', 'z-topic'])
@@ -542,7 +541,7 @@ test('listTopics should validate options in strict mode', async t => {
 test('listTopics should handle errors from Connection.getFirstAvailable', async t => {
   const admin = createAdmin(t)
 
-  mockConnectionPoolGetFirstAvailable(admin[kConnections])
+  mockConnectionPoolGetFirstAvailable(admin._connections)
 
   try {
     // Attempt to create a topic - should fail with connection error
@@ -828,7 +827,7 @@ test('createTopics should retarget controller when needed', async t => {
   const topicName = `test-topic-partitions-${randomUUID()}`
   let correctControllerId: number | null = null
 
-  const pool = admin[kConnections]
+  const pool = admin._connections
   const originalGet = pool.get.bind(pool)
   // @ts-ignore
   pool.get = function (broker: Broker, callback: CallbackWithPromise<Connection>) {
@@ -1043,7 +1042,7 @@ test('createTopics should accept the configs option in strict mode', async t => 
 test('createTopics should handle errors from Connection.getFirstAvailable', async t => {
   const admin = createAdmin(t)
 
-  mockConnectionPoolGetFirstAvailable(admin[kConnections])
+  mockConnectionPoolGetFirstAvailable(admin._connections)
 
   try {
     // Attempt to create a topic - should fail with connection error
@@ -1123,8 +1122,8 @@ test('createTopics should negotiate legacy versions and normalize their response
         }
       } as unknown as Connection
 
-      admin[kApis] = [{ apiKey: 19, name: 'CreateTopics', minVersion: version, maxVersion: version }]
-      admin[kGetBootstrapConnection] = callback => callback(null, connection)
+      admin._apis = [{ apiKey: 19, name: 'CreateTopics', minVersion: version, maxVersion: version }]
+      admin._getBootstrapConnection = callback => callback(null, connection)
 
       deepStrictEqual(await admin.createTopics({ topics: ['topic'] }), [
         {
@@ -1241,11 +1240,11 @@ test('deleteTopics should negotiate legacy versions with name-based requests', a
         { key: 20, version }
       ) as unknown as API<[Array<{ name: string }>, number], unknown>
 
-      admin[kApis] = [{ apiKey: 20, name: 'DeleteTopics', minVersion: 0, maxVersion: version }]
-      admin[kGetBootstrapConnection] = callback => callback(null, connection)
+      admin._apis = [{ apiKey: 20, name: 'DeleteTopics', minVersion: 0, maxVersion: version }]
+      admin._getBootstrapConnection = callback => callback(null, connection)
       mockMethod(
         admin,
-        kGetApi,
+        '_getApi',
         () => true,
         null,
         null,
@@ -1274,7 +1273,7 @@ test('deleteTopics should retarget controller when needed', async t => {
 
   let correctControllerId: number | null = null
 
-  const pool = admin[kConnections]
+  const pool = admin._connections
   const originalGet = pool.get.bind(pool)
   // @ts-ignore
   pool.get = function (broker: Broker, callback: CallbackWithPromise<Connection>) {
@@ -1414,7 +1413,7 @@ test('deleteTopics should validate options in strict mode', async t => {
 test('deleteTopics should handle errors from Connection.getFirstAvailable', async t => {
   const admin = createAdmin(t)
 
-  mockConnectionPoolGetFirstAvailable(admin[kConnections])
+  mockConnectionPoolGetFirstAvailable(admin._connections)
 
   try {
     // Attempt to delete a topic - should fail with connection error
@@ -1458,7 +1457,7 @@ test('deleteTopics should clear its deduplication cache after a failure', async 
   const admin = createAdmin(t)
 
   // Force every connection attempt to fail so deleteTopics goes through its error path.
-  mockConnectionPoolGetFirstAvailable(admin[kConnections], () => true)
+  mockConnectionPoolGetFirstAvailable(admin._connections, () => true)
 
   // First attempt fails as expected.
   try {
@@ -1713,7 +1712,7 @@ test('createPartitions should validate options in strict mode', async t => {
 test('createPartitions should handle errors from Connection.get', async t => {
   const admin = createAdmin(t)
 
-  mockConnectionPoolGet(admin[kConnections], 3)
+  mockConnectionPoolGet(admin._connections, 3)
 
   try {
     // Attempt to list groups - should fail with connection error
@@ -1733,7 +1732,7 @@ test('createPartitions should handle errors from Connection.get', async t => {
 test('createPartitions should handle errors from the API', async t => {
   const admin = createAdmin(t)
 
-  mockAPI(admin[kConnections], createPartitionsV3.api.key)
+  mockAPI(admin._connections, createPartitionsV3.api.key)
 
   try {
     // Attempt to list groups - should fail with connection error
@@ -1902,12 +1901,12 @@ test('listGroups should negotiate legacy versions and normalize their defaults',
         { key: listGroupsV5.api.key, version }
       ) as unknown as API<[string[], string[]], unknown>
 
-      admin[kApis] = [{ apiKey: listGroupsV5.api.key, name: 'ListGroups', minVersion: 0, maxVersion: version }]
+      admin._apis = [{ apiKey: listGroupsV5.api.key, name: 'ListGroups', minVersion: 0, maxVersion: version }]
       mockMetadata(admin, () => true, null, { brokers: new Map([[1, { host: 'localhost', port: 9092 }]]) })
-      mockConnectionPoolGet(admin[kConnections], () => true, null, connection)
+      mockConnectionPoolGet(admin._connections, () => true, null, connection)
       mockMethod(
         admin,
-        kGetApi,
+        '_getApi',
         () => true,
         null,
         null,
@@ -2033,7 +2032,7 @@ test('listGroups should validate options in strict mode', async t => {
 test('listGroups should handle errors from Base.metadata', async t => {
   const admin = createAdmin(t)
 
-  // Override the [kMetadata] method to simulate a connection error
+  // Override the _metadata method to simulate a connection error
   mockMetadata(admin)
 
   try {
@@ -2050,7 +2049,7 @@ test('listGroups should handle errors from Base.metadata', async t => {
 test('listGroups should handle errors from Connection.get', async t => {
   const admin = createAdmin(t)
 
-  mockConnectionPoolGet(admin[kConnections], 3)
+  mockConnectionPoolGet(admin._connections, 3)
 
   try {
     // Attempt to list groups - should fail with connection error
@@ -2066,7 +2065,7 @@ test('listGroups should handle errors from Connection.get', async t => {
 test('listGroups should handle errors from the API', async t => {
   const admin = createAdmin(t)
 
-  mockAPI(admin[kConnections], listGroupsV5.api.key)
+  mockAPI(admin._connections, listGroupsV5.api.key)
 
   try {
     // Attempt to list groups - should fail with connection error
@@ -2249,12 +2248,12 @@ test('describeGroups should decode KafkaJS v1 member metadata without ownedParti
     }
   } as unknown as Connection
 
-  admin[kApis] = [
+  admin._apis = [
     { apiKey: findCoordinatorV6.api.key, name: 'FindCoordinator', minVersion: 0, maxVersion: 6 },
     { apiKey: describeGroupsV5.api.key, name: 'DescribeGroups', minVersion: 0, maxVersion: 5 }
   ]
-  admin[kGetBootstrapConnection] = callback => callback(null, connection)
-  mockConnectionPoolGet(admin[kConnections], () => true, null, connection)
+  admin._getBootstrapConnection = callback => callback(null, connection)
+  mockConnectionPoolGet(admin._connections, () => true, null, connection)
 
   const groups = await admin.describeGroups({ groups: [groupId] })
   const member = groups.get(groupId)?.members.get('kafkajs-member')
@@ -2404,15 +2403,15 @@ test('describeGroups should negotiate legacy versions and normalize their defaul
         { key: describeGroupsV5.api.key, version }
       ) as unknown as API<[string[], boolean], DescribeGroupsResponse>
 
-      admin[kApis] = [
+      admin._apis = [
         { apiKey: findCoordinatorV6.api.key, name: 'FindCoordinator', minVersion: 0, maxVersion: 6 },
         { apiKey: describeGroupsV5.api.key, name: 'DescribeGroups', minVersion: 0, maxVersion: version }
       ]
-      admin[kGetBootstrapConnection] = callback => callback(null, connection)
-      mockConnectionPoolGet(admin[kConnections], () => true, null, connection)
+      admin._getBootstrapConnection = callback => callback(null, connection)
+      mockConnectionPoolGet(admin._connections, () => true, null, connection)
       mockMethod(
         admin,
-        kGetApi,
+        '_getApi',
         () => true,
         null,
         null,
@@ -2587,12 +2586,12 @@ test('describeGroups should preserve members and independently decode their payl
         }
       } as unknown as Connection
 
-      admin[kApis] = [
+      admin._apis = [
         { apiKey: findCoordinatorV6.api.key, name: 'FindCoordinator', minVersion: 0, maxVersion: 6 },
         { apiKey: describeGroupsV5.api.key, name: 'DescribeGroups', minVersion: 0, maxVersion: 5 }
       ]
-      admin[kGetBootstrapConnection] = callback => callback(null, bootstrapConnection)
-      mockConnectionPoolGet(admin[kConnections], () => true, null, coordinatorConnection)
+      admin._getBootstrapConnection = callback => callback(null, bootstrapConnection)
+      mockConnectionPoolGet(admin._connections, () => true, null, coordinatorConnection)
 
       const groups = await admin.describeGroups({ groups: [groupId, 'unaffected-group'] })
 
@@ -2704,12 +2703,12 @@ test('describeGroups should not decode member metadata for non-consumer protocol
     }
   } as unknown as Connection
 
-  admin[kApis] = [
+  admin._apis = [
     { apiKey: findCoordinatorV6.api.key, name: 'FindCoordinator', minVersion: 0, maxVersion: 6 },
     { apiKey: describeGroupsV5.api.key, name: 'DescribeGroups', minVersion: 0, maxVersion: 5 }
   ]
-  admin[kGetBootstrapConnection] = callback => callback(null, bootstrapConnection)
-  mockConnectionPoolGet(admin[kConnections], () => true, null, coordinatorConnection)
+  admin._getBootstrapConnection = callback => callback(null, bootstrapConnection)
+  mockConnectionPoolGet(admin._connections, () => true, null, coordinatorConnection)
 
   const groups = await admin.describeGroups({ groups: [groupId] })
 
@@ -2769,16 +2768,16 @@ test('describeGroups memberAssignment should include user data field when no ass
   strictEqual(groups.get(groupId)!.state, 'Stable')
   strictEqual(groups.get(groupId)!.members.size, 1)
 
-  // Use kGetApi so FindCoordinator uses the broker-negotiated version.
+  // Use _getApi so FindCoordinator uses the broker-negotiated version.
   // Hardcoded v6 causes Confluent Kafka 7.x to close the connection (version mismatch).
   const bootstrapConn = await new Promise<Connection>((resolve, reject) => {
-    admin[kGetBootstrapConnection]((error, conn) => (error ? reject(error) : resolve(conn!)))
+    admin._getBootstrapConnection((error, conn) => (error ? reject(error) : resolve(conn!)))
   })
   const coordResponse = await new Promise<{ coordinators: Array<{ host: string; port: number }> }>((
     resolve,
     reject
   ) => {
-    admin[kGetApi]('FindCoordinator', (error: Error | null, api: any) => {
+    admin._getApi('FindCoordinator', (error: Error | null, api: any) => {
       if (error) {
         reject(error)
         return
@@ -2790,7 +2789,7 @@ test('describeGroups memberAssignment should include user data field when no ass
   })
   const { host, port } = coordResponse.coordinators[0]
   const coordinatorConn = await new Promise<Connection>((resolve, reject) => {
-    admin[kConnections].get({ host, port }, (error, conn) => (error ? reject(error) : resolve(conn!)))
+    admin._connections.get({ host, port }, (error, conn) => (error ? reject(error) : resolve(conn!)))
   })
   const rawResponse = await describeGroupsV5.api.async(coordinatorConn, [groupId], false)
   const rawMember = rawResponse.groups[0]?.members[0]
@@ -2875,7 +2874,7 @@ test('describeGroups should validate options in strict mode', async t => {
 test('describeGroups should handle errors from Connection.get', async t => {
   const admin = createAdmin(t)
 
-  mockConnectionPoolGet(admin[kConnections], () => true)
+  mockConnectionPoolGet(admin._connections, () => true)
 
   try {
     // Attempt to describe groups - should fail with connection error
@@ -2893,7 +2892,7 @@ test('describeGroups should handle errors from Connection.get', async t => {
 test('describeGroups should handle errors from the API', async t => {
   const admin = createAdmin(t)
 
-  mockAPI(admin[kConnections], describeGroupsV5.api.key)
+  mockAPI(admin._connections, describeGroupsV5.api.key)
 
   try {
     // Attempt to describe groups - should fail with connection error
@@ -3037,12 +3036,12 @@ test('deleteGroups should negotiate classic versions with compatible responses',
         }
       } as unknown as Connection
 
-      admin[kApis] = [
+      admin._apis = [
         { apiKey: findCoordinatorV6.api.key, name: 'FindCoordinator', minVersion: 0, maxVersion: 6 },
         { apiKey: legacyApi.api.key, name: 'DeleteGroups', minVersion: 0, maxVersion: legacyApi.api.version }
       ]
-      admin[kGetBootstrapConnection] = callback => callback(null, connection)
-      mockConnectionPoolGet(admin[kConnections], () => true, null, connection)
+      admin._getBootstrapConnection = callback => callback(null, connection)
+      mockConnectionPoolGet(admin._connections, () => true, null, connection)
 
       await admin.deleteGroups({ groups: [groupId] })
     })
@@ -3118,7 +3117,7 @@ test('deleteGroups should validate options in strict mode', async t => {
 test('deleteGroups should handle errors from Connection.get', async t => {
   const admin = createAdmin(t)
 
-  mockConnectionPoolGet(admin[kConnections], 4)
+  mockConnectionPoolGet(admin._connections, 4)
 
   try {
     // Attempt to delete groups - should fail with connection error
@@ -3267,15 +3266,15 @@ test('removeMembersFromConsumerGroup should fan out legacy LeaveGroup requests',
         { key: 13, version }
       ) as unknown as API<[string, Array<{ memberId: string }>], unknown>
 
-      admin[kApis] = [
+      admin._apis = [
         { apiKey: findCoordinatorV6.api.key, name: 'FindCoordinator', minVersion: 0, maxVersion: 6 },
         { apiKey: 13, name: 'LeaveGroup', minVersion: version, maxVersion: version }
       ]
-      admin[kGetBootstrapConnection] = callback => callback(null, connection)
-      mockConnectionPoolGet(admin[kConnections], () => true, null, connection)
+      admin._getBootstrapConnection = callback => callback(null, connection)
+      mockConnectionPoolGet(admin._connections, () => true, null, connection)
       mockMethod(
         admin,
-        kGetApi,
+        '_getApi',
         () => true,
         null,
         null,
@@ -3474,7 +3473,7 @@ test('removeMembersFromConsumerGroup should validate options in strict mode', as
 test('removeMembersFromConsumerGroup should handle errors from Connection.get', async t => {
   const admin = createAdmin(t)
 
-  mockConnectionPoolGet(admin[kConnections], () => true)
+  mockConnectionPoolGet(admin._connections, () => true)
 
   try {
     await admin.removeMembersFromConsumerGroup({ groupId: 'non-existent', members: [{ memberId: 'fake-member' }] })
@@ -3787,7 +3786,7 @@ test('alterClientQuotas should validate options in strict mode', async t => {
 test('alterClientQuotas should handle errors from Connection.getFirstAvailable', async t => {
   const admin = createAdmin(t)
 
-  mockConnectionPoolGetFirstAvailable(admin[kConnections], 1)
+  mockConnectionPoolGetFirstAvailable(admin._connections, 1)
 
   try {
     await admin.alterClientQuotas({
@@ -3811,7 +3810,7 @@ test('alterClientQuotas should handle errors from Connection.getFirstAvailable',
 test('alterClientQuotas should handle errors from Connection.get', async t => {
   const admin = createAdmin(t)
 
-  mockConnectionPoolGet(admin[kConnections], 1)
+  mockConnectionPoolGet(admin._connections, 1)
 
   try {
     await admin.alterClientQuotas({
@@ -3832,7 +3831,7 @@ test('alterClientQuotas should handle errors from Connection.get', async t => {
 test('alterClientQuotas should handle errors from the API', async t => {
   const admin = createAdmin(t)
 
-  mockAPI(admin[kConnections], alterClientQuotasV1.api.key)
+  mockAPI(admin._connections, alterClientQuotasV1.api.key)
 
   try {
     await admin.alterClientQuotas({
@@ -4232,7 +4231,7 @@ test('describeClientQuotas should validate options in strict mode', async t => {
 test('describeClientQuotas should handle errors from Connection.getFirstAvailable', async t => {
   const admin = createAdmin(t)
 
-  mockConnectionPoolGetFirstAvailable(admin[kConnections], 1)
+  mockConnectionPoolGetFirstAvailable(admin._connections, 1)
 
   try {
     await admin.describeClientQuotas({
@@ -4253,7 +4252,7 @@ test('describeClientQuotas should handle errors from Connection.getFirstAvailabl
 test('describeClientQuotas should handle errors from Connection.get', async t => {
   const admin = createAdmin(t)
 
-  mockConnectionPoolGet(admin[kConnections], 1)
+  mockConnectionPoolGet(admin._connections, 1)
 
   try {
     await admin.describeClientQuotas({
@@ -4271,7 +4270,7 @@ test('describeClientQuotas should handle errors from Connection.get', async t =>
 test('describeClientQuotas should handle errors from the API', async t => {
   const admin = createAdmin(t)
 
-  mockAPI(admin[kConnections], describeClientQuotasV0.api.key)
+  mockAPI(admin._connections, describeClientQuotasV0.api.key)
 
   try {
     await admin.describeClientQuotas({
@@ -4349,10 +4348,10 @@ test('describeClientQuotas should negotiate classic and flexible codecs', async 
         }
       } as unknown as Connection
 
-      admin[kApis] = [
+      admin._apis = [
         { apiKey: api.key, name: 'DescribeClientQuotas', minVersion: api.version, maxVersion: api.version }
       ]
-      admin[kGetBootstrapConnection] = callback => callback(null, connection)
+      admin._getBootstrapConnection = callback => callback(null, connection)
       deepStrictEqual(
         await admin.describeClientQuotas({ components: [{ entityType: 'client-id', matchType: 0, match: 'client' }] }),
         []
@@ -4617,7 +4616,7 @@ test('describeLogDirs should validate options in strict mode', async t => {
 test('describeLogDirs should handle errors from Connection.get', async t => {
   const admin = createAdmin(t)
 
-  mockConnectionPoolGet(admin[kConnections], 4)
+  mockConnectionPoolGet(admin._connections, 4)
 
   try {
     // Attempt to delete groups - should fail with connection error
@@ -4635,7 +4634,7 @@ test('describeLogDirs should handle errors from Connection.get', async t => {
 test('describeLogDirs should handle errors from the API', async t => {
   const admin = createAdmin(t)
 
-  mockAPI(admin[kConnections], describeLogDirsV4.api.key)
+  mockAPI(admin._connections, describeLogDirsV4.api.key)
 
   try {
     await admin.describeLogDirs({
@@ -4789,12 +4788,12 @@ test('listConsumerGroupOffsets should fan out legacy OffsetFetch requests for gr
     }
   } as unknown as Connection
 
-  admin[kApis] = [
+  admin._apis = [
     { apiKey: findCoordinatorV6.api.key, name: 'FindCoordinator', minVersion: 0, maxVersion: 6 },
     { apiKey: offsetFetchV3.api.key, name: 'OffsetFetch', minVersion: 0, maxVersion: 3 }
   ]
-  admin[kGetBootstrapConnection] = callback => callback(null, connection)
-  mockConnectionPoolGet(admin[kConnections], () => true, null, connection)
+  admin._getBootstrapConnection = callback => callback(null, connection)
+  mockConnectionPoolGet(admin._connections, () => true, null, connection)
 
   const offsets = await admin.listConsumerGroupOffsets({
     groups: groupIds.map(groupId => ({ groupId, topics: [{ name: `topic-${groupId}`, partitionIndexes: [0] }] }))
@@ -5811,7 +5810,7 @@ test('deleteConsumerGroupOffsets should validate options in strict mode', async 
 test('listConsumerGroupOffsets should handle errors from Connection.get', async t => {
   const admin = createAdmin(t)
 
-  mockConnectionPoolGet(admin[kConnections], () => true)
+  mockConnectionPoolGet(admin._connections, () => true)
 
   try {
     await admin.listConsumerGroupOffsets({
@@ -5828,7 +5827,7 @@ test('listConsumerGroupOffsets should handle errors from Connection.get', async 
 test('alterConsumerGroupOffsets should handle errors from Connection.get', async t => {
   const admin = createAdmin(t)
 
-  mockConnectionPoolGet(admin[kConnections], 4)
+  mockConnectionPoolGet(admin._connections, 4)
 
   try {
     await admin.alterConsumerGroupOffsets({
@@ -5845,7 +5844,7 @@ test('alterConsumerGroupOffsets should handle errors from Connection.get', async
 test('deleteConsumerGroupOffsets should handle errors from Connection.get', async t => {
   const admin = createAdmin(t)
 
-  mockConnectionPoolGet(admin[kConnections], 4)
+  mockConnectionPoolGet(admin._connections, 4)
 
   try {
     await admin.deleteConsumerGroupOffsets({
@@ -6407,7 +6406,7 @@ test('describeConfigs should validate options in strict mode', async t => {
 
 test('describeConfigs should handle errors from Connection.get', async t => {
   const admin = createAdmin(t)
-  mockConnectionPoolGet(admin[kConnections], 4)
+  mockConnectionPoolGet(admin._connections, 4)
   try {
     await admin.describeConfigs({
       resources: [
@@ -6427,7 +6426,7 @@ test('describeConfigs should handle errors from Connection.get', async t => {
 
 test('describeConfigs should handle errors from the API', async t => {
   const admin = createAdmin(t)
-  mockAPI(admin[kConnections], describeConfigsV4.api.key)
+  mockAPI(admin._connections, describeConfigsV4.api.key)
   try {
     await admin.describeConfigs({
       resources: [
@@ -6552,12 +6551,12 @@ test('describeConfigs should negotiate v1 with public defaults', async t => {
     { key: describeConfigsV1.api.key, version: 1 }
   ) as unknown as API<Parameters<typeof describeConfigsV1.createRequest>, unknown>
 
-  admin[kApis] = [{ apiKey: describeConfigsV1.api.key, name: 'DescribeConfigs', minVersion: 0, maxVersion: 1 }]
+  admin._apis = [{ apiKey: describeConfigsV1.api.key, name: 'DescribeConfigs', minVersion: 0, maxVersion: 1 }]
   mockMetadata(admin, () => true, null, { brokers: new Map([[1, { host: 'localhost', port: 9092 }]]) })
-  mockConnectionPoolGet(admin[kConnections], () => true, null, connection)
+  mockConnectionPoolGet(admin._connections, () => true, null, connection)
   mockMethod(
     admin,
-    kGetApi,
+    '_getApi',
     () => true,
     null,
     null,
@@ -7171,7 +7170,7 @@ test('alterConfigs should validate options in strict mode', async t => {
 
 test('alterConfigs should handle errors from Connection.get', async t => {
   const admin = createAdmin(t)
-  mockConnectionPoolGet(admin[kConnections], 4)
+  mockConnectionPoolGet(admin._connections, 4)
   try {
     await admin.alterConfigs({
       resources: [
@@ -7191,7 +7190,7 @@ test('alterConfigs should handle errors from Connection.get', async t => {
 
 test('alterConfigs should handle errors from the API', async t => {
   const admin = createAdmin(t)
-  mockAPI(admin[kConnections], alterConfigsV2.api.key)
+  mockAPI(admin._connections, alterConfigsV2.api.key)
   try {
     await admin.alterConfigs({
       resources: [
@@ -8088,7 +8087,7 @@ test('incrementalAlterConfigs should validate options in strict mode', async t =
 
 test('incrementalAlterConfigs should handle errors from Connection.get', async t => {
   const admin = createAdmin(t)
-  mockConnectionPoolGet(admin[kConnections], 4)
+  mockConnectionPoolGet(admin._connections, 4)
   try {
     await admin.incrementalAlterConfigs({
       resources: [
@@ -8114,7 +8113,7 @@ test('incrementalAlterConfigs should handle errors from Connection.get', async t
 
 test('incrementalAlterConfigs should handle errors from the API', async t => {
   const admin = createAdmin(t)
-  mockAPI(admin[kConnections], incrementalAlterConfigsV1.api.key)
+  mockAPI(admin._connections, incrementalAlterConfigsV1.api.key)
   try {
     await admin.incrementalAlterConfigs({
       resources: [
@@ -8799,7 +8798,7 @@ test('deleteAcls should validate options in strict mode', async t => {
 test('createAcls should handle errors from Connection.getFirstAvailable', async t => {
   const admin = createAdmin(t)
 
-  mockConnectionPoolGetFirstAvailable(admin[kConnections], 1)
+  mockConnectionPoolGetFirstAvailable(admin._connections, 1)
 
   try {
     await admin.createAcls({
@@ -8828,7 +8827,7 @@ test('createAcls should handle errors from Connection.getFirstAvailable', async 
 test('describeAcls should handle errors from Connection.getFirstAvailable', async t => {
   const admin = createAdmin(t)
 
-  mockConnectionPoolGetFirstAvailable(admin[kConnections], 1)
+  mockConnectionPoolGetFirstAvailable(admin._connections, 1)
 
   try {
     await admin.describeAcls({
@@ -8855,7 +8854,7 @@ test('describeAcls should handle errors from Connection.getFirstAvailable', asyn
 test('deleteAcls should handle errors from Connection.getFirstAvailable', async t => {
   const admin = createAdmin(t)
 
-  mockConnectionPoolGetFirstAvailable(admin[kConnections], 1)
+  mockConnectionPoolGetFirstAvailable(admin._connections, 1)
 
   try {
     await admin.deleteAcls({
@@ -8884,7 +8883,7 @@ test('deleteAcls should handle errors from Connection.getFirstAvailable', async 
 test('createAcls should handle errors from Connection.get', async t => {
   const admin = createAdmin(t)
 
-  mockConnectionPoolGet(admin[kConnections], 1)
+  mockConnectionPoolGet(admin._connections, 1)
 
   try {
     await admin.createAcls({
@@ -8910,7 +8909,7 @@ test('createAcls should handle errors from Connection.get', async t => {
 test('describeAcls should handle errors from Connection.get', async t => {
   const admin = createAdmin(t)
 
-  mockConnectionPoolGet(admin[kConnections], 1)
+  mockConnectionPoolGet(admin._connections, 1)
 
   try {
     await admin.describeAcls({
@@ -8934,7 +8933,7 @@ test('describeAcls should handle errors from Connection.get', async t => {
 test('deleteAcls should handle errors from Connection.get', async t => {
   const admin = createAdmin(t)
 
-  mockConnectionPoolGet(admin[kConnections], 1)
+  mockConnectionPoolGet(admin._connections, 1)
 
   try {
     await admin.deleteAcls({
@@ -8960,7 +8959,7 @@ test('deleteAcls should handle errors from Connection.get', async t => {
 test('createAcls should handle errors from the API', async t => {
   const admin = createAdmin(t)
 
-  mockAPI(admin[kConnections], createAclsV3.api.key)
+  mockAPI(admin._connections, createAclsV3.api.key)
 
   try {
     await admin.createAcls({
@@ -8989,7 +8988,7 @@ test('createAcls should handle errors from the API', async t => {
 test('describeAcls should handle errors from the API', async t => {
   const admin = createAdmin(t)
 
-  mockAPI(admin[kConnections], describeAclsV3.api.key)
+  mockAPI(admin._connections, describeAclsV3.api.key)
 
   try {
     await admin.describeAcls({
@@ -9016,7 +9015,7 @@ test('describeAcls should handle errors from the API', async t => {
 test('deleteAcls should handle errors from the API', async t => {
   const admin = createAdmin(t)
 
-  mockAPI(admin[kConnections], deleteAclsV3.api.key)
+  mockAPI(admin._connections, deleteAclsV3.api.key)
 
   try {
     await admin.deleteAcls({
@@ -9527,7 +9526,7 @@ test('listOffsets should handle errors from Connection.get', async t => {
 
   await scheduler.wait(1000)
 
-  mockConnectionPoolGet(admin[kConnections], 2)
+  mockConnectionPoolGet(admin._connections, 2)
 
   try {
     // Attempt to delete groups - should fail with connection error
@@ -9559,7 +9558,7 @@ test('listOffsets should handle errors from the API', async t => {
 
   await scheduler.wait(1000)
 
-  mockAPI(admin[kConnections], listOffsetsV9.api.key)
+  mockAPI(admin._connections, listOffsetsV9.api.key)
 
   try {
     await admin.listOffsets({
@@ -9814,7 +9813,7 @@ test('deleteRecords should handle errors from Connection.get', async t => {
 
   await scheduler.wait(1000)
 
-  mockConnectionPoolGet(admin[kConnections], 2)
+  mockConnectionPoolGet(admin._connections, 2)
 
   try {
     await admin.deleteRecords({
@@ -9844,7 +9843,7 @@ test('deleteRecords should handle errors from the API', async t => {
 
   await scheduler.wait(1000)
 
-  mockAPI(admin[kConnections], deleteRecordsV2.api.key)
+  mockAPI(admin._connections, deleteRecordsV2.api.key)
 
   try {
     await admin.deleteRecords({
@@ -9958,8 +9957,8 @@ test('findCoordinator should fan out legacy requests and restore coordinator key
     }
   } as unknown as Connection
 
-  admin[kApis] = [{ apiKey: findCoordinatorV3.api.key, name: 'FindCoordinator', minVersion: 0, maxVersion: 3 }]
-  mockConnectionPoolGetFirstAvailable(admin[kConnections], () => true, null, connection)
+  admin._apis = [{ apiKey: findCoordinatorV3.api.key, name: 'FindCoordinator', minVersion: 0, maxVersion: 3 }]
+  mockConnectionPoolGetFirstAvailable(admin._connections, () => true, null, connection)
 
   const coordinators = await admin.findCoordinator({ keyType: FindCoordinatorKeyTypes.GROUP, keys })
 
@@ -10057,7 +10056,7 @@ test('findCoordinator should validate options', async t => {
 test('findCoordinator should handle errors from the API', async t => {
   const admin = createAdmin(t)
 
-  mockAPI(admin[kConnections], findCoordinatorV6.api.key)
+  mockAPI(admin._connections, findCoordinatorV6.api.key)
 
   try {
     await admin.findCoordinator({

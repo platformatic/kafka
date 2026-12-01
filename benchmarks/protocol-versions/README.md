@@ -3,7 +3,7 @@
 Measures every `Produce` and `Fetch` version this package implements, to answer one question: **are the
 legacy codecs as fast as the newest ones?**
 
-`Base[kGetApi]` always negotiates the highest version a broker advertises, so against any broker in CI the
+`Base._getApi` always negotiates the highest version a broker advertises, so against any broker in CI the
 newest codec always wins and the rest are never serialized, sent or parsed. `test/integration/*.compat-test.ts`
 covers them for correctness. This suite covers them for speed.
 
@@ -57,7 +57,7 @@ difference cannot be attributed to our code. That run still happens, as tier 2, 
 nothing pathological occurs against a genuinely old broker — never as a measurement. Its numbers are labelled
 non-comparable wherever they appear.
 
-Pinning works through `pinApiVersions()` in `test/helpers/api-versions.ts`, which rewrites `client[kApis]`.
+Pinning works through `pinApiVersions()` in `test/helpers/api-versions.ts`, which rewrites `client._apis`.
 A Kafka 4.x broker still accepts every version implemented here — KIP-896 set the 4.0 floor at exactly
 `Produce v3` and `Fetch v4` — so the whole matrix runs against one broker.
 

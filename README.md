@@ -24,6 +24,16 @@ These are tested in CI against the corresponding Confluent Platform releases, fr
 
 See the maintained list in [`docs/kips.md`](./docs/kips.md).
 
+## Public API and internal members
+
+Methods and properties whose names start with `_` are internal implementation details.
+Applications must not call, read, modify, or override them. They are not supported extension points
+and may change or disappear without notice, including in minor and patch releases.
+Their visibility in JavaScript and TypeScript does not make them public APIs.
+
+Use the documented methods, options, events, and diagnostic channels instead.
+See the [version 3 migration guide](./docs/migration-v3.md) for the removal of symbol-based internals.
+
 ## Installation
 
 ```bash

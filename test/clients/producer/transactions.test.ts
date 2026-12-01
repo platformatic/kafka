@@ -6,7 +6,6 @@ import {
   type FindCoordinatorRequest,
   type FindCoordinatorResponse
 } from '../../../src/apis/metadata/find-coordinator-v6.ts'
-import { kConnections, kGetApi, kOptions } from '../../../src/clients/base/base.ts'
 import { Transaction } from '../../../src/clients/producer/transaction.ts'
 import { addOffsetsToTxnV4, addPartitionsToTxnV5, endTxnV4, txnOffsetCommitV4 } from '../../../src/apis/index.ts'
 import {
@@ -23,7 +22,6 @@ import {
   UnsupportedApiError,
   UserError
 } from '../../../src/index.ts'
-import { kInstance } from '../../../src/symbols.ts'
 import {
   createConsumer,
   createProducer,
@@ -40,9 +38,9 @@ import {
 } from '../../helpers.ts'
 
 function mockTransactionCoordinator (producer: any, coordinatorId: number, endError?: Error): void {
-  mockConnectionPoolGetFirstAvailable(producer[kConnections], 1, null, {} as any)
+  mockConnectionPoolGetFirstAvailable(producer._connections, 1, null, {} as any)
   mockConnectionPoolGet(
-    producer[kConnections],
+    producer._connections,
     () => true,
     null,
     undefined,
@@ -71,7 +69,7 @@ function mockTransactionCoordinator (producer: any, coordinatorId: number, endEr
 
   mockMethod(
     producer,
-    kGetApi,
+    '_getApi',
     () => true,
     null,
     undefined,
@@ -178,7 +176,7 @@ test('transaction commit should invalidate cached coordinator on coordinator pro
     strict: true,
     transactionalId
   })
-  producer[kOptions].retries = 0
+  producer._options.retries = 0
   mockTransactionCoordinator(producer, 1, new ProtocolError('NOT_COORDINATOR'))
 
   const transaction = await producer.beginTransaction()
@@ -206,7 +204,7 @@ test('transaction commit should not crash when the error is not a library error'
     strict: true,
     transactionalId
   })
-  producer[kOptions].retries = 0
+  producer._options.retries = 0
   // A plain Error has no findBy, so classifying it must degrade instead of throwing a TypeError.
   const plainError = new Error('Connection pool is closed.')
   mockTransactionCoordinator(producer, 1, plainError)
@@ -292,7 +290,7 @@ test('beginTransaction should handle errors from findCoordinator', async t => {
     strict: true
   })
 
-  mockConnectionPoolGetFirstAvailable(producer[kConnections])
+  mockConnectionPoolGetFirstAvailable(producer._connections)
 
   await rejects(
     async () => {
@@ -312,7 +310,7 @@ test('beginTransaction should handle errors from initIdempotentProducer', async 
     strict: true
   })
 
-  mockConnectionPoolGetFirstAvailable(producer[kConnections], 3)
+  mockConnectionPoolGetFirstAvailable(producer._connections, 3)
 
   await rejects(
     async () => {
@@ -462,7 +460,7 @@ test('commit should handle errors from ConnectionPool.get', async t => {
     ]
   })
 
-  mockConnectionPoolGet(producer[kConnections])
+  mockConnectionPoolGet(producer._connections)
 
   await rejects(
     async () => {
@@ -530,7 +528,7 @@ test('commit should handle errors from the API', async t => {
     ]
   })
 
-  mockAPI(producer[kConnections], endTxnV4.api.key)
+  mockAPI(producer._connections, endTxnV4.api.key)
 
   await rejects(
     async () => {
@@ -566,7 +564,7 @@ test('commit should handle fencing errors from the API', async t => {
     ]
   })
 
-  mockAPI(producer[kConnections], endTxnV4.api.key, new ProtocolError('INVALID_PRODUCER_EPOCH'))
+  mockAPI(producer._connections, endTxnV4.api.key, new ProtocolError('INVALID_PRODUCER_EPOCH'))
 
   await rejects(
     async () => {
@@ -877,7 +875,7 @@ test('send should handle errors from ConnectionPool.get during transaction', asy
 
   const transaction = await producer.beginTransaction()
 
-  mockConnectionPoolGet(producer[kConnections], 2)
+  mockConnectionPoolGet(producer._connections, 2)
 
   await rejects(
     async () => {
@@ -905,7 +903,7 @@ test('send should handle errors from the transaction API', async t => {
 
   const transaction = await producer.beginTransaction()
 
-  mockAPI(producer[kConnections], addPartitionsToTxnV5.api.key)
+  mockAPI(producer._connections, addPartitionsToTxnV5.api.key)
 
   await rejects(
     async () => {
@@ -1109,7 +1107,7 @@ test('addConsumer should handle errors from the API', async t => {
   await consumer.joinGroup()
   const transaction = await producer.beginTransaction()
 
-  mockAPI(producer[kConnections], addOffsetsToTxnV4.api.key)
+  mockAPI(producer._connections, addOffsetsToTxnV4.api.key)
 
   await rejects(
     async () => {
@@ -1134,7 +1132,7 @@ test('addConsumer should handle errors from ConnectionPool.get', async t => {
   await consumer.joinGroup()
   const transaction = await producer.beginTransaction()
 
-  mockConnectionPoolGet(producer[kConnections], 1)
+  mockConnectionPoolGet(producer._connections, 1)
 
   await rejects(
     async () => {
@@ -1189,10 +1187,10 @@ test('addOffset should reject requests from another transaction', async t => {
   await transaction.addConsumer(consumer)
 
   const t2 = new Transaction(producer) // We can't use beginTransaction again as it would throw
-  const originalId = t2[kInstance]
-  t2[kInstance] = transaction[kInstance] // Temporarily set same instance to pass the check
+  const originalId = t2._instance
+  t2._instance = transaction._instance // Temporarily set same instance to pass the check
   await t2.addConsumer(consumer)
-  t2[kInstance] = originalId
+  t2._instance = originalId
 
   await rejects(
     async () => {
@@ -1286,7 +1284,7 @@ test('addOffset should handle errors from ConnectionPool.get', async t => {
   const transaction = await producer.beginTransaction()
   await transaction.addConsumer(consumer)
 
-  mockConnectionPoolGet(producer[kConnections], 1)
+  mockConnectionPoolGet(producer._connections, 1)
 
   await rejects(
     async () => {
@@ -1346,7 +1344,7 @@ test('addOffset should handle errors from the API', async t => {
   const transaction = await producer.beginTransaction()
   await transaction.addConsumer(consumer)
 
-  mockAPI(producer[kConnections], txnOffsetCommitV4.api.key)
+  mockAPI(producer._connections, txnOffsetCommitV4.api.key)
 
   await rejects(
     async () => {

@@ -5,7 +5,6 @@ import { setImmediate, setTimeout } from 'node:timers/promises'
 import * as Prometheus from 'prom-client'
 import type { FetchResponse, FetchResponsePartition } from '../../../src/apis/consumer/fetch-v17.ts'
 import type { Callback } from '../../../src/apis/definitions.ts'
-import { kCreateConnectionPool, kPrometheus } from '../../../src/clients/base/base.ts'
 import type { Metrics } from '../../../src/clients/metrics.ts'
 import {
   consumerReceivesChannel,
@@ -30,7 +29,6 @@ import {
   type RecordsBatch,
   TimestampTypes
 } from '../../../src/index.ts'
-import { kGetFetchNode } from '../../../src/symbols.ts'
 import { createConsumer, createProducer, createTopic } from '../../helpers.ts'
 
 const topic = 'test-topic'
@@ -83,7 +81,7 @@ function partitionResponse (partitionIndex: number, ...records: RecordsBatch[]):
 }
 
 class FakeConsumer extends EventEmitter {
-  [kPrometheus]: Metrics | undefined
+  _prometheus: Metrics | undefined
   assignments: GroupAssignment[]
   topics: Pick<Consumer['topics'], 'current'>
   groupId: string
@@ -109,14 +107,14 @@ class FakeConsumer extends EventEmitter {
     this.commits = []
     this.fetches = []
     this.responses = []
-    this[kPrometheus] = undefined
+    this._prometheus = undefined
   }
 
-  [kGetFetchNode] (_metadata: unknown, _topic: string, partition: number) {
+  _getFetchNode (_metadata: unknown, _topic: string, partition: number) {
     return this.leaders[partition]
   }
 
-  [kCreateConnectionPool] () {
+  _createConnectionPool () {
     return {
       close (callback: Callback<void>) {
         callback(null)
@@ -387,7 +385,7 @@ test('the deserialization error context reports the LogAppendTime timestamp', as
 test('diagnostics wrap the batch push and the metrics count individual records', async t => {
   const fake = new FakeConsumer()
   const registry = new Prometheus.Registry()
-  fake[kPrometheus] = { registry, client: Prometheus }
+  fake._prometheus = { registry, client: Prometheus }
   const events: string[] = []
   for (const phase of ['start', 'end', 'asyncStart', 'asyncEnd'] as const) {
     const subscriber = (context: unknown) => {

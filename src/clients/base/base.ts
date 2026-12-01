@@ -28,7 +28,6 @@ import { ConnectionPool, type ConnectionPoolEventPayload } from '../../network/c
 import { type Broker, type Connection } from '../../network/connection.ts'
 import { parseBroker } from '../../network/utils.ts'
 import { protocolAPIsByName, supportedApis } from '../../protocol/apis.ts'
-import { kInstance } from '../../symbols.ts'
 import { debugDump, loggers } from '../../utils.ts'
 import { type Metrics } from '../metrics.ts'
 import { clientSoftwareName, clientSoftwareVersion, defaultBaseOptions, defaultPort } from './options.ts'
@@ -41,29 +40,6 @@ import {
   type MetadataOptions
 } from './types.ts'
 import { baseOptionsValidator, metadataOptionsValidator } from './validators.ts'
-
-export const kClientId = Symbol('plt.kafka.base.clientId')
-export const kBootstrapBrokers = Symbol('plt.kafka.base.bootstrapBrokers')
-export const kApis = Symbol('plt.kafka.base.apis')
-export const kGetApi = Symbol('plt.kafka.base.getApi')
-export const kGetConnection = Symbol('plt.kafka.base.getConnection')
-export const kGetBootstrapConnection = Symbol('plt.kafka.base.getBootstrapConnection')
-export const kOptions = Symbol('plt.kafka.base.options')
-export const kConnections = Symbol('plt.kafka.base.connections')
-export const kCreateConnectionPool = Symbol('plt.kafka.base.createConnectionPool')
-export const kClosed = Symbol('plt.kafka.base.closed')
-export const kListApis = Symbol('plt.kafka.base.listApis')
-export const kMetadata = Symbol('plt.kafka.base.metadata')
-export const kCheckNotClosed = Symbol('plt.kafka.base.checkNotClosed')
-export const kPerformWithRetry = Symbol('plt.kafka.base.performWithRetry')
-export const kPerformDeduplicated = Symbol('plt.kafka.base.performDeduplicated')
-export const kValidateOptions = Symbol('plt.kafka.base.validateOptions')
-export const kInspect = Symbol('plt.kafka.base.inspect')
-export const kFormatValidationErrors = Symbol('plt.kafka.base.formatValidationErrors')
-export const kPrometheus = Symbol('plt.kafka.base.prometheus')
-export const kClientType = Symbol('plt.kafka.base.clientType')
-export const kAfterCreate = Symbol('plt.kafka.base.afterCreate')
-export const kContext = Symbol('plt.kafka.base.context')
 
 let currentInstance = 0
 
@@ -96,19 +72,22 @@ export class Base<
   OptionsType extends BaseOptions = BaseOptions,
   EventsType extends BaseEvents = BaseEvents
 > extends TypedEventEmitter<EventsType> {
-  // This is declared using a symbol (a.k.a protected/friend) to make it available in ConnectionPool and MessagesStream
-  [kInstance]: number;
-
-  // General status - Use symbols rather than JS private property to make them "protected" as in C++
-  [kClientId]: string;
-  [kClientType]: ClientType;
-  [kContext]: unknown;
-  [kBootstrapBrokers]: Broker[];
-  [kApis]: ApiVersionsResponseApi[];
-  [kOptions]: OptionsType;
-  [kConnections]: ConnectionPool;
-  [kClosed]: boolean;
-  [kPrometheus]: Metrics | undefined
+  #instance: number
+  #clientId: string
+  #clientType: ClientType
+  #context: unknown
+  /** @internal */
+  _bootstrapBrokers: Broker[]
+  /** @internal */
+  _apis: ApiVersionsResponseApi[]
+  /** @internal */
+  _options: OptionsType
+  /** @internal */
+  _connections: ConnectionPool
+  /** @internal */
+  _closed: boolean
+  /** @internal */
+  _prometheus: Metrics | undefined
 
   #metadata: ClusterMetadata | undefined
   // Every broker seen in a metadata response, by nodeId. Not reset by clearMetadata.
@@ -120,64 +99,64 @@ export class Base<
     super()
     this.setMaxListeners(0)
 
-    this[kClientType] = 'base'
-    this[kInstance] = currentInstance++
-    this[kApis] = []
-    this[kContext] = options.context
+    this.#clientType = 'base'
+    this.#instance = currentInstance++
+    this._apis = []
+    this.#context = options.context
     this.#apiVersionsVersions = new WeakMap()
     this.#knownBrokers = new Map()
 
     // Validate options
-    this[kOptions] = Object.assign({}, defaultBaseOptions as OptionsType) as OptionsType
+    this._options = Object.assign({}, defaultBaseOptions as OptionsType) as OptionsType
     for (const [key, value] of Object.entries(options)) {
       if (value !== undefined) {
-        this[kOptions][key as keyof OptionsType] = value
+        this._options[key as keyof OptionsType] = value
       }
     }
 
-    this[kValidateOptions](this[kOptions], baseOptionsValidator, '/options')
-    this[kClientId] = options.clientId
+    this._validateOptions(this._options, baseOptionsValidator, '/options')
+    this.#clientId = options.clientId
 
-    if (typeof this[kOptions].retries === 'boolean') {
-      this[kOptions].retries = this[kOptions].retries ? Number.POSITIVE_INFINITY : 0
+    if (typeof this._options.retries === 'boolean') {
+      this._options.retries = this._options.retries ? Number.POSITIVE_INFINITY : 0
     }
 
     // Initialize bootstrap brokers
-    this[kBootstrapBrokers] = []
+    this._bootstrapBrokers = []
     for (const broker of options.bootstrapBrokers) {
-      this[kBootstrapBrokers].push(parseBroker(broker, defaultPort))
+      this._bootstrapBrokers.push(parseBroker(broker, defaultPort))
     }
 
     // Initialize main connection pool
-    this[kConnections] = this[kCreateConnectionPool]()
-    this[kClosed] = false
+    this._connections = this._createConnectionPool()
+    this._closed = false
 
     this.#inflightDeduplications = new Map()
 
     // Initialize metrics
     if (options.metrics) {
-      this[kPrometheus] = options.metrics
+      this._prometheus = options.metrics
     }
   }
 
   get instanceId (): number {
-    return this[kInstance]
+    return this.#instance
   }
 
   get clientId (): string {
-    return this[kClientId]
+    return this.#clientId
   }
 
   get closed (): boolean {
-    return this[kClosed] === true
+    return this._closed === true
   }
 
   get type (): ClientType {
-    return this[kClientType]
+    return this.#clientType
   }
 
   get context (): unknown {
-    return this[kContext]
+    return this.#context
   }
 
   get currentMetadata (): ClusterMetadata | undefined {
@@ -185,7 +164,7 @@ export class Base<
   }
 
   get connections (): ConnectionPool {
-    return this[kConnections]
+    return this._connections
   }
 
   emitWithDebug (section: string | null, name: string, ...args: any[]): boolean {
@@ -204,9 +183,9 @@ export class Base<
       callback = createPromisifiedCallback<void>()
     }
 
-    this[kClosed] = true
+    this._closed = true
     this.emitWithDebug('client', 'close')
-    this[kConnections].close(callback)
+    this._connections.close(callback)
 
     return callback[kCallbackPromise]
   }
@@ -219,7 +198,7 @@ export class Base<
     }
 
     baseApisChannel.traceCallback(
-      this[kListApis],
+      this._listApis,
       0,
       createDiagnosticContext({ client: this, operation: 'listApis' }),
       this,
@@ -239,13 +218,13 @@ export class Base<
       callback = createPromisifiedCallback<ClusterMetadata>()
     }
 
-    const validationError = this[kValidateOptions](options, metadataOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, metadataOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
     }
 
-    this[kMetadata](options, callback)
+    this._metadata(options, callback)
     return callback[kCallbackPromise]
   }
 
@@ -260,7 +239,7 @@ export class Base<
     }
 
     // Fetch the metadata
-    this[kMetadata]({ topics: [] }, (error, metadata) => {
+    this._metadata({ topics: [] }, (error, metadata) => {
       if (error) {
         callback(error)
         return
@@ -282,7 +261,7 @@ export class Base<
         'Connecting to brokers failed.',
         nodes,
         (nodeId, concurrentCallback) => {
-          this[kGetConnection](metadata!.brokers.get(nodeId)!, (error, connection) => {
+          this._getConnection(metadata!.brokers.get(nodeId)!, (error, connection) => {
             if (error) {
               concurrentCallback(error)
               return
@@ -306,7 +285,7 @@ export class Base<
   }
 
   isActive (): boolean {
-    if (this[kClosed]) {
+    if (this._closed) {
       return false
     }
 
@@ -314,18 +293,19 @@ export class Base<
   }
 
   isConnected (): boolean {
-    if (this[kClosed]) {
+    if (this._closed) {
       return false
     }
 
-    return this[kConnections].isConnected()
+    return this._connections.isConnected()
   }
 
-  [kCreateConnectionPool] (context?: unknown): ConnectionPool {
-    const pool = new ConnectionPool(this[kClientId], {
-      ...this[kOptions],
-      ownerId: this[kInstance],
-      context: context ?? this[kContext]
+  /** @internal */
+  _createConnectionPool (context?: unknown): ConnectionPool {
+    const pool = new ConnectionPool(this.#clientId, {
+      ...this._options,
+      ownerId: this.#instance,
+      context: context ?? this.#context
     })
 
     this.#forwardEvents(pool, [
@@ -341,14 +321,15 @@ export class Base<
     return pool
   }
 
-  [kListApis] (callback: CallbackWithPromise<ApiVersionsResponseApi[]>): void {
-    this[kPerformDeduplicated](
+  /** @internal */
+  _listApis (callback: CallbackWithPromise<ApiVersionsResponseApi[]>): void {
+    this._performDeduplicated(
       'listApis',
       deduplicateCallback => {
-        this[kPerformWithRetry]<ApiVersionsResponse>(
+        this._performWithRetry<ApiVersionsResponse>(
           'listApis',
           (retryCallback, attempt) => {
-            this[kGetBootstrapConnection]((error, connection) => {
+            this._getBootstrapConnection((error, connection) => {
               if (error) {
                 retryCallback(error)
                 return
@@ -399,7 +380,8 @@ export class Base<
     )
   }
 
-  [kMetadata] (options: MetadataOptions, callback: CallbackWithPromise<ClusterMetadata>): void {
+  /** @internal */
+  _metadata (options: MetadataOptions, callback: CallbackWithPromise<ClusterMetadata>): void {
     baseMetadataChannel.traceCallback(
       this.#performMetadata,
       1,
@@ -410,13 +392,14 @@ export class Base<
     )
   }
 
-  [kCheckNotClosed] (callback: CallbackWithPromise<any>): boolean {
-    if (this[kClosed]) {
+  /** @internal */
+  _checkNotClosed (callback: CallbackWithPromise<any>): boolean {
+    if (this._closed) {
       // A closed client never reopens, so this must not be retried.
       const error = new NetworkError('Client is closed.', {
         canRetry: false,
         closed: true,
-        instance: this[kInstance]
+        instance: this.#instance
       })
       callback(error, undefined)
       return true
@@ -429,7 +412,8 @@ export class Base<
     this.#metadata = undefined
   }
 
-  [kPerformWithRetry]<ReturnType> (
+  /** @internal */
+  _performWithRetry<ReturnType> (
     operationId: string,
     operation: (callback: Callback<ReturnType>, attempt: number) => void,
     callback: CallbackWithPromise<ReturnType>,
@@ -439,8 +423,8 @@ export class Base<
     retryLimit?: number,
     maxRetryErrors?: number
   ): void | Promise<ReturnType> {
-    const retries = retryLimit ?? (this[kOptions].retries! as number)
-    const maxErrors = maxRetryErrors ?? this[kOptions].maxRetryErrors!
+    const retries = retryLimit ?? (this._options.retries! as number)
+    const maxErrors = maxRetryErrors ?? this._options.maxRetryErrors!
     this.emitWithDebug('client', 'performWithRetry', operationId, attempt, retries)
 
     operation((error, result) => {
@@ -462,7 +446,7 @@ export class Base<
             callback(new MultipleErrors(`${operationId} failed ${attempt + 1} times.`, errors))
           }
 
-          let delay = this[kOptions].retryDelay
+          let delay = this._options.retryDelay
           if (typeof delay === 'function') {
             delay = delay(this, operationId, attempt + 1, retries, error)
           }
@@ -480,7 +464,7 @@ export class Base<
           const timeout = setTimeout(() => {
             this.removeListener('client:close', onClose)
             try {
-              this[kPerformWithRetry](
+              this._performWithRetry(
                 operationId,
                 operation,
                 callback,
@@ -521,7 +505,8 @@ export class Base<
     return callback[kCallbackPromise]
   }
 
-  [kPerformDeduplicated]<ReturnType> (
+  /** @internal */
+  _performDeduplicated<ReturnType> (
     operationId: string,
     operation: (callback: CallbackWithPromise<ReturnType>) => void,
     callback: CallbackWithPromise<ReturnType>
@@ -551,7 +536,8 @@ export class Base<
     return callback[kCallbackPromise]
   }
 
-  [kGetApi]<RequestArguments extends Array<unknown>, ResponseType> (
+  /** @internal */
+  _getApi<RequestArguments extends Array<unknown>, ResponseType> (
     name: string,
     callback: Callback<API<RequestArguments, ResponseType>>
   ) {
@@ -564,21 +550,21 @@ export class Base<
     }
 
     // Make sure we have APIs informations
-    if (!this[kApis].length) {
-      this[kListApis]((error, apis) => {
+    if (!this._apis.length) {
+      this._listApis((error, apis) => {
         if (error) {
           callback(error)
           return
         }
 
-        this[kApis] = apis!
-        this[kGetApi](name, callback)
+        this._apis = apis!
+        this._getApi(name, callback)
       })
 
       return
     }
 
-    const broker = this[kApis].find(api => api.name === name)
+    const broker = this._apis.find(api => api.name === name)
     if (!broker) {
       callback(new UnsupportedApiError(`Broker does not support API ${name}.`))
       return
@@ -602,7 +588,7 @@ export class Base<
       metadata: this.#metadata!
     }
 
-    const override = this[kOptions].apiVersions?.[id]
+    const override = this._options.apiVersions?.[id]
     if (typeof override !== 'undefined') {
       try {
         const overridenVersion = typeof override === 'number' ? override : override(context)
@@ -650,15 +636,17 @@ export class Base<
     )
   }
 
-  [kGetConnection] (broker: Broker, callback: Callback<Connection>): void {
-    this[kConnections].get(broker, callback)
+  /** @internal */
+  _getConnection (broker: Broker, callback: Callback<Connection>): void {
+    this._connections.get(broker, callback)
   }
 
-  [kGetBootstrapConnection] (callback: Callback<Connection>, attempt = 0): void {
+  /** @internal */
+  _getBootstrapConnection (callback: Callback<Connection>, attempt = 0): void {
     // Each address appears once so retry rotation is not skewed
     const candidates = new Map<string, Broker>()
     const discovered = this.#metadata?.brokers.values() ?? []
-    for (const broker of [...this[kBootstrapBrokers], ...discovered]) {
+    for (const broker of [...this._bootstrapBrokers, ...discovered]) {
       const key = `${broker.host}:${broker.port}`
       if (!candidates.has(key)) {
         candidates.set(key, broker)
@@ -682,23 +670,24 @@ export class Base<
       }
     }
 
-    this[kConnections].getFirstAvailable(brokers, callback)
+    this._connections.getFirstAvailable(brokers, callback)
   }
 
-  [kValidateOptions] (
+  /** @internal */
+  _validateOptions (
     target: unknown,
     validator: ValidateFunction<unknown>,
     targetName: string,
     throwOnErrors: boolean = true
   ): Error | null {
-    if (!this[kOptions].strict) {
+    if (!this._options.strict) {
       return null
     }
 
     const valid = validator(target)
 
     if (!valid) {
-      const error = new UserError(this[kFormatValidationErrors](validator, targetName))
+      const error = new UserError(this._formatValidationErrors(validator, targetName))
 
       if (throwOnErrors) {
         throw error
@@ -710,12 +699,14 @@ export class Base<
     return null
   }
 
+  /** @internal */
   /* c8 ignore next 3 -- This is a private API used to debug during development */
-  [kInspect] (...args: unknown[]): void {
-    debugDump(`client:${this[kInstance]}`, ...args)
+  _inspect (...args: unknown[]): void {
+    debugDump(`client:${this.#instance}`, ...args)
   }
 
-  [kFormatValidationErrors] (validator: ValidateFunction<unknown>, targetName: string) {
+  /** @internal */
+  _formatValidationErrors (validator: ValidateFunction<unknown>, targetName: string) {
     // This is what the errorsText method of ajv returns, without having to load ajv
     const errors = validator.errors ?? []
     const text = errors.length
@@ -725,13 +716,14 @@ export class Base<
     return text.replaceAll('$dataVar$', targetName) + '.'
   }
 
-  [kAfterCreate] (type: ClientType): void {
-    this[kClientType] = type
+  /** @internal */
+  _afterCreate (type: ClientType): void {
+    this.#clientType = type
     notifyCreation(type, this)
   }
 
   #performMetadata (options: MetadataOptions, callback: CallbackWithPromise<ClusterMetadata>): void {
-    const expiralDate = Date.now() - (options.metadataMaxAge ?? this[kOptions].metadataMaxAge!)
+    const expiralDate = Date.now() - (options.metadataMaxAge ?? this._options.metadataMaxAge!)
     let topicsToFetch: string[] = []
 
     const topics = options.topics ?? []
@@ -758,22 +750,22 @@ export class Base<
       return
     }
 
-    const autocreateTopics = options.autocreateTopics ?? this[kOptions].autocreateTopics
+    const autocreateTopics = options.autocreateTopics ?? this._options.autocreateTopics
 
-    this[kPerformDeduplicated](
+    this._performDeduplicated(
       // Unique key to avoid mixing callbacks
       `metadata-${topics.sort().join(',')}-${autocreateTopics}-${options.forceUpdate}-${options.retries ?? 'default'}-${options.maxRetryErrors ?? 'default'}`,
       deduplicateCallback => {
-        this[kPerformWithRetry]<MetadataResponse>(
+        this._performWithRetry<MetadataResponse>(
           'metadata',
           (retryCallback, attempt) => {
-            this[kGetBootstrapConnection]((error, connection) => {
+            this._getBootstrapConnection((error, connection) => {
               if (error) {
                 retryCallback(error)
                 return
               }
 
-              this[kGetApi]<MetadataRequest, MetadataResponse>('Metadata', (error, api) => {
+              this._getApi<MetadataRequest, MetadataResponse>('Metadata', (error, api) => {
                 if (error) {
                   retryCallback(error)
                   return
@@ -894,7 +886,7 @@ export class Base<
   }
 
   #pruneKnownBrokers (reported: Map<number, Broker>, now: number): void {
-    const { knownBrokersMaxAge, maxAbsentKnownBrokers } = this[kOptions]
+    const { knownBrokersMaxAge, maxAbsentKnownBrokers } = this._options
     const reportedAddresses = new Set(Array.from(reported.values(), ({ host, port }) => `${host}:${port}`))
     const absent: [number, KnownBroker][] = []
 

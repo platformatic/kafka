@@ -5,7 +5,6 @@ import type { CallbackWithPromise } from '../../../src/apis/callbacks.ts'
 import type { FetchRequestTopic, FetchResponse } from '../../../src/apis/consumer/fetch-v17.ts'
 import { IS_CONTROL, IS_TRANSACTIONAL, type Message, type RecordsBatch } from '../../../src/protocol/records.ts'
 import type { ConsumeOptions } from '../../../src/clients/consumer/types.ts'
-import { kConnections, kCreateConnectionPool, kGetApi, kOptions, kPrometheus } from '../../../src/clients/base/base.ts'
 import {
   type Connection,
   type Consumer,
@@ -17,7 +16,6 @@ import {
   ProtocolError,
   ResponseError
 } from '../../../src/index.ts'
-import { kAutocommit, kForgetRevokedPartitions, kGetFetchNode, kRefreshOffsetsAndFetch } from '../../../src/symbols.ts'
 import { createConsumer, mockConnectionPoolGet, mockMetadata, mockMethod } from '../../helpers.ts'
 
 const topic = 'test-topic'
@@ -142,7 +140,7 @@ function createConsumerMock (
     return true
   })
 
-  mockMethod(consumer, kGetApi, () => true, null, null, (_original, _name, callback: CallbackWithPromise<any>) => {
+  mockMethod(consumer, '_getApi', () => true, null, null, (_original, _name, callback: CallbackWithPromise<any>) => {
     const api = (
       connection: { instanceId: number },
       _maxWaitMs: number,
@@ -181,7 +179,7 @@ function createStream (
     ...options
   })
 
-  mockConnectionPoolGet(stream[kConnections], () => true, null, null, (_original, broker, callback) => {
+  mockConnectionPoolGet(stream._connections, () => true, null, null, (_original, broker, callback) => {
     callback(null, { instanceId: (broker as { nodeId: number }).nodeId, send () {} } as any)
     return true
   })
@@ -276,7 +274,7 @@ for (const isolationLevel of [FetchIsolationLevels.READ_COMMITTED, FetchIsolatio
       })
       callback(null, response)
     })
-    const pool = consumer[kCreateConnectionPool]()
+    const pool = consumer._createConnectionPool()
     t.after(() => pool.close())
     mockConnectionPoolGet(pool, () => true, null, null, (_original, _broker, callback) => {
       callback(null, { instanceId: 1, send () {} } as any)
@@ -410,7 +408,7 @@ test('should not fetch while offsets are refreshing after a group rejoin', async
   consumer.memberId = 'test-member'
   consumer.generationId = 1
   consumer.coordinatorId = 1
-  consumer[kGetFetchNode] = (metadata: any, topic: string, partition: number) => {
+  consumer._getFetchNode = (metadata: any, topic: string, partition: number) => {
     return metadata.topics.get(topic).partitions[partition].leader
   }
 
@@ -420,11 +418,11 @@ test('should not fetch while offsets are refreshing after a group rejoin', async
   consumer.onDelayedCommittedOffsets = null
 
   // Metrics are not relevant for this unit test.
-  consumer[kPrometheus] = undefined
+  consumer._prometheus = undefined
 
   // MessagesStream creates a dedicated pool per stream and closes it on destroy.
   // We provide the smallest possible compatible implementation.
-  consumer[kCreateConnectionPool] = () => {
+  consumer._createConnectionPool = () => {
     return {
       close (callback: CallbackWithPromise<void>) {
         callback(null)
@@ -524,11 +522,11 @@ function createOffsetRefreshConsumerMock () {
   consumer.memberId = 'test-member'
   consumer.generationId = 1
   consumer.coordinatorId = 1
-  consumer[kPrometheus] = undefined
-  consumer[kGetFetchNode] = (metadata: any, topicName: string, partition: number) => {
+  consumer._prometheus = undefined
+  consumer._getFetchNode = (metadata: any, topicName: string, partition: number) => {
     return metadata.topics.get(topicName).partitions[partition].leader
   }
-  consumer[kCreateConnectionPool] = () => {
+  consumer._createConnectionPool = () => {
     return {
       close (callback: CallbackWithPromise<void>) {
         callback(null)
@@ -965,7 +963,7 @@ test('autocommit callback should wait for commit completion', async t => {
   stream.offsetsToCommit.set(`${topic}:0`, { topic, partition: 0, offset: 10n, leaderEpoch: 0 })
 
   const autocommitFinished = new Promise<void>((resolve, reject) => {
-    stream[kAutocommit](error => {
+    stream._autocommit(error => {
       callbackCalled = true
       if (error) {
         reject(error)
@@ -988,7 +986,7 @@ test('autocommit callback should settle when an inflight commit destroys the str
   const consumer = createConsumerMock(t, (_options, _callback) => {})
   const stream = createStream(consumer)
 
-  // Fail the commit with a rejoin-required error: [kAutocommit] destroys the stream, which
+  // Fail the commit with a rejoin-required error: _autocommit destroys the stream, which
   // means no further 'autocommit' event is ever emitted. A caller waiting on the inflight
   // commit must still be settled, otherwise a cooperative rebalance deadlocks here.
   t.mock.method(consumer, 'commit', (_options: unknown, callback: CallbackWithPromise<void>) => {
@@ -1002,10 +1000,10 @@ test('autocommit callback should settle when an inflight commit destroys the str
   stream.offsetsToCommit.set(`${topic}:0`, { topic, partition: 0, offset: 10n, leaderEpoch: 0 })
 
   // Start the first commit, then join it while it is still inflight.
-  stream[kAutocommit](() => {})
+  stream._autocommit(() => {})
 
   const waiterSettled = new Promise<void>(resolve => {
-    stream[kAutocommit](() => {
+    stream._autocommit(() => {
       resolve()
     })
   })
@@ -1094,7 +1092,7 @@ test('should fall back to leader when the preferred read replica lease expires',
 
     if (nodes.length === 1) {
       callback(null, createFetchResponse(2))
-      now += consumer[kOptions].metadataMaxAge! + 1
+      now += consumer._options.metadataMaxAge! + 1
       return
     }
 
@@ -1284,7 +1282,7 @@ async function consumeFirstBatch (stream: MessagesStream<unknown, unknown, unkno
 const triggers = {
   'group join': (consumer: any) => consumer.emit('consumer:group:join'),
   'assignment refresh': (_: any, stream: MessagesStream<unknown, unknown, unknown, unknown>) =>
-    stream[kRefreshOffsetsAndFetch]()
+    stream._refreshOffsetsAndFetch()
 }
 
 for (const [name, trigger] of Object.entries(triggers)) {
@@ -1402,12 +1400,12 @@ function createTwoPartitionUncommittedConsumerMock (latest: () => bigint) {
 // What the consumer does on every assignment change
 function assign (consumer: any, stream: MessagesStream<unknown, unknown, unknown, unknown>, partitions: number[]) {
   consumer.assignments = [{ topic, partitions }]
-  stream[kForgetRevokedPartitions]()
+  stream._forgetRevokedPartitions()
 }
 
 async function refresh (stream: MessagesStream<unknown, unknown, unknown, unknown>) {
   const restored = once(stream, 'offsets')
-  stream[kRefreshOffsetsAndFetch]()
+  stream._refreshOffsetsAndFetch()
   await restored
 }
 
@@ -1489,7 +1487,7 @@ for (const mode of [MessagesStreamModes.EARLIEST, MessagesStreamModes.LATEST, Me
     await readable
     strictEqual(stream.readableLength, 1)
     await new Promise<void>((resolve, reject) => {
-      stream[kAutocommit](error => (error ? reject(error) : resolve()))
+      stream._autocommit(error => (error ? reject(error) : resolve()))
     })
     deepStrictEqual(commits, [0])
     commits.length = 0
@@ -1501,7 +1499,7 @@ for (const mode of [MessagesStreamModes.EARLIEST, MessagesStreamModes.LATEST, Me
       offsets[message.partition].push(message.offset)
       if (message.partition === 1 && message.offset === 4n) {
         await new Promise<void>((resolve, reject) => {
-          stream[kAutocommit](error => (error ? reject(error) : resolve()))
+          stream._autocommit(error => (error ? reject(error) : resolve()))
         })
         break
       }
@@ -1562,7 +1560,7 @@ test(
     }
     latest = 8n
     const restored = once(stream, 'offsets')
-    stream[kRefreshOffsetsAndFetch]()
+    stream._refreshOffsetsAndFetch()
     assign(consumer, stream, [0])
     answer()
     await restored

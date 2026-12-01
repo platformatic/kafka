@@ -45,7 +45,7 @@ requirements but should be run manually when modifying the consumer stream, fetc
 backpressure handling. Use the `.memory-test.ts` suffix for new memory tests.
 
 Compatibility tests (`test/integration/*.compat-test.ts`) exercise the legacy API version codecs
-against a real broker. `Base[kGetApi]` always negotiates the newest version a broker advertises, so
+against a real broker. `Base._getApi` always negotiates the newest version a broker advertises, so
 without pinning, every codec below the maximum is dead code: `pinApiVersions` in
 `test/helpers/api-versions.ts` rewrites the negotiated range, and `forEachVersion` sweeps an API
 across every version the broker still accepts, reporting the unreachable ones as diagnostics.

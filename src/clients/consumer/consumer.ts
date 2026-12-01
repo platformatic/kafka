@@ -71,36 +71,8 @@ import { type ConnectionPool } from '../../network/connection-pool.ts'
 import { type Connection } from '../../network/connection.ts'
 import { IS_CONTROL, IS_TRANSACTIONAL } from '../../protocol/records.ts'
 import { Writer } from '../../protocol/writer.ts'
-import {
-  kAutocommit,
-  kPendingCommitTargets,
-  kRevokingPartitions,
-  kResumeFetch,
-  kForgetRevokedPartitions,
-  kGetFetchNode,
-  kRefreshOffsetsAndFetch,
-  kUpdateCommittedOffset
-} from '../../symbols.ts'
 import { emitExperimentalApiWarning } from '../../utils.ts'
-import {
-  Base,
-  type BaseEvents,
-  kAfterCreate,
-  kCheckNotClosed,
-  kClosed,
-  kConnections,
-  kCreateConnectionPool,
-  kFormatValidationErrors,
-  kGetApi,
-  kGetBootstrapConnection,
-  kGetConnection,
-  kMetadata,
-  kOptions,
-  kPerformDeduplicated,
-  kPerformWithRetry,
-  kPrometheus,
-  kValidateOptions
-} from '../base/base.ts'
+import { Base, type BaseEvents } from '../base/base.ts'
 import { type ClusterMetadata } from '../base/types.ts'
 import { ensureMetric, type Gauge, type Histogram } from '../metrics.ts'
 import {
@@ -197,7 +169,8 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   ConsumerOptions<Key, Value, HeaderKey, HeaderValue>,
   ConsumerEvents
 > {
-  [kRevokingPartitions]?: Set<string>
+  /** @internal */
+  _revokingPartitions?: Set<string>
   groupId: string
   groupInstanceId: string | null
   generationId: number
@@ -239,7 +212,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
   constructor (options: ConsumerOptions<Key, Value, HeaderKey, HeaderValue>) {
     super({ ...defaultConsumerOptions, ...options })
-    this[kValidateOptions](options, consumerOptionsValidator, '/options')
+    this._validateOptions(options, consumerOptionsValidator, '/options')
 
     if (options.beforeDeserialization) {
       emitExperimentalApiWarning('beforeDeserialization')
@@ -284,38 +257,38 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     this.#streams = new Set()
     this.#lagMonitoring = null
     this.#memberEpoch = 0
-    this.#useConsumerGroupProtocol = this[kOptions].groupProtocol === 'consumer'
-    this.#groupRemoteAssignor = (this[kOptions] as ConsumerGroupOptions).groupRemoteAssignor ?? null
-    this.#clientRack = this[kOptions].clientRack ?? ''
+    this.#useConsumerGroupProtocol = this._options.groupProtocol === 'consumer'
+    this.#groupRemoteAssignor = (this._options as ConsumerGroupOptions).groupRemoteAssignor ?? null
+    this.#clientRack = this._options.clientRack ?? ''
     this.#fetchSessions = new Map()
     this.#preferredReadReplicas = new Map()
     this.#streamContext = options.streamContext ?? options.context
 
-    this.#validateGroupOptions(this[kOptions], groupIdAndOptionsValidator)
+    this.#validateGroupOptions(this._options, groupIdAndOptionsValidator)
 
-    if (this[kPrometheus]) {
-      ensureMetric<Gauge>(this[kPrometheus], 'Gauge', 'kafka_consumers', 'Number of active Kafka consumers').inc()
+    if (this._prometheus) {
+      ensureMetric<Gauge>(this._prometheus, 'Gauge', 'kafka_consumers', 'Number of active Kafka consumers').inc()
 
       this.#metricActiveStreams = ensureMetric<Gauge>(
-        this[kPrometheus],
+        this._prometheus,
         'Gauge',
         'kafka_consumers_streams',
         'Number of active Kafka consumers streams'
       )
 
       this.topics.setMetric(
-        ensureMetric<Gauge>(this[kPrometheus], 'Gauge', 'kafka_consumers_topics', 'Number of topics being consumed')
+        ensureMetric<Gauge>(this._prometheus, 'Gauge', 'kafka_consumers_topics', 'Number of topics being consumed')
       )
 
       this.#metricLags = ensureMetric<Histogram>(
-        this[kPrometheus],
+        this._prometheus,
         'Histogram',
         'kafka_consumers_lags',
         'Lag of active Kafka consumers'
       )
     }
 
-    this[kAfterCreate]('consumer')
+    this._afterCreate('consumer')
   }
 
   get streamsCount (): number {
@@ -346,12 +319,12 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       callback = createPromisifiedCallback<void>()
     }
 
-    if (this[kClosed]) {
+    if (this._closed) {
       callback(null)
       return callback[kCallbackPromise]
     }
 
-    this[kClosed] = true
+    this._closed = true
     clearTimeout(this.#lagMonitoring!)
     this.#resetHeartbeatStall()
 
@@ -372,7 +345,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     closer(force as boolean, leaveError => {
       // Without force the consumer stays open, so that the caller can close the streams and try again.
       if (leaveError && !force) {
-        this[kClosed] = false
+        this._closed = false
         this.#membershipActive = membershipActive
         callback(leaveError)
         return
@@ -382,7 +355,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       // left: there would be no other way to close them. The broker expires the membership after the session timeout.
       super.close(error => {
         if (error) {
-          this[kClosed] = false
+          this._closed = false
           callback(leaveError ? new MultipleErrors('Closing the consumer failed.', [leaveError, error]) : error)
           return
         }
@@ -390,8 +363,8 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         this.topics.clear()
         this.#fetchSessions.clear()
 
-        if (this[kPrometheus]) {
-          ensureMetric<Gauge>(this[kPrometheus], 'Gauge', 'kafka_consumers', 'Number of active Kafka consumers').dec()
+        if (this._prometheus) {
+          ensureMetric<Gauge>(this._prometheus, 'Gauge', 'kafka_consumers', 'Number of active Kafka consumers').dec()
         }
 
         callback(leaveError ?? null)
@@ -448,11 +421,11 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         MessagesStream<Key, Value, HeaderKey, HeaderValue, MessagesStreamItem<Key, Value, HeaderKey, HeaderValue>>
       >()
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, consumeOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, consumeOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
@@ -463,17 +436,17 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       return callback[kCallbackPromise]
     }
 
-    options.autocommit ??= this[kOptions].autocommit! ?? true
-    if (this[kOptions].waitForPendingCommitsOnRebalance) {
+    options.autocommit ??= this._options.autocommit! ?? true
+    if (this._options.waitForPendingCommitsOnRebalance) {
       options.waitForPendingCommitsOnRebalance ??= true
     }
-    options.maxBytes ??= this[kOptions].maxBytes!
+    options.maxBytes ??= this._options.maxBytes!
     // A partition can never be granted more than the limit of the whole response
     options.maxBytesPerPartition ??=
-      this[kOptions].maxBytesPerPartition ?? Math.min(options.maxBytes, defaultMaxBytesPerPartition)
-    options.highWaterMark ??= this[kOptions].highWaterMark!
-    options.registry ??= this[kOptions].registry
-    options.beforeDeserialization ??= this[kOptions].beforeDeserialization
+      this._options.maxBytesPerPartition ?? Math.min(options.maxBytes, defaultMaxBytesPerPartition)
+    options.highWaterMark ??= this._options.highWaterMark!
+    options.registry ??= this._options.registry
+    options.beforeDeserialization ??= this._options.beforeDeserialization
     options.context ??= this.#streamContext
 
     if (options.beforeDeserialization) {
@@ -488,13 +461,13 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       if (options.beforeDeserialization) {
         throw new UserError('/options/beforeDeserialization cannot be provided when /options/registry is provided.')
         /* c8 ignore next - Hard to test */
-      } else if (options.deserializers || this[kOptions].deserializers) {
+      } else if (options.deserializers || this._options.deserializers) {
         throw new UserError('/options/deserializers cannot be provided when /options/registry is provided.')
       }
 
       options.deserializers = options.registry.getDeserializers()
     } else {
-      options.deserializers = Object.assign({}, options.deserializers, this[kOptions].deserializers)
+      options.deserializers = Object.assign({}, options.deserializers, this._options.deserializers)
     }
 
     this.#consume(options, callback)
@@ -512,11 +485,11 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       callback = createPromisifiedCallback<FetchResponse>()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, fetchOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, fetchOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
@@ -541,11 +514,11 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       callback = createPromisifiedCallback<void>()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, commitOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, commitOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
@@ -570,11 +543,11 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       callback = createPromisifiedCallback<Offsets>()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, listOffsetsOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, listOffsetsOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
@@ -603,11 +576,11 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       callback = createPromisifiedCallback<OffsetsWithTimestamps>()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, listOffsetsOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, listOffsetsOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
@@ -633,11 +606,11 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       callback = createPromisifiedCallback<Offsets>()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, listCommitsOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, listCommitsOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
@@ -662,11 +635,11 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       callback = createPromisifiedCallback<Offsets>()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, getLagOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, getLagOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
@@ -733,7 +706,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   }
 
   startLagMonitoring (options: GetLagOptions, interval: number): void {
-    const validationError = this[kValidateOptions](options, getLagOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, getLagOptionsValidator, '/options', false)
 
     if (validationError) {
       throw validationError
@@ -763,7 +736,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       callback = createPromisifiedCallback<number>()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
@@ -777,8 +750,9 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     return callback[kCallbackPromise]
   }
 
-  [kCreateConnectionPool] (context?: unknown): ConnectionPool {
-    return super[kCreateConnectionPool](context)
+  /** @internal */
+  _createConnectionPool (context?: unknown): ConnectionPool {
+    return super._createConnectionPool(context)
   }
 
   joinGroup (options: GroupOptions, callback: CallbackWithPromise<string>): void
@@ -792,7 +766,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       options = {}
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
@@ -801,27 +775,27 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, groupOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, groupOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
     }
 
-    options.sessionTimeout ??= (this[kOptions] as GroupOptions).sessionTimeout!
-    options.rebalanceTimeout ??= this[kOptions].rebalanceTimeout!
-    options.heartbeatInterval ??= (this[kOptions] as GroupOptions).heartbeatInterval!
-    options.protocols ??= (this[kOptions] as GroupOptions).protocols!
+    options.sessionTimeout ??= (this._options as GroupOptions).sessionTimeout!
+    options.rebalanceTimeout ??= this._options.rebalanceTimeout!
+    options.heartbeatInterval ??= (this._options as GroupOptions).heartbeatInterval!
+    options.protocols ??= (this._options as GroupOptions).protocols!
 
-    const protocolsMetadata = (this[kOptions] as GroupOptions).protocolsMetadata
+    const protocolsMetadata = (this._options as GroupOptions).protocolsMetadata
     if (!options.protocolsMetadata && protocolsMetadata) {
       options.protocolsMetadata = protocolsMetadata
     }
 
-    if (!options.partitionAssigner && (this[kOptions] as GroupOptions).partitionAssigner) {
-      options.partitionAssigner = (this[kOptions] as GroupOptions).partitionAssigner
+    if (!options.partitionAssigner && (this._options as GroupOptions).partitionAssigner) {
+      options.partitionAssigner = (this._options as GroupOptions).partitionAssigner
     }
-    if (!options.partitionAssignerTopicsSelector && (this[kOptions] as GroupOptions).partitionAssignerTopicsSelector) {
-      options.partitionAssignerTopicsSelector = (this[kOptions] as GroupOptions).partitionAssignerTopicsSelector
+    if (!options.partitionAssignerTopicsSelector && (this._options as GroupOptions).partitionAssignerTopicsSelector) {
+      options.partitionAssignerTopicsSelector = (this._options as GroupOptions).partitionAssignerTopicsSelector
     }
 
     this.#validateGroupOptions(options)
@@ -856,7 +830,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       callback = createPromisifiedCallback<void>()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
@@ -899,7 +873,8 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     )
   }
 
-  [kGetFetchNode] (metadata: ClusterMetadata, topic: string, partition: number, now: number): number {
+  /** @internal */
+  _getFetchNode (metadata: ClusterMetadata, topic: string, partition: number, now: number): number {
     const partitionMetadata = metadata.topics.get(topic)!.partitions[partition]
     const key = partitionKey(topic, partition)
     const preferredReadReplica = this.#preferredReadReplicas.get(key)
@@ -953,7 +928,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       }
 
       for (const { partition } of topicRequest.partitions) {
-        const node = this[kGetFetchNode](metadata, topic, partition, now)
+        const node = this._getFetchNode(metadata, topic, partition, now)
 
         if (requestNode === undefined) {
           requestNode = node
@@ -984,7 +959,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       for (const { partition } of topicRequest.partitions) {
         if (
           metadata.topics.get(topic)!.partitions[partition].leader !== node &&
-          this[kGetFetchNode](metadata, topic, partition, now) !== node
+          this._getFetchNode(metadata, topic, partition, now) !== node
         ) {
           return false
         }
@@ -998,13 +973,13 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     options: FetchOptions<Key, Value, HeaderKey, HeaderValue>,
     callback: CallbackWithPromise<FetchResponse>
   ): void {
-    const isolationLevel = options.isolationLevel ?? this[kOptions].isolationLevel!
+    const isolationLevel = options.isolationLevel ?? this._options.isolationLevel!
     let refreshMetadata = false
 
-    this[kPerformWithRetry]<FetchResponse>(
+    this._performWithRetry<FetchResponse>(
       'fetch',
       (retryCallback, attempt) => {
-        this[kMetadata]({ topics: this.topics.current, forceUpdate: refreshMetadata }, (error, metadata) => {
+        this._metadata({ topics: this.topics.current, forceUpdate: refreshMetadata }, (error, metadata) => {
           if (error) {
             refreshMetadata = NetworkError.isRetryable(error)
             retryCallback(error)
@@ -1034,7 +1009,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
             return
           }
 
-          const pool: ConnectionPool = options.connectionPool ?? this[kConnections]
+          const pool: ConnectionPool = options.connectionPool ?? this._connections
 
           pool.get(broker, (error, connection) => {
             if (error) {
@@ -1055,7 +1030,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
               return
             }
 
-            this[kGetApi]<FetchRequest, FetchResponse>('Fetch', (error, api) => {
+            this._getApi<FetchRequest, FetchResponse>('Fetch', (error, api) => {
               if (error) {
                 refreshMetadata = NetworkError.isRetryable(error)
                 retryCallback(error)
@@ -1158,9 +1133,9 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
               api!(
                 connection!,
-                options.maxWaitTime ?? this[kOptions].maxWaitTime!,
-                options.minBytes ?? this[kOptions].minBytes!,
-                options.maxBytes ?? this[kOptions].maxBytes!,
+                options.maxWaitTime ?? this._options.maxWaitTime!,
+                options.minBytes ?? this._options.minBytes!,
+                options.maxBytes ?? this._options.maxBytes!,
                 isolationLevel,
                 sessionId,
                 sessionEpoch,
@@ -1191,7 +1166,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                     }
 
                     // NOT_LEADER_OR_FOLLOWER/LEADER_NOT_AVAILABLE mean leadership just moved (broker
-                    // rebalance/leader election); without a refresh here, kPerformWithRetry repeats
+                    // rebalance/leader election); without a refresh here, _performWithRetry repeats
                     // the same request against the stale cached leader until retries exhaust.
                     // UNKNOWN_TOPIC_OR_PARTITION also carries hasStaleMetadata but is deliberately
                     // excluded: broadening this to it breaks deleted-topic handling (see git history).
@@ -1283,7 +1258,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           })
         }
 
-        this[kGetApi]<OffsetCommitRequest, OffsetCommitResponse>('OffsetCommit', (error, api) => {
+        this._getApi<OffsetCommitRequest, OffsetCommitResponse>('OffsetCommit', (error, api) => {
           if (error) {
             groupCallback(error)
             return
@@ -1302,13 +1277,13 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         })
       },
       error => {
-        if (error && this[kRevokingPartitions] && findErrorBy(error, 'needsRejoin', true)) {
+        if (error && this._revokingPartitions && findErrorBy(error, 'needsRejoin', true)) {
           this.#finishDrain?.()
           callback(error)
           return
         }
 
-        if (error && rejoinAttempts < (this[kOptions].retries as number) && this.#getRejoinError(error, sent)) {
+        if (error && rejoinAttempts < (this._options.retries as number) && this.#getRejoinError(error, sent)) {
           this.joinGroup({ ...this.#groupOptions }, joinError => {
             if (joinError) {
               callback(joinError)
@@ -1335,13 +1310,13 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           for (const { topic, partition, offset } of options.offsets) {
             const key = partitionKey(topic, partition)
             for (const stream of this.#streams) {
-              const target = stream[kPendingCommitTargets]?.get(key)
+              const target = stream._pendingCommitTargets?.get(key)
               if (target !== undefined && offset >= target) {
-                stream[kPendingCommitTargets]!.delete(key)
+                stream._pendingCommitTargets!.delete(key)
               }
 
               if (stream.offsetsCommitted.has(key)) {
-                stream[kUpdateCommittedOffset](topic, partition, offset)
+                stream._updateCommittedOffset(topic, partition, offset)
               }
             }
           }
@@ -1365,7 +1340,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       topics = this.topics.current
     }
 
-    this[kMetadata]({ topics, forceUpdate: forceUpdateMetadata }, (error, metadata) => {
+    this._metadata({ topics, forceUpdate: forceUpdateMetadata }, (error, metadata) => {
       if (error) {
         callback(error)
         return
@@ -1414,16 +1389,16 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         'Listing offsets failed.',
         requests,
         ([leader, requests], concurrentCallback) => {
-          this[kPerformWithRetry]<ListOffsetsResponse>(
+          this._performWithRetry<ListOffsetsResponse>(
             'listOffsets',
             retryCallback => {
-              this[kGetConnection](metadata!.brokers.get(leader)!, (error, connection) => {
+              this._getConnection(metadata!.brokers.get(leader)!, (error, connection) => {
                 if (error) {
                   retryCallback(error)
                   return
                 }
 
-                this[kGetApi]<ListOffsetsRequest, ListOffsetsResponse>('ListOffsets', (error, api) => {
+                this._getApi<ListOffsetsRequest, ListOffsetsResponse>('ListOffsets', (error, api) => {
                   if (error) {
                     retryCallback(error)
                     return
@@ -1432,7 +1407,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                   api!(
                     connection!,
                     -1,
-                    options.isolationLevel ?? this[kOptions].isolationLevel!,
+                    options.isolationLevel ?? this._options.isolationLevel!,
                     Array.from(requests.values()),
                     retryCallback
                   )
@@ -1525,7 +1500,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     this.#performGroupOperation<OffsetFetchResponse>(
       'listCommits',
       (connection, groupCallback) => {
-        this[kGetApi]<OffsetFetchRequest, OffsetFetchResponse>('OffsetFetch', (error, api) => {
+        this._getApi<OffsetFetchRequest, OffsetFetchResponse>('OffsetFetch', (error, api) => {
           if (error) {
             groupCallback(error)
             return
@@ -1562,7 +1537,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         if (error) {
           if (
             !this.#useConsumerGroupProtocol &&
-            membershipRetries < (this[kOptions].retries as number) &&
+            membershipRetries < (this._options.retries as number) &&
             this.#getRejoinError(error, sent)
           ) {
             this.joinGroup({ ...this.#groupOptions }, joinError => {
@@ -1578,10 +1553,10 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
           if (
             this.#useConsumerGroupProtocol &&
-            membershipRetries < (this[kOptions].retries as number) &&
+            membershipRetries < (this._options.retries as number) &&
             findErrorBy(error, 'apiId', 'STALE_MEMBER_EPOCH')
           ) {
-            this.#consumerGroupHeartbeat(this[kOptions] as Required<GroupOptions>, heartbeatError => {
+            this.#consumerGroupHeartbeat(this._options as Required<GroupOptions>, heartbeatError => {
               if (heartbeatError) {
                 callback(this.#handleError(heartbeatError))
                 return
@@ -1689,7 +1664,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         this.emitWithDebug('consumer:heartbeat', 'start', eventPayload)
         this.#trackHeartbeatStall(options)
 
-        this[kGetApi]<HeartbeatRequest, HeartbeatResponse>('Heartbeat', (error, api) => {
+        this._getApi<HeartbeatRequest, HeartbeatResponse>('Heartbeat', (error, api) => {
           if (error) {
             groupCallback(error)
             return
@@ -1727,7 +1702,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
             )
 
             this.#joinGroup(options, error => {
-              if (this[kClosed] || !this.#membershipActive) {
+              if (this._closed || !this.#membershipActive) {
                 return
               }
 
@@ -1779,9 +1754,9 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   #heartbeatStallTimeoutFor (options: GroupOptions): number {
     return (
       options.heartbeatStallTimeout ??
-      this[kOptions].heartbeatStallTimeout ??
+      this._options.heartbeatStallTimeout ??
       options.rebalanceTimeout ??
-      this[kOptions].rebalanceTimeout ??
+      this._options.rebalanceTimeout ??
       defaultConsumerOptions.rebalanceTimeout
     )
   }
@@ -1804,7 +1779,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       // Emit once per stall episode. The next successful heartbeat re-arms the tracking.
       this.#heartbeatStalled = true
 
-      if (this[kClosed] || !this.#membershipActive) {
+      if (this._closed || !this.#membershipActive) {
         return
       }
 
@@ -1828,7 +1803,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   }
 
   #consumerGroupHeartbeat (options: Required<GroupOptions>, callback: CallbackWithPromise<void>): void {
-    options.rebalanceTimeout ??= this[kOptions].rebalanceTimeout!
+    options.rebalanceTimeout ??= this._options.rebalanceTimeout!
 
     consumerHeartbeatChannel.traceCallback(
       this.#performConsumerGroupHeartbeat,
@@ -1846,7 +1821,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       (connection, groupCallback) => {
         this.emitWithDebug('consumer:heartbeat', 'start')
         this.#trackHeartbeatStall(options)
-        this[kGetApi]<ConsumerGroupHeartbeatRequest, ConsumerGroupHeartbeatResponse>('ConsumerGroupHeartbeat', (
+        this._getApi<ConsumerGroupHeartbeatRequest, ConsumerGroupHeartbeatResponse>('ConsumerGroupHeartbeat', (
           error,
           api
         ) => {
@@ -1874,7 +1849,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         })
       },
       (error, response) => {
-        if (this[kClosed]) {
+        if (this._closed) {
           this.#resetHeartbeatStall()
           this.emitWithDebug('consumer:heartbeat', 'end')
           callback(null)
@@ -1962,7 +1937,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         drain.then(() => {
           const latest = this.#pendingAssignment
           this.#pendingAssignment = undefined
-          if (latest && this.#assignments === current && this.#membershipActive && !this[kClosed]) {
+          if (latest && this.#assignments === current && this.#membershipActive && !this._closed) {
             this.#revokePartitions(latest)
             this.#assignPartitions(latest)
           }
@@ -1976,7 +1951,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   }
 
   #hasCommitTargets (): boolean {
-    return this.#streams.values().some(stream => !!stream[kPendingCommitTargets])
+    return this.#streams.values().some(stream => !!stream._pendingCommitTargets)
   }
 
   #checkDrain (): void {
@@ -1988,11 +1963,11 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   #hasPendingRevokedOffsets (): boolean {
     return this.#streams
       .values()
-      .some(stream => stream[kPendingCommitTargets]?.keys().some(key => this[kRevokingPartitions]?.has(key)))
+      .some(stream => stream._pendingCommitTargets?.keys().some(key => this._revokingPartitions?.has(key)))
   }
 
   #drainCommits (assignments: GroupAssignment[], timeout: number, replace: boolean = false): Promise<void> | undefined {
-    const previous = this[kRevokingPartitions]
+    const previous = this._revokingPartitions
     if ((!assignments.length && !(replace && previous)) || !this.#hasCommitTargets()) {
       return
     }
@@ -2004,11 +1979,11 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         revoked.add(partitionKey(topic, partition))
       }
     }
-    this[kRevokingPartitions] = revoked.size ? revoked : undefined
+    this._revokingPartitions = revoked.size ? revoked : undefined
     if (previous && !previous.isSubsetOf(revoked)) {
       // A newer heartbeat retained a blocked partition. Resume at its existing fetch position.
       for (const stream of this.#streams) {
-        stream[kResumeFetch]()
+        stream._resumeFetch()
       }
       this.#checkDrain()
     }
@@ -2027,8 +2002,8 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     this.#drain = promise
     this.#finishDrain = finish
     for (const stream of this.#streams) {
-      if (stream[kPendingCommitTargets]) {
-        stream[kAutocommit]()
+      if (stream._pendingCommitTargets) {
+        stream._autocommit()
       }
     }
     return this.#drain
@@ -2088,7 +2063,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
     const affectedStreams = this.#streamsConsuming(revokedTopics)
     for (const stream of affectedStreams) {
-      if (stream[kPendingCommitTargets]) {
+      if (stream._pendingCommitTargets) {
         continue
       }
       stream.pause()
@@ -2096,12 +2071,12 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
     // Flush pending offsets even for streams that keep fetching during the rebalance.
     for (const stream of this.#streams) {
-      stream[kAutocommit]()
+      stream._autocommit()
     }
 
     this.#updateAssignments(newAssignment, error => {
       for (const stream of affectedStreams) {
-        if (!stream[kPendingCommitTargets]) {
+        if (!stream._pendingCommitTargets) {
           stream.resume()
         }
       }
@@ -2110,7 +2085,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         return
       }
       this.#cancelHeartbeat()
-      this.#consumerGroupHeartbeat(this[kOptions] as Required<GroupOptions>, () => {})
+      this.#consumerGroupHeartbeat(this._options as Required<GroupOptions>, () => {})
     })
   }
 
@@ -2129,7 +2104,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       if (this.assignments === null && newAssignment.length === 0) {
         this.#setAssignments([])
         for (const stream of this.#streams) {
-          stream[kRefreshOffsetsAndFetch]()
+          stream._refreshOffsetsAndFetch()
         }
       }
       return
@@ -2139,16 +2114,16 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         return
       }
       this.#cancelHeartbeat()
-      this.#consumerGroupHeartbeat(this[kOptions] as Required<GroupOptions>, () => {})
+      this.#consumerGroupHeartbeat(this._options as Required<GroupOptions>, () => {})
       for (const stream of this.#streams) {
         // 3. Refresh partition offsets
-        stream[kRefreshOffsetsAndFetch]()
+        stream._refreshOffsetsAndFetch()
       }
     })
   }
 
   #updateAssignments (newAssignments: TopicPartition[], callback: CallbackWithPromise<void>): void {
-    this[kMetadata]({ topics: this.topics.current }, (error, metadata) => {
+    this._metadata({ topics: this.topics.current }, (error, metadata) => {
       if (!this.#membershipActive) {
         callback(null)
         return
@@ -2224,7 +2199,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     }
 
     // A static member closing temporarily releases its instance ID but keeps its assignment.
-    const leaveEpoch = this[kClosed] && this.groupInstanceId !== null ? -2 : -1
+    const leaveEpoch = this._closed && this.groupInstanceId !== null ? -2 : -1
     const finish = () => {
       this.emitWithDebug('consumer', 'group:leave', { groupId: this.groupId, memberId: this.memberId })
       this.memberId = null
@@ -2236,7 +2211,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
     this.#cancelHeartbeat()
     const operation = (connection: Connection, groupCallback: CallbackWithPromise<ConsumerGroupHeartbeatResponse>) => {
-      this[kGetApi]<ConsumerGroupHeartbeatRequest, ConsumerGroupHeartbeatResponse>('ConsumerGroupHeartbeat', (
+      this._getApi<ConsumerGroupHeartbeatRequest, ConsumerGroupHeartbeatResponse>('ConsumerGroupHeartbeat', (
         error,
         api
       ) => {
@@ -2263,7 +2238,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         )
       })
     }
-    if (this[kClosed]) {
+    if (this._closed) {
       this.#leaveGroupWhileClosing(operation, finish)
       return
     }
@@ -2354,19 +2329,19 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   }
 
   #performFindGroupCoordinator (callback: CallbackWithPromise<number>): void {
-    this[kPerformDeduplicated](
+    this._performDeduplicated(
       'findGroupCoordinator',
       deduplicateCallback => {
-        this[kPerformWithRetry]<FindCoordinatorResponse>(
+        this._performWithRetry<FindCoordinatorResponse>(
           'findGroupCoordinator',
           retryCallback => {
-            this[kGetBootstrapConnection]((error, connection) => {
+            this._getBootstrapConnection((error, connection) => {
               if (error) {
                 retryCallback(error)
                 return
               }
 
-              this[kGetApi]<FindCoordinatorRequest, FindCoordinatorResponse>('FindCoordinator', (error, api) => {
+              this._getApi<FindCoordinatorRequest, FindCoordinatorResponse>('FindCoordinator', (error, api) => {
                 if (error) {
                   retryCallback(error)
                   return
@@ -2437,7 +2412,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       this.#performDeduplicateGroupOperaton<JoinGroupResponse>(
         'joinGroup',
         (connection, groupCallback) => {
-          this[kGetApi]<JoinGroupRequest, JoinGroupResponse>('JoinGroup', (error, api) => {
+          this._getApi<JoinGroupRequest, JoinGroupResponse>('JoinGroup', (error, api) => {
             if (error) {
               groupCallback(error)
               return
@@ -2509,7 +2484,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     error: Error,
     operation: ConsumerGroupLostPayload['operation'] = 'joinGroup'
   ): void {
-    const retries = this[kOptions].retries! as number
+    const retries = this._options.retries! as number
     const memberId = this.memberId
     const rejoinError = this.#getRejoinError(error)
 
@@ -2536,7 +2511,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       return
     }
 
-    let delay = this[kOptions].retryDelay
+    let delay = this._options.retryDelay
     if (typeof delay === 'function') {
       delay = delay(this, 'joinGroup', attempt + 1, retries, error)
     }
@@ -2556,14 +2531,14 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   }
 
   #reportGroupLost (error: Error, operation: ConsumerGroupLostPayload['operation']): void {
-    if (this[kClosed] || !this.#membershipActive || !this.#membershipEstablished) {
+    if (this._closed || !this.#membershipActive || !this.#membershipEstablished) {
       return
     }
 
     // A failed recovery ends this membership episode. Only a successful sync re-arms it.
     this.#membershipEstablished = false
     this.#finishDrain?.()
-    this[kRevokingPartitions] = undefined
+    this._revokingPartitions = undefined
     this.emitWithDebug('consumer', 'group:lost', {
       groupId: this.groupId,
       memberId: this.memberId,
@@ -2589,7 +2564,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           this.#heartbeatInterval = setTimeout(() => this.#heartbeat(options, drain), options.heartbeatInterval)
           drain.then(() => {
             this.#cancelHeartbeat()
-            if (!this.#membershipActive || this[kClosed]) {
+            if (!this.#membershipActive || this._closed) {
               callback(null)
               return
             }
@@ -2604,7 +2579,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
         const affectedStreams = this.#streamsConsuming(new Set(revoked.map(a => a.topic)))
         for (const stream of affectedStreams) {
-          if (!stream[kPendingCommitTargets]) {
+          if (!stream._pendingCommitTargets) {
             stream.pause()
           }
         }
@@ -2616,12 +2591,12 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           [...this.#streams],
           (stream, concurrentCallback) => {
             // A destroyed stream never settles an autocommit, so do not wait on one.
-            if (stream.destroyed || stream.closed || stream[kPendingCommitTargets]) {
+            if (stream.destroyed || stream.closed || stream._pendingCommitTargets) {
               concurrentCallback(null)
               return
             }
 
-            stream[kAutocommit](concurrentCallback)
+            stream._autocommit(concurrentCallback)
           },
           autocommitError => {
             // Mirror Kafka's reference client: capture autocommit errors but
@@ -2638,14 +2613,14 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
             this.#setAssignments(assignments)
 
             for (const stream of affectedStreams) {
-              if (!stream[kPendingCommitTargets]) {
+              if (!stream._pendingCommitTargets) {
                 stream.resume()
               }
             }
 
             if (addedOnRevokeRound.length > 0) {
               for (const stream of this.#streams) {
-                stream[kRefreshOffsetsAndFetch]()
+                stream._refreshOffsetsAndFetch()
               }
             }
 
@@ -2676,7 +2651,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
     if (this.#isCooperativeProtocol() && added.length > 0) {
       for (const stream of this.#streams) {
-        stream[kRefreshOffsetsAndFetch]()
+        stream._refreshOffsetsAndFetch()
       }
     }
 
@@ -2736,13 +2711,13 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
     this.#cancelHeartbeat()
     // Classic static members keep their assignment until the session expires.
-    if (this[kClosed] && this.groupInstanceId !== null) {
+    if (this._closed && this.groupInstanceId !== null) {
       finish()
       return
     }
 
     const operation = (connection: Connection, groupCallback: CallbackWithPromise<LeaveGroupResponse>) => {
-      this[kGetApi]<LeaveGroupRequest, LeaveGroupResponse>('LeaveGroup', (error, api) => {
+      this._getApi<LeaveGroupRequest, LeaveGroupResponse>('LeaveGroup', (error, api) => {
         if (error) {
           groupCallback(error)
           return
@@ -2754,7 +2729,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     const onLeave = (error: Error | null): void => {
       if (error) {
         const unknownMemberError = findErrorBy<ProtocolError>(error, 'unknownMemberId', true)
-        const unavailableBrokerWhileClosing = this[kClosed] && NetworkError.isRetryable(error)
+        const unavailableBrokerWhileClosing = this._closed && NetworkError.isRetryable(error)
 
         // This is to avoid throwing an error if a group join was cancelled.
         if (!unknownMemberError && !unavailableBrokerWhileClosing) {
@@ -2766,7 +2741,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       finish()
     }
 
-    if (this[kClosed]) {
+    if (this._closed) {
       this.#leaveGroupWhileClosing(operation, onLeave)
       return
     }
@@ -2826,7 +2801,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           subscribedTopics = Array.from(topicsSubscriptions.keys())
         }
 
-        this[kMetadata]({ topics: subscribedTopics }, (error, metadata) => {
+        this._metadata({ topics: subscribedTopics }, (error, metadata) => {
           if (error) {
             callback(this.#handleError(error))
             return
@@ -2864,7 +2839,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     this.#performDeduplicateGroupOperaton<SyncGroupResponse>(
       'syncGroup',
       (connection, groupCallback) => {
-        this[kGetApi]<SyncGroupRequest, SyncGroupResponse>('SyncGroup', (error, api) => {
+        this._getApi<SyncGroupRequest, SyncGroupResponse>('SyncGroup', (error, api) => {
           if (error) {
             groupCallback(error)
             return
@@ -2904,7 +2879,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     operation: (connection: Connection, callback: CallbackWithPromise<ReturnType>) => void,
     callback: CallbackWithPromise<ReturnType>
   ): void | Promise<ReturnType> {
-    return this[kPerformDeduplicated](
+    return this._performDeduplicated(
       operationId,
       deduplicateCallback => {
         this.#performGroupOperation<ReturnType>(operationId, operation, deduplicateCallback)
@@ -2918,7 +2893,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     operation: (connection: Connection, callback: CallbackWithPromise<ReturnType>) => void,
     callback: CallbackWithPromise<ReturnType>
   ): void | Promise<ReturnType> {
-    this[kPerformWithRetry]<ReturnType>(
+    this._performWithRetry<ReturnType>(
       operationId,
       retryCallback => {
         this.#findGroupCoordinator((error, coordinatorId) => {
@@ -2927,13 +2902,13 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
             return
           }
 
-          this[kMetadata]({ topics: this.topics.current }, (error, metadata) => {
+          this._metadata({ topics: this.topics.current }, (error, metadata) => {
             if (error) {
               retryCallback(this.#handleError(error))
               return
             }
 
-            this[kGetConnection](metadata!.brokers.get(coordinatorId!)!, (error, connection) => {
+            this._getConnection(metadata!.brokers.get(coordinatorId!)!, (error, connection) => {
               if (error) {
                 retryCallback(this.#handleError(error))
                 return
@@ -2951,7 +2926,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       },
       0,
       [],
-      () => this[kClosed]
+      () => this._closed
     )
   }
 
@@ -2960,7 +2935,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     const valid = validator(options)
 
     if (!valid) {
-      throw new UserError(this[kFormatValidationErrors](validator, '/options'))
+      throw new UserError(this._formatValidationErrors(validator, '/options'))
     }
   }
 
@@ -2976,7 +2951,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       return
     }
 
-    this[kMetadata]({ topics: this.topics.current, forceUpdate: true }, (error, metadata) => {
+    this._metadata({ topics: this.topics.current, forceUpdate: true }, (error, metadata) => {
       if (error) {
         callback(this.#handleError(error))
         return
@@ -3094,7 +3069,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     return encodeConsumerProtocolAssignment({
       version: this.#isCooperativeProtocol() ? CONSUMER_PROTOCOL_HIGHEST_VERSION : 0,
       assignedPartitions: assignments,
-      userData: this[kOptions].assignmentUserData ?? null
+      userData: this._options.assignmentUserData ?? null
     })
   }
 
@@ -3145,7 +3120,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   }
 
   #defaultPartitionsAssigner (): GroupPartitionsAssigner {
-    const configuredAssigner = (this[kOptions] as GroupOptions).partitionAssigner
+    const configuredAssigner = (this._options as GroupOptions).partitionAssigner
     if (configuredAssigner) {
       return configuredAssigner
     }
@@ -3286,7 +3261,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           if (cachedPreferredReadReplica?.node !== preferredReadReplica) {
             this.#preferredReadReplicas.set(key, {
               node: preferredReadReplica,
-              expiresAt: Date.now() + this[kOptions].metadataMaxAge!
+              expiresAt: Date.now() + this._options.metadataMaxAge!
             })
           }
         } else {
@@ -3323,12 +3298,12 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   // therefore their offsets are not refreshed.
   #setAssignments (assignments: GroupAssignment[] | null): void {
     this.#finishDrain?.()
-    this[kRevokingPartitions] = undefined
+    this._revokingPartitions = undefined
     this.assignments = assignments
     this.#syncPreferredReadReplicas()
 
     for (const stream of this.#streams) {
-      stream[kForgetRevokedPartitions]()
+      stream._forgetRevokedPartitions()
     }
   }
 
@@ -3375,7 +3350,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     operation: (connection: Connection, callback: CallbackWithPromise<Response>) => void,
     callback: CallbackWithPromise<void>
   ): void {
-    const timeout = this[kOptions].leaveGroupTimeout
+    const timeout = this._options.leaveGroupTimeout
     const connection = this.#getGroupCoordinatorConnection()
     if (timeout === 0 || !connection) {
       callback(null)
@@ -3409,7 +3384,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     }
 
     const broker = this.currentMetadata?.brokers.get(this.#coordinatorId)
-    const connection = broker ? this[kConnections].getEstablishedConnection(broker) : undefined
+    const connection = broker ? this._connections.getEstablishedConnection(broker) : undefined
     return connection?.isConnected() === true ? connection : null
   }
 }

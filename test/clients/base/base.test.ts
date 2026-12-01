@@ -6,17 +6,7 @@ import { createConnection } from 'node:net'
 import { test } from 'node:test'
 import * as apis from '../../../src/apis/index.ts'
 import { createPromisifiedCallback } from '../../../src/apis/callbacks.ts'
-import {
-  kBootstrapBrokers,
-  kApis,
-  kConnections,
-  kGetApi,
-  kGetBootstrapConnection,
-  kMetadata,
-  kOptions,
-  kPerformWithRetry,
-  type BaseEvents
-} from '../../../src/clients/base/base.ts'
+import { type BaseEvents } from '../../../src/clients/base/base.ts'
 import { defaultBaseOptions } from '../../../src/clients/base/options.ts'
 import {
   apiVersionsV1,
@@ -81,7 +71,7 @@ test('constructor should parse IPv6 bootstrap broker strings', () => {
     strict: true
   })
 
-  deepStrictEqual(base[kBootstrapBrokers], [
+  deepStrictEqual(base._bootstrapBrokers, [
     { host: '::1', port: 9092 },
     { host: '2001:db8::1', port: 19092 },
     { host: '::1', port: 9092 }
@@ -97,11 +87,11 @@ test('constructor should preserve defaults when options are explicitly set to un
     retryDelay: undefined
   })
 
-  strictEqual(base[kOptions].timeout, defaultBaseOptions.timeout)
-  strictEqual(base[kOptions].connectTimeout, defaultBaseOptions.connectTimeout)
-  strictEqual(base[kOptions].retries, defaultBaseOptions.retries)
-  strictEqual(base[kOptions].metadataMaxAge, defaultBaseOptions.metadataMaxAge)
-  strictEqual(base[kOptions].retryDelay, defaultBaseOptions.retryDelay)
+  strictEqual(base._options.timeout, defaultBaseOptions.timeout)
+  strictEqual(base._options.connectTimeout, defaultBaseOptions.connectTimeout)
+  strictEqual(base._options.retries, defaultBaseOptions.retries)
+  strictEqual(base._options.metadataMaxAge, defaultBaseOptions.metadataMaxAge)
+  strictEqual(base._options.retryDelay, defaultBaseOptions.retryDelay)
 })
 
 test('constructor should expose context and forward it to the default pool', () => {
@@ -115,13 +105,13 @@ test('constructor should expose context and forward it to the default pool', () 
   })
 
   strictEqual(base.context, context)
-  strictEqual(base[kConnections].context, context)
+  strictEqual(base._connections.context, context)
 })
 
 test('constructor should expose the connections getter', () => {
   const base = new Base({ clientId: 'clientId', bootstrapBrokers: ['localhost:9092'], retries: false, strict: true })
 
-  strictEqual(base.connections, base[kConnections])
+  strictEqual(base.connections, base._connections)
 })
 
 test('constructor should throw on invalid options when strict mode is enabled', () => {
@@ -310,7 +300,7 @@ test('isConnected should delegate to connection pool when client is not closed',
   const client = createBase(t)
 
   let isConnectedCalled = false
-  client[kConnections].isConnected = function () {
+  client._connections.isConnected = function () {
     isConnectedCalled = true
     return true
   }
@@ -357,7 +347,7 @@ test('listApis should bootstrap with the ApiVersions v3 payload', async t => {
     }
   } as unknown as Connection
 
-  client[kGetBootstrapConnection] = callback => callback(null, connection)
+  client._getBootstrapConnection = callback => callback(null, connection)
 
   const apis = await client.listApis()
   deepStrictEqual(apis, [{ apiKey: 0, name: 'Produce', minVersion: 0, maxVersion: 9 }])
@@ -385,7 +375,7 @@ test('listApis should send the actual ApiVersions v3 bytes', async t => {
     }
   } as unknown as Connection
 
-  client[kGetBootstrapConnection] = callback => callback(null, connection)
+  client._getBootstrapConnection = callback => callback(null, connection)
   deepStrictEqual(await client.listApis(), [])
   strictEqual(calls, 1)
 })
@@ -417,7 +407,7 @@ test('listApis should downgrade to ApiVersions v1 when v3 is unsupported', async
     }
   } as unknown as Connection
 
-  client[kGetBootstrapConnection] = callback => callback(null, connection)
+  client._getBootstrapConnection = callback => callback(null, connection)
 
   deepStrictEqual(await client.listApis(), [])
   deepStrictEqual(await client.listApis(), [])
@@ -461,7 +451,7 @@ test('listApis should support both callback and promise API', (t, done) => {
 test('listApis should handle errors from Connection.getFirstAvailable', async t => {
   const client = createBase(t)
 
-  mockConnectionPoolGetFirstAvailable(client[kConnections])
+  mockConnectionPoolGetFirstAvailable(client._connections)
 
   // Attempt to find coordinator with the mocked connection
   try {
@@ -476,7 +466,7 @@ test('listApis should handle errors from Connection.getFirstAvailable', async t 
 test('listApis should handle errors from the API (apiVersions)', async t => {
   const client = createBase(t)
 
-  mockAPI(client[kConnections], apiVersionsV1.api.key)
+  mockAPI(client._connections, apiVersionsV1.api.key)
 
   // Attempt to commit with mocked error
   try {
@@ -515,7 +505,7 @@ test('metadata should support disabling its retry loop', async t => {
   let attempts = 0
 
   mockConnectionPoolGetFirstAvailable(
-    client[kConnections],
+    client._connections,
     () => true,
     undefined,
     undefined,
@@ -528,7 +518,7 @@ test('metadata should support disabling its retry loop', async t => {
 
   await rejects(
     new Promise<void>((resolve, reject) => {
-      client[kMetadata]({ topics: [], retries: 0 }, error => {
+      client._metadata({ topics: [], retries: 0 }, error => {
         if (error) {
           reject(error)
           return
@@ -600,8 +590,8 @@ test('metadata should normalize IDs for negotiated legacy codecs only', async t 
         }
       } as unknown as Connection
 
-      client[kApis] = [{ apiKey: api.key, name: 'Metadata', minVersion: version, maxVersion: version }]
-      client[kGetBootstrapConnection] = callback => callback(null, connection)
+      client._apis = [{ apiKey: api.key, name: 'Metadata', minVersion: version, maxVersion: version }]
+      client._getBootstrapConnection = callback => callback(null, connection)
 
       strictEqual((await client.metadata({ topics: ['legacy-topic'] })).topics.get('legacy-topic')!.id, expectedId)
     })
@@ -660,8 +650,8 @@ test('metadata parses legacy response bytes into the base metadata shape', async
         }
       } as unknown as Connection
 
-      client[kApis] = [{ apiKey: api.key, name: 'Metadata', minVersion: version, maxVersion: version }]
-      client[kGetBootstrapConnection] = callback => callback(null, connection)
+      client._apis = [{ apiKey: api.key, name: 'Metadata', minVersion: version, maxVersion: version }]
+      client._getBootstrapConnection = callback => callback(null, connection)
 
       const metadata = await client.metadata({ topics: ['legacy-topic'] })
       strictEqual(metadata.id, null)
@@ -953,7 +943,7 @@ test('connectToBrokers should connect to only select brokers and ignore invalid 
 test('connectToBrokers should handle errors from Connection.getFirstAvailable', async t => {
   const client = createBase(t)
 
-  mockConnectionPoolGetFirstAvailable(client[kConnections])
+  mockConnectionPoolGetFirstAvailable(client._connections)
 
   // Attempt to find coordinator with the mocked connection
   try {
@@ -968,7 +958,7 @@ test('connectToBrokers should handle errors from Connection.getFirstAvailable', 
 test('connectToBrokers should handle errors from Connection.get', async t => {
   const client = createBase(t)
 
-  mockConnectionPoolGet(client[kConnections], 3)
+  mockConnectionPoolGet(client._connections, 3)
 
   // Attempt to find coordinator with the mocked connection
   try {
@@ -983,7 +973,7 @@ test('connectToBrokers should handle errors from Connection.get', async t => {
 test('listApis should handle errors from Connection.getFirstAvailable', async t => {
   const client = createBase(t)
 
-  mockConnectionPoolGetFirstAvailable(client[kConnections], 2)
+  mockConnectionPoolGetFirstAvailable(client._connections, 2)
 
   // Attempt to find coordinator with the mocked connection
   try {
@@ -1061,10 +1051,10 @@ test('operations can be aborted without a retry', async t => {
   }
 })
 
-test('kGetApi should fail when the client does not support an API', (t, done) => {
+test('_getApi should fail when the client does not support an API', (t, done) => {
   const client = createBase(t)
 
-  client[kGetApi]('foo', (error, api) => {
+  client._getApi('foo', (error, api) => {
     ok(typeof api === 'undefined')
     strictEqual(error instanceof UnsupportedApiError, true)
     strictEqual(error!.message, 'API foo is not supported.')
@@ -1073,11 +1063,11 @@ test('kGetApi should fail when the client does not support an API', (t, done) =>
   })
 })
 
-test('kGetApi should fail on unsupported API version', (t, done) => {
+test('_getApi should fail on unsupported API version', (t, done) => {
   const client = createBase(t)
-  client[kApis] = [{ apiKey: ProduceId, name: 'Produce', minVersion: 30, maxVersion: 40 }]
+  client._apis = [{ apiKey: ProduceId, name: 'Produce', minVersion: 30, maxVersion: 40 }]
 
-  client[kGetApi]('Produce', (error, api) => {
+  client._getApi('Produce', (error, api) => {
     ok(typeof api === 'undefined')
     strictEqual(error instanceof UnsupportedApiError, true)
     strictEqual((error as UnsupportedApiError).message, 'No usable implementation found for API Produce.')
@@ -1087,26 +1077,26 @@ test('kGetApi should fail on unsupported API version', (t, done) => {
   })
 })
 
-test('kGetApi should cap the broker maximum to the local maximum', (t, done) => {
+test('_getApi should cap the broker maximum to the local maximum', (t, done) => {
   const client = createBase(t)
-  client[kApis] = [{ apiKey: FetchId, name: 'Fetch', minVersion: 0, maxVersion: 32767 }]
+  client._apis = [{ apiKey: FetchId, name: 'Fetch', minVersion: 0, maxVersion: 32767 }]
 
-  client[kGetApi]('Fetch', (error, api) => {
+  client._getApi('Fetch', (error, api) => {
     strictEqual(error, null)
     strictEqual(api!.version, 17)
     done()
   })
 })
 
-test('kGetApi should reject broker versions below the local minimum and APIs without codecs', t => {
+test('_getApi should reject broker versions below the local minimum and APIs without codecs', t => {
   const client = createBase(t)
-  client[kApis] = [
+  client._apis = [
     { apiKey: FetchId, name: 'Fetch', minVersion: 0, maxVersion: 3 },
     { apiKey: VoteId, name: 'Vote', minVersion: 0, maxVersion: 2 }
   ]
 
-  for (const { name, minVersion, maxVersion } of client[kApis]) {
-    client[kGetApi](name, (error, api) => {
+  for (const { name, minVersion, maxVersion } of client._apis) {
+    client._getApi(name, (error, api) => {
       strictEqual(api, undefined)
       strictEqual((error as UnsupportedApiError).code, 'PLT_KFK_UNSUPPORTED_API')
       if (name === 'Fetch') {
@@ -1135,9 +1125,9 @@ test('every API version advertised in apis-status is exported and selectable', a
       ok(candidate?.api, `Missing ${exportName} from the API barrel.`)
       strictEqual(candidate.api.version, version)
 
-      client[kApis] = [{ apiKey: 0, name, minVersion: version, maxVersion: version }]
+      client._apis = [{ apiKey: 0, name, minVersion: version, maxVersion: version }]
       await new Promise<void>((resolve, reject) => {
-        client[kGetApi](name, (error, api) => {
+        client._getApi(name, (error, api) => {
           if (error) {
             reject(error)
             return
@@ -1151,7 +1141,7 @@ test('every API version advertised in apis-status is exported and selectable', a
   }
 })
 
-test('kPerformWithRetry should not leak timers', async t => {
+test('_performWithRetry should not leak timers', async t => {
   const client = createBase(t, { retries: 1, retryDelay: 10000 })
   const promise = client.metadata({ topics: [`test-topic-${randomUUID()}`] }).catch(e => e)
 
@@ -1167,7 +1157,7 @@ test('kPerformWithRetry should not leak timers', async t => {
   ok(error instanceof UserError)
 })
 
-test('kPerformWithRetry should accept a custom function', async t => {
+test('_performWithRetry should accept a custom function', async t => {
   const client = createBase(t, {
     retries: 2,
     retryDelay: (_c, _o, attempt, _r, _e) => {
@@ -1193,7 +1183,7 @@ test('kPerformWithRetry should accept a custom function', async t => {
   deepStrictEqual(second, 2000)
 })
 
-test('kPerformWithRetry should report the broker only from the direct error', async t => {
+test('_performWithRetry should report the broker only from the direct error', async t => {
   const client = createBase(t, { retries: 3, retryDelay: 0 })
   const first = { host: 'broker-a', port: 9092 }
   const second = { host: 'broker-b', port: 9093 }
@@ -1206,7 +1196,7 @@ test('kPerformWithRetry should report the broker only from the direct error', as
 
   client.on('client:performWithRetry:retry', (...args) => retries.push(args))
   const failed = once(client, 'client:performWithRetry:failed')
-  const result = client[kPerformWithRetry]('testOperation', (done, attempt) => done(errors[attempt]), callback)
+  const result = client._performWithRetry('testOperation', (done, attempt) => done(errors[attempt]), callback)
 
   await rejects(result!, MultipleErrors)
   deepStrictEqual(retries, [
@@ -1217,12 +1207,12 @@ test('kPerformWithRetry should report the broker only from the direct error', as
   deepStrictEqual(await failed, ['testOperation', 3, errors])
 })
 
-test('kPerformWithRetry should route synchronous exceptions thrown on retry to callback', async t => {
+test('_performWithRetry should route synchronous exceptions thrown on retry to callback', async t => {
   const client = createBase(t, { retries: 1, retryDelay: 0 })
   const callback = createPromisifiedCallback<string>()
   let attempts = 0
 
-  const result = client[kPerformWithRetry]<string>(
+  const result = client._performWithRetry<string>(
     'testOperation',
     retryCallback => {
       attempts++
@@ -1243,7 +1233,7 @@ test('kPerformWithRetry should route synchronous exceptions thrown on retry to c
   strictEqual(error.errors.at(-1).message, 'synchronous throw on retry')
 })
 
-test('kPerformWithRetry stops on non-retriable connection causes', async t => {
+test('_performWithRetry stops on non-retriable connection causes', async t => {
   const client = createBase(t, { retries: 2, retryDelay: 0 })
   const saslResponse = new ResponseError(36, 2, { error: [58, 'Access denied'] }, {})
   const causes = [
@@ -1259,7 +1249,7 @@ test('kPerformWithRetry stops on non-retriable connection causes', async t => {
     const error = new NetworkError('Connection failed.', { cause })
     const callback = createPromisifiedCallback<string>()
     let attempts = 0
-    const result = client[kPerformWithRetry]<string>(
+    const result = client._performWithRetry<string>(
       'metadata',
       retryCallback => {
         attempts++
@@ -1273,11 +1263,11 @@ test('kPerformWithRetry stops on non-retriable connection causes', async t => {
   }
 })
 
-test('kPerformWithRetry retries transient connection causes', async t => {
+test('_performWithRetry retries transient connection causes', async t => {
   const client = createBase(t, { retries: 2, retryDelay: 0 })
   const callback = createPromisifiedCallback<string>()
   let attempts = 0
-  const result = client[kPerformWithRetry]<string>(
+  const result = client._performWithRetry<string>(
     'metadata',
     retryCallback => {
       attempts++
@@ -1292,13 +1282,13 @@ test('kPerformWithRetry retries transient connection causes', async t => {
   strictEqual(error.errors.length, 3)
 })
 
-test('kPerformWithRetry should clear retry errors after eventual success', async t => {
+test('_performWithRetry should clear retry errors after eventual success', async t => {
   const client = createBase(t, { retries: 3, retryDelay: 0 })
   const errors: Error[] = []
   const callback = createPromisifiedCallback<string>()
   let attempts = 0
 
-  const result = await client[kPerformWithRetry]<string>(
+  const result = await client._performWithRetry<string>(
     'testOperation',
     retryCallback => {
       attempts++
@@ -1322,12 +1312,12 @@ test('kPerformWithRetry should clear retry errors after eventual success', async
   await client.close()
 })
 
-test('kPerformWithRetry should keep the first and the most recent errors on long retry runs', async t => {
+test('_performWithRetry should keep the first and the most recent errors on long retry runs', async t => {
   const client = createBase(t, { retries: 20, retryDelay: 0 })
   const callback = createPromisifiedCallback<string>()
   let attempts = 0
 
-  const result = client[kPerformWithRetry]<string>(
+  const result = client._performWithRetry<string>(
     'testOperation',
     retryCallback => {
       attempts++
@@ -1359,12 +1349,12 @@ test('kPerformWithRetry should keep the first and the most recent errors on long
   )
 })
 
-test('kPerformWithRetry should respect the maxRetryErrors option', async t => {
+test('_performWithRetry should respect the maxRetryErrors option', async t => {
   const client = createBase(t, { retries: 5, retryDelay: 0, maxRetryErrors: 3 })
   const callback = createPromisifiedCallback<string>()
   let attempts = 0
 
-  const result = client[kPerformWithRetry]<string>(
+  const result = client._performWithRetry<string>(
     'testOperation',
     retryCallback => {
       attempts++
@@ -1383,12 +1373,12 @@ test('kPerformWithRetry should respect the maxRetryErrors option', async t => {
   )
 })
 
-test('kPerformWithRetry should keep only the most recent error when maxRetryErrors is 1', async t => {
+test('_performWithRetry should keep only the most recent error when maxRetryErrors is 1', async t => {
   const client = createBase(t, { retries: 3, retryDelay: 0, maxRetryErrors: 1 })
   const callback = createPromisifiedCallback<string>()
   let attempts = 0
 
-  const result = client[kPerformWithRetry]<string>(
+  const result = client._performWithRetry<string>(
     'testOperation',
     retryCallback => {
       attempts++
@@ -1412,7 +1402,7 @@ test('metadata should support overriding maxRetryErrors', async t => {
   let attempts = 0
 
   mockConnectionPoolGetFirstAvailable(
-    client[kConnections],
+    client._connections,
     () => true,
     undefined,
     undefined,
@@ -1424,7 +1414,7 @@ test('metadata should support overriding maxRetryErrors', async t => {
   )
 
   const error = await new Promise<MultipleErrors>((resolve, reject) => {
-    client[kMetadata]({ topics: [], maxRetryErrors: 2 }, error => {
+    client._metadata({ topics: [], maxRetryErrors: 2 }, error => {
       if (error) {
         resolve(error as MultipleErrors)
         return
@@ -1488,7 +1478,7 @@ test('metadata should fall back to discovered brokers when bootstrap broker is u
 
   // Simulate the bootstrap broker becoming unreachable
   let bootstrapAttempted = false
-  const pool = client[kConnections]
+  const pool = client._connections
   const originalGet = pool.get.bind(pool)
   pool.get = function (broker: Broker, callback: CallbackWithPromise<Connection>) {
     if (broker.host === bootstrapHost && broker.port === bootstrapPort) {
@@ -1523,7 +1513,7 @@ test('metadata should fall back to known brokers after clearMetadata', async t =
 
   // Simulate the bootstrap broker becoming unreachable
   let bootstrapAttempted = false
-  const pool = client[kConnections]
+  const pool = client._connections
   const originalGet = pool.get.bind(pool)
   pool.get = function (broker: Broker, callback: CallbackWithPromise<Connection>) {
     if (broker.host === bootstrapHost && broker.port === bootstrapPort) {
@@ -1539,23 +1529,23 @@ test('metadata should fall back to known brokers after clearMetadata', async t =
   ok(metadata.brokers.size > 0)
 })
 
-test('kGetBootstrapConnection rotates broker list based on retry attempt', t => {
+test('_getBootstrapConnection rotates broker list based on retry attempt', t => {
   const client = createBase(t, {
     bootstrapBrokers: ['broker-a:9092', 'broker-b:9093', 'broker-c:9094'],
     retries: 0
   })
 
-  const pool = client[kConnections]
+  const pool = client._connections
   const capturedLists: Broker[][] = []
   pool.getFirstAvailable = function (brokers: Broker[], callback: CallbackWithPromise<Connection>) {
     capturedLists.push([...brokers])
     callback(new Error('test'))
   } as typeof pool.getFirstAvailable
 
-  client[kGetBootstrapConnection](() => {}, 0)
-  client[kGetBootstrapConnection](() => {}, 1)
-  client[kGetBootstrapConnection](() => {}, 2)
-  client[kGetBootstrapConnection](() => {}, 3) // wraps around
+  client._getBootstrapConnection(() => {}, 0)
+  client._getBootstrapConnection(() => {}, 1)
+  client._getBootstrapConnection(() => {}, 2)
+  client._getBootstrapConnection(() => {}, 3) // wraps around
 
   strictEqual(capturedLists[0][0].host, 'broker-a') // attempt 0: no rotation
   strictEqual(capturedLists[1][0].host, 'broker-b') // attempt 1: offset by 1
@@ -1593,9 +1583,9 @@ function mockMetadataResponses (client: Base, responses: ([number, string, numbe
   } as unknown as Connection
 
   const candidates: Broker[][] = []
-  client[kApis] = [{ apiKey: metadataV10.api.key, name: 'Metadata', minVersion: 10, maxVersion: 10 }]
+  client._apis = [{ apiKey: metadataV10.api.key, name: 'Metadata', minVersion: 10, maxVersion: 10 }]
   mockConnectionPoolGetFirstAvailable(
-    client[kConnections],
+    client._connections,
     () => true,
     undefined,
     undefined,
@@ -1609,7 +1599,7 @@ function mockMetadataResponses (client: Base, responses: ([number, string, numbe
   return candidates
 }
 
-test('kGetBootstrapConnection keeps brokers missing from the latest metadata response', async t => {
+test('_getBootstrapConnection keeps brokers missing from the latest metadata response', async t => {
   const client = createBase(t, { bootstrapBrokers: ['b1:9092'], retries: 0 })
   const candidates = mockMetadataResponses(client, [
     [
@@ -1632,7 +1622,7 @@ test('kGetBootstrapConnection keeps brokers missing from the latest metadata res
   ])
 })
 
-test('kGetBootstrapConnection lists each broker address once', async t => {
+test('_getBootstrapConnection lists each broker address once', async t => {
   const client = createBase(t, { bootstrapBrokers: ['b1:9092'], retries: 0 })
   const candidates = mockMetadataResponses(client, [
     [
@@ -1654,7 +1644,7 @@ test('kGetBootstrapConnection lists each broker address once', async t => {
   ])
 })
 
-test('kGetBootstrapConnection uses the latest address of a known broker', async t => {
+test('_getBootstrapConnection uses the latest address of a known broker', async t => {
   const client = createBase(t, { bootstrapBrokers: ['b1:9092'], retries: 0 })
   const candidates = mockMetadataResponses(client, [
     [
@@ -1677,7 +1667,7 @@ test('kGetBootstrapConnection uses the latest address of a known broker', async 
   ])
 })
 
-test('kGetBootstrapConnection does not rotate known brokers ahead of the latest metadata response', async t => {
+test('_getBootstrapConnection does not rotate known brokers ahead of the latest metadata response', async t => {
   const client = createBase(t, { bootstrapBrokers: ['b1:9092'], retries: 0 })
   const candidates = mockMetadataResponses(client, [
     [
@@ -1694,8 +1684,8 @@ test('kGetBootstrapConnection does not rotate known brokers ahead of the latest 
   await client.metadata({ topics: [] })
   await client.metadata({ topics: [], forceUpdate: true })
 
-  client[kGetBootstrapConnection](() => {}, 1)
-  client[kGetBootstrapConnection](() => {}, 2)
+  client._getBootstrapConnection(() => {}, 1)
+  client._getBootstrapConnection(() => {}, 2)
 
   deepStrictEqual(candidates[2], [
     { host: 'b4', port: 9092 },
@@ -1711,7 +1701,7 @@ test('kGetBootstrapConnection does not rotate known brokers ahead of the latest 
   ])
 })
 
-test('kGetBootstrapConnection keeps known brokers after stale metadata clears the cache', async t => {
+test('_getBootstrapConnection keeps known brokers after stale metadata clears the cache', async t => {
   const client = createBase(t, { bootstrapBrokers: ['b1:9092'], retries: 0 })
   const leaderNotAvailable = new ResponseError(metadataV10.api.key, 10, { '/topics/0': [5, null] }, {})
   const candidates = mockMetadataResponses(client, [
@@ -1733,7 +1723,7 @@ test('kGetBootstrapConnection keeps known brokers after stale metadata clears th
   ])
 })
 
-test('kGetBootstrapConnection drops known brokers absent for longer than knownBrokersMaxAge', async t => {
+test('_getBootstrapConnection drops known brokers absent for longer than knownBrokersMaxAge', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 0 })
   const client = createBase(t, { bootstrapBrokers: ['b1:9092'], retries: 0, knownBrokersMaxAge: 1000 })
   const candidates = mockMetadataResponses(client, [
@@ -1764,7 +1754,7 @@ test('kGetBootstrapConnection drops known brokers absent for longer than knownBr
   ])
 })
 
-test('kGetBootstrapConnection keeps known brokers while metadata requests fail', async t => {
+test('_getBootstrapConnection keeps known brokers while metadata requests fail', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 0 })
   const client = createBase(t, { bootstrapBrokers: ['b1:9092'], retries: 0, knownBrokersMaxAge: 1000 })
   const leaderNotAvailable = new ResponseError(metadataV10.api.key, 10, { '/topics/0': [5, null] }, {})
@@ -1788,7 +1778,7 @@ test('kGetBootstrapConnection keeps known brokers while metadata requests fail',
   ])
 })
 
-test('kGetBootstrapConnection keeps the most recently seen absent brokers up to maxAbsentKnownBrokers', async t => {
+test('_getBootstrapConnection keeps the most recently seen absent brokers up to maxAbsentKnownBrokers', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 0 })
   const client = createBase(t, { bootstrapBrokers: ['b1:9092'], retries: 0, maxAbsentKnownBrokers: 2 })
   const candidates = mockMetadataResponses(client, [
@@ -1821,7 +1811,7 @@ test('kGetBootstrapConnection keeps the most recently seen absent brokers up to 
   ])
 })
 
-test('kGetBootstrapConnection evicts absent brokers by when they were last seen', async t => {
+test('_getBootstrapConnection evicts absent brokers by when they were last seen', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 0 })
   const client = createBase(t, { bootstrapBrokers: ['b1:9092'], retries: 0, maxAbsentKnownBrokers: 1 })
   const candidates = mockMetadataResponses(client, [
@@ -1854,7 +1844,7 @@ test('kGetBootstrapConnection evicts absent brokers by when they were last seen'
   ])
 })
 
-test('kGetBootstrapConnection does not count reported addresses toward maxAbsentKnownBrokers', async t => {
+test('_getBootstrapConnection does not count reported addresses toward maxAbsentKnownBrokers', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 0 })
   const client = createBase(t, { bootstrapBrokers: ['b1:9092'], retries: 0, maxAbsentKnownBrokers: 1 })
   const candidates = mockMetadataResponses(client, [
@@ -1890,7 +1880,7 @@ test('kGetBootstrapConnection does not count reported addresses toward maxAbsent
   ])
 })
 
-test('kGetBootstrapConnection does not count brokers in the latest metadata response toward maxAbsentKnownBrokers', async t => {
+test('_getBootstrapConnection does not count brokers in the latest metadata response toward maxAbsentKnownBrokers', async t => {
   const client = createBase(t, { bootstrapBrokers: ['b1:9092'], retries: 0, maxAbsentKnownBrokers: 0 })
   const candidates = mockMetadataResponses(client, [
     [
@@ -1921,7 +1911,7 @@ test('metadata should not crash when the error is not a library error', async t 
 
   // A plain Error has no findBy, so classifying it must degrade instead of throwing a TypeError.
   const plainError = new Error('Connection pool is closed.')
-  const pool = client[kConnections]
+  const pool = client._connections
   pool.getFirstAvailable = function (_brokers: Broker[], callback: CallbackWithPromise<Connection>) {
     callback(plainError)
   } as typeof pool.getFirstAvailable
@@ -1939,7 +1929,7 @@ test('metadata retries on TimeoutError', async t => {
   const client = createBase(t, { retries: 2, retryDelay: 0 })
 
   let callCount = 0
-  const pool = client[kConnections]
+  const pool = client._connections
   pool.getFirstAvailable = function (_brokers: Broker[], callback: CallbackWithPromise<Connection>) {
     callCount++
     callback(new TimeoutError('Connection timed out', { canRetry: true }))

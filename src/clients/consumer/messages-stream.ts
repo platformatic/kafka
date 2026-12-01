@@ -27,19 +27,7 @@ import {
   type MessageToConsume
 } from '../../protocol/records.ts'
 import { runAsyncSeries } from '../../registries/abstract.ts'
-import {
-  kAutocommit,
-  kDeserializationError,
-  kForgetRevokedPartitions,
-  kGetFetchNode,
-  kInstance,
-  kPendingCommitTargets,
-  kRefreshOffsetsAndFetch,
-  kResumeFetch,
-  kRevokingPartitions,
-  kUpdateCommittedOffset
-} from '../../symbols.ts'
-import { kConnections, kCreateConnectionPool, kInspect, kPrometheus } from '../base/base.ts'
+import { kDeserializationError } from '../../symbols.ts'
 import type { ClusterMetadata } from '../base/types.ts'
 import { ensureMetric, type Counter } from '../metrics.ts'
 import {
@@ -253,7 +241,8 @@ export class MessagesStream<
   HeaderValue,
   Item = Message<Key, Value, HeaderKey, HeaderValue>
 > extends Readable {
-  [kPendingCommitTargets]?: Map<string, bigint>
+  /** @internal */
+  _pendingCommitTargets?: Map<string, bigint>
   #consumer: Consumer<Key, Value, HeaderKey, HeaderValue>
   #mode: string
   #fallbackMode: string
@@ -298,9 +287,10 @@ export class MessagesStream<
     response: FetchResponse,
     requestedOffsets: Map<string, bigint>,
     offsetsEpoch: number
-  ) => void;
+  ) => void
 
-  [kInstance]: number;
+  /** @internal */
+  _instance: number
 
   /*
     The following requests are blocking in Kafka:
@@ -317,7 +307,8 @@ export class MessagesStream<
     In order to avoid consumer group problems, we separate FetchRequest only on a separate connection.
     Also, to avoid head-of-line blocking between streams, we use a pool of connections for each stream.
   */
-  [kConnections]: ConnectionPool
+  /** @internal */
+  _connections: ConnectionPool
 
   constructor (
     consumer: Consumer<Key, Value, HeaderKey, HeaderValue>,
@@ -364,15 +355,15 @@ export class MessagesStream<
       maxFetches ?? (batchSize ? Math.ceil(messagesHighWaterMark / batchSize) : messagesHighWaterMark)
 
     super({ objectMode: true, highWaterMark })
-    this[kInstance] = currentInstance++
-    this[kConnections] = consumer[kCreateConnectionPool](context)
+    this._instance = currentInstance++
+    this._connections = consumer._createConnectionPool(context)
     this.#consumer = consumer
     this.#mode = mode ?? MessagesStreamModes.LATEST
     this.#fallbackMode = fallbackMode ?? MessagesStreamFallbackModes.LATEST
     this.#offsetsToCommit = new Map()
     this.#offsetsCommitted = new Map()
     if (autocommit === false && waitForPendingCommitsOnRebalance) {
-      this[kPendingCommitTargets] = new Map()
+      this._pendingCommitTargets = new Map()
     }
     this.#commitWaiters = new Map()
     this.#partitionsEpochs = new Map()
@@ -428,12 +419,12 @@ export class MessagesStream<
         }
       }
 
-      // [kAutocommit] skips flushing while mid-rejoin to avoid triggering a rejoin storm (see
+      // _autocommit skips flushing while mid-rejoin to avoid triggering a rejoin storm (see
       // below), leaving any queued offset waiting for the next tick of the autocommit timer.
       // With autocommit disabled there is no such timer, so a manual commit requested during a
       // rebalance would otherwise never resolve. Flush now that the rejoin has completed.
       if (this.#offsetsToCommit.size > 0) {
-        this[kAutocommit]()
+        this._autocommit()
       }
     }
 
@@ -468,8 +459,8 @@ export class MessagesStream<
 
     // Start the autocommit interval
     if (typeof autocommit === 'number' && autocommit > 0) {
-      // Invoke without a callback so the timer path keeps the mid-rejoin skip in [kAutocommit].
-      this.#autocommitInterval = setInterval(() => this[kAutocommit](), autocommit as number)
+      // Invoke without a callback so the timer path keeps the mid-rejoin skip in _autocommit.
+      this.#autocommitInterval = setInterval(() => this._autocommit(), autocommit as number)
     } else {
       this.#autocommitInterval = null
     }
@@ -479,9 +470,9 @@ export class MessagesStream<
     // having some.
     this.#consumer.on('consumer:group:join', this.#onConsumerGroupJoin)
 
-    if (consumer[kPrometheus]) {
+    if (consumer._prometheus) {
       this.#metricsConsumedMessages = ensureMetric<Counter>(
-        consumer[kPrometheus],
+        consumer._prometheus,
         'Counter',
         'kafka_consumed_messages',
         'Number of consumed Kafka messages'
@@ -525,7 +516,7 @@ export class MessagesStream<
 
   /* c8 ignore next 3 - Simple getter */
   get connections (): ConnectionPool {
-    return this[kConnections]
+    return this._connections
   }
 
   close (callback: CallbackWithPromise<void>): void
@@ -570,7 +561,7 @@ export class MessagesStream<
       // We have offsets that were enqueued to be committed. Perform the operation
       /* c8 ignore next 3 - Hard to test */
       if (this.#offsetsToCommit.size > 0) {
-        this[kAutocommit]()
+        this._autocommit()
       }
 
       // We have offsets that are being committed. These are awaited despite of the force parameters
@@ -760,7 +751,7 @@ export class MessagesStream<
     this.#consumer.removeListener('consumer:group:join', this.#onConsumerGroupJoin)
     this.#consumer.removeListener('client:broker:disconnect', this.#onBrokerDisconnect)
 
-    this[kConnections].close(closeError => {
+    this._connections.close(closeError => {
       callback(closeError ?? error)
     })
   }
@@ -769,7 +760,8 @@ export class MessagesStream<
     this.#fetch()
   }
 
-  [kResumeFetch] (): void {
+  /** @internal */
+  _resumeFetch (): void {
     if (this.readableLength === 0 || this.readableLength < this.readableHighWaterMark) {
       process.nextTick(() => this.#fetch())
     }
@@ -866,10 +858,10 @@ export class MessagesStream<
         const partitions = assignment.partitions
 
         for (const partition of partitions) {
-          const targetNode = this.#consumer[kGetFetchNode](metadata!, topic, partition, now)
+          const targetNode = this.#consumer._getFetchNode(metadata!, topic, partition, now)
           const key = partitionKey(topic, partition)
 
-          if (this.#inflightNodes.has(targetNode) || this.#consumer[kRevokingPartitions]?.has(key)) {
+          if (this.#inflightNodes.has(targetNode) || this.#consumer._revokingPartitions?.has(key)) {
             continue
           }
 
@@ -912,7 +904,7 @@ export class MessagesStream<
 
         const inflight = { startedAt: Date.now() }
         this.#inflightNodes.set(node, inflight)
-        this.#consumer.fetch({ ...this.#options, node, topics: nodeRequests, connectionPool: this[kConnections] }, (
+        this.#consumer.fetch({ ...this.#options, node, topics: nodeRequests, connectionPool: this._connections }, (
           error,
           response
         ) => {
@@ -1163,7 +1155,7 @@ export class MessagesStream<
 
         // The broker can return partitions which were not requested when they linger
         // in an incremental fetch session - their data is stale and must not rewind offsets
-        if (!requestedOffsets.has(key) || this.#consumer[kRevokingPartitions]?.has(key)) {
+        if (!requestedOffsets.has(key) || this.#consumer._revokingPartitions?.has(key)) {
           continue
         }
 
@@ -1407,7 +1399,7 @@ export class MessagesStream<
               )
 
               if (!batchSize) {
-                this[kPendingCommitTargets]?.set(key, offset + 1n)
+                this._pendingCommitTargets?.set(key, offset + 1n)
               }
 
               if (batchSize) {
@@ -1492,7 +1484,7 @@ export class MessagesStream<
     }
 
     if (this.#autocommitEnabled && !this.#autocommitInterval) {
-      this[kAutocommit]()
+      this._autocommit()
     }
 
     if (this.#maxFetches > 0 && ++this.#fetches >= this.#maxFetches) {
@@ -1561,7 +1553,7 @@ export class MessagesStream<
           consumerReceivesChannel.asyncStart.publish(context)
         }
       }
-      this[kPendingCommitTargets]?.set(partitionKey(topic, partition), commitOffset)
+      this._pendingCommitTargets?.set(partitionKey(topic, partition), commitOffset)
       const canPush = this.push(batch)
       if (diagnosticContexts) {
         for (const context of diagnosticContexts) {
@@ -1581,7 +1573,8 @@ export class MessagesStream<
     }
   }
 
-  [kUpdateCommittedOffset] (topic: string, partition: number, offset: bigint): void {
+  /** @internal */
+  _updateCommittedOffset (topic: string, partition: number, offset: bigint): void {
     const key = partitionKey(topic, partition)
     const previous = this.#offsetsCommitted.get(key)
 
@@ -1590,7 +1583,7 @@ export class MessagesStream<
     }
   }
 
-  // Manual commits share offsetsToCommit/autocommitInflight with kAutocommit instead of
+  // Manual commits share offsetsToCommit/autocommitInflight with _autocommit instead of
   // calling Consumer#commit directly. A raw one-shot call here has no way to stop two
   // concurrent commits on the same partition from racing: whichever response the broker
   // processes last wins regardless of offset value, so a lower offset can silently overwrite
@@ -1631,7 +1624,7 @@ export class MessagesStream<
     }
     waiters.push({ offset, callback: callback! })
 
-    this[kAutocommit]()
+    this._autocommit()
 
     return callback[kCallbackPromise]!
   }
@@ -1663,7 +1656,8 @@ export class MessagesStream<
     }
   }
 
-  [kAutocommit] (callback?: Callback<void>): void {
+  /** @internal */
+  _autocommit (callback?: Callback<void>): void {
     // A commit is already running: report its outcome to the caller rather than
     // starting a second one, so a cooperative rebalance waits for the in-flight
     // commit instead of proceeding as if nothing was pending.
@@ -1678,7 +1672,7 @@ export class MessagesStream<
           // The in-flight commit only carried the offsets queued when it was sent. Flush the ones
           // queued since as well, or the cooperative rebalance revokes them uncommitted.
           if (!error) {
-            this[kAutocommit](callback)
+            this._autocommit(callback)
             return
           }
 
@@ -1713,7 +1707,7 @@ export class MessagesStream<
     // A caller-supplied callback means an explicitly requested flush (the cooperative rebalance
     // commits before revoking partitions) rather than a timer tick: it awaits this commit
     // instead of rejoining on failure, so it must not be skipped or the revoked offsets are lost.
-    const draining = this[kPendingCommitTargets] && this.#consumer[kRevokingPartitions]
+    const draining = this._pendingCommitTargets && this.#consumer._revokingPartitions
     if (!callback && !this.#consumer.isActive() && !draining) {
       return
     }
@@ -1738,7 +1732,7 @@ export class MessagesStream<
             }
           }
           this.#commitWaiters.clear()
-          if (this[kPendingCommitTargets] && this.#consumer[kRevokingPartitions]) {
+          if (this._pendingCommitTargets && this.#consumer._revokingPartitions) {
             // The outer rebalance is recovering membership. Do not replay rejected commits after it.
             this.#offsetsToCommit.clear()
           } else {
@@ -1765,7 +1759,7 @@ export class MessagesStream<
           // flight was not part of the failed snapshot and must not wait on this stream's
           // autocommit timer (or never, if autocommit is disabled) to get its own attempt.
           if (this.#commitWaiters.size > 0) {
-            this[kAutocommit]()
+            this._autocommit()
           }
         }
         callback?.(error)
@@ -1773,7 +1767,7 @@ export class MessagesStream<
       }
 
       for (const { topic, partition, offset } of offsets) {
-        this[kUpdateCommittedOffset](topic, partition, offset)
+        this._updateCommittedOffset(topic, partition, offset)
         this.#settleCommitWaiters(topic, partition, offset, null)
       }
 
@@ -1784,7 +1778,7 @@ export class MessagesStream<
       // was not part of the snapshot above, so drive another flush now instead of leaving it
       // stranded until the next autocommit tick.
       if (this.#commitWaiters.size > 0) {
-        this[kAutocommit]()
+        this._autocommit()
       }
     })
   }
@@ -1918,8 +1912,9 @@ export class MessagesStream<
 
   // Called by the consumer every time its assignments change, including when partitions are
   // only revoked, which does not refresh the offsets.
-  [kForgetRevokedPartitions] (): void {
-    const pending = this[kPendingCommitTargets]
+  /** @internal */
+  _forgetRevokedPartitions (): void {
+    const pending = this._pendingCommitTargets
     if (pending?.size) {
       const assigned = this.#assignedPartitionKeys()
       for (const key of pending.keys()) {
@@ -1937,7 +1932,8 @@ export class MessagesStream<
     }
   }
 
-  [kRefreshOffsetsAndFetch] () {
+  /** @internal */
+  _refreshOffsetsAndFetch () {
     this.#scheduleRefreshOffsetsAndFetch(false)
   }
 
@@ -2054,7 +2050,7 @@ export class MessagesStream<
   }
 
   #afterClose (error: Error | null) {
-    this[kConnections].close(closeError => {
+    this._connections.close(closeError => {
       for (const callback of this.#closeCallbacks) {
         callback(error ?? closeError)
       }
@@ -2063,9 +2059,10 @@ export class MessagesStream<
     })
   }
 
+  /** @internal */
   /* c8 ignore next 3 - This is a private API used to debug during development */
-  [kInspect] (...args: unknown[]): void {
-    this.#consumer[kInspect](...args)
+  _inspect (...args: unknown[]): void {
+    this.#consumer._inspect(...args)
   }
 
   #beforeDeserialization (

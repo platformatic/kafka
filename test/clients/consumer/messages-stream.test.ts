@@ -5,7 +5,6 @@ import { type AddressInfo, connect, createServer, type Socket } from 'node:net'
 import { Readable } from 'node:stream'
 import { test, type TestContext } from 'node:test'
 import * as Prometheus from 'prom-client'
-import { kConnections } from '../../../src/clients/base/base.ts'
 import { ProtocolError } from '../../../src/errors.ts'
 import {
   type CallbackWithPromise,
@@ -301,7 +300,7 @@ test('should expose context and forward stream context to the stream pool', asyn
   })
 
   strictEqual(stream.context, streamContext)
-  strictEqual(stream[kConnections].context, streamContext)
+  strictEqual(stream._connections.context, streamContext)
 
   await stream.close()
 })
@@ -660,7 +659,7 @@ test('manual commits for the same partition must not let a stale response regres
   // first and held back, and a second, higher-offset commit (message[2]) is requested
   // while it is still in flight. Without any coordination, that second request would go
   // out on the wire independently and could land before the stale low-offset response is
-  // released, which is later overwritten by it. kAutocommit protects against this with a
+  // released, which is later overwritten by it. _autocommit protects against this with a
   // per-partition monotonic merge and a single-flight guard; this test checks manual
   // commit gets the same guarantee.
   const originalCommit = consumer.commit.bind(consumer)
@@ -2067,7 +2066,7 @@ test('should handle close errors from ConnectionPool.close', async t => {
 
   // Mock the connection to fail
   mockMethod(
-    stream[kConnections],
+    stream._connections,
     'close',
     1,
     new MultipleErrors('Cannot close the pool.', [new Error('Cannot close the pool.')])

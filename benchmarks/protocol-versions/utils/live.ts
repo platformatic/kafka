@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { PerformanceObserver } from 'node:perf_hooks'
 import { Admin } from '../../../src/clients/admin/index.ts'
-import { type Base, kApis, kGetApi } from '../../../src/clients/base/base.ts'
+import { type Base } from '../../../src/clients/base/base.ts'
 import { Consumer, Producer, type ConsumerOptions, type ProducerOptions } from '../../../src/index.ts'
 import { brokerApis } from '../../../test/helpers/api-versions.ts'
 
@@ -80,7 +80,7 @@ export async function createTopic (admin: Admin, partitions = 1): Promise<string
  */
 export function negotiatedVersion (client: Base<never>, name: string): Promise<number> {
   return new Promise((resolve, reject) => {
-    client[kGetApi](name, (error, api) => {
+    client._getApi(name, (error, api) => {
       if (error) {
         reject(error)
         return
@@ -177,9 +177,9 @@ export async function measure (
   }
 }
 
-/** Seeds client[kApis] so a later pin is not overwritten by the first real request. */
+/** Seeds client._apis so a later pin is not overwritten by the first real request. */
 export async function primeApis (client: Base<never>): Promise<void> {
-  if (!client[kApis].length) {
+  if (!client._apis.length) {
     await brokerApis(client)
     await negotiatedVersion(client, 'Metadata')
   }

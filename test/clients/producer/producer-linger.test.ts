@@ -3,7 +3,6 @@ import { test, type TestContext } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { Callback } from '../../../src/apis/definitions.ts'
 import type { ProduceResponse } from '../../../src/apis/producer/produce-v11.ts'
-import { kConnections } from '../../../src/clients/base/base.ts'
 import {
   type ConnectionDiagnosticEvent,
   connectionsApiChannel,
@@ -253,7 +252,7 @@ test('send should limit what waits for a request in flight', async t => {
     many bytes for real would get the connection throttled.
   */
   const requests: Callback<ProduceResponse>[] = []
-  mockAPI(producer[kConnections], produceApiKey, null, null, (_original: unknown, ...args: unknown[]) => {
+  mockAPI(producer._connections, produceApiKey, null, null, (_original: unknown, ...args: unknown[]) => {
     requests.push(args.at(-1) as Callback<ProduceResponse>)
     return true
   })

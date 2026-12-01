@@ -174,7 +174,8 @@ export class ShareMessagesStream<
   #headerValueDeserializer: Deserializer<HeaderValue>
   #deserializersUseHeaders: boolean
   #sessions: Map<number, ShareSession>
-  #buffered: Map<ShareMessage<Key, Value, HeaderKey, HeaderValue>, BufferedRecord>
+  // The records pushed to the stream which may still be in its buffer, in the order they were pushed
+  #buffered: BufferedRecord[]
   // A session is only closed once none of its records is buffered, since closing it releases them
   #bufferedPerNode: Map<number, number>
   // Topics of the assignment which do not exist anymore, until the heartbeats bring a new assignment
@@ -212,7 +213,7 @@ export class ShareMessagesStream<
     this.#deserializersUseHeaders =
       !dataOnlyDeserializers.has(this.#keyDeserializer) || !dataOnlyDeserializers.has(this.#valueDeserializer)
     this.#sessions = new Map()
-    this.#buffered = new Map()
+    this.#buffered = []
     this.#bufferedPerNode = new Map()
     this.#missingTopics = new Set()
     this.#missingTopicsAssignment = null
@@ -281,16 +282,6 @@ export class ShareMessagesStream<
     this.resume()
 
     return callback[kCallbackPromise]
-  }
-
-  // Every record reaches the application through a data event, whether the stream is read with an async iterator,
-  // a data listener or a pipe. That is when it is acknowledged.
-  emit (event: string | symbol, ...args: unknown[]): boolean {
-    if (event === 'data' && args[0] instanceof ShareConsumedMessage) {
-      this.#delivered(args[0])
-    }
-
-    return super.emit(event, ...args)
   }
 
   _read (): void {
@@ -418,6 +409,8 @@ export class ShareMessagesStream<
   }
 
   #sendRequests (partitionsByLeader: Map<number, Map<string, SharePartition>>): void {
+    this.#acknowledgeDelivered()
+
     for (const session of Array.from(this.#sessions.values())) {
       if (session.inflight || session.retryTimeout) {
         continue
@@ -452,6 +445,8 @@ export class ShareMessagesStream<
     if (this.#closing || this.destroyed || !this.#consumer.isActive()) {
       return
     }
+
+    this.#acknowledgeDelivered()
 
     for (const session of this.#sessions.values()) {
       if (!session.inflight && !session.retryTimeout && session.acknowledgements.size) {
@@ -858,8 +853,8 @@ export class ShareMessagesStream<
 
         delivered.push(offset)
 
-        // Tracked before pushing, as push can emit the data event synchronously
-        this.#buffered.set(message, { nodeId: session.nodeId, partition, offset })
+        // Tracked before pushing, as push can hand the record to a data listener synchronously
+        this.#buffered.push({ nodeId: session.nodeId, partition, offset })
         this.#bufferedPerNode.set(session.nodeId, (this.#bufferedPerNode.get(session.nodeId) ?? 0) + 1)
         canPush = this.push(message)
       }
@@ -936,25 +931,29 @@ export class ShareMessagesStream<
     }
   }
 
-  #delivered (message: ShareMessage<Key, Value, HeaderKey, HeaderValue>): void {
-    const buffered = this.#buffered.get(message)
+  // Records leave the buffer in the order they were pushed, so the ones which are not in it anymore were handed to the
+  // application, whether it reads the stream with an async iterator, a data listener or a pipe
+  #acknowledgeDelivered (): void {
+    const delivered = this.#buffered.length - this.readableLength
 
-    if (!buffered) {
+    if (delivered <= 0) {
       return
     }
 
-    this.#buffered.delete(message)
-    const { nodeId, partition, offset } = buffered
-    this.#bufferedPerNode.set(nodeId, this.#bufferedPerNode.get(nodeId)! - 1)
-    this.#acknowledge(this.#sessions.get(nodeId)!, partition, offset, offset, ShareAcknowledgeTypes.ACCEPT)
+    for (const { nodeId, partition, offset } of this.#buffered.splice(0, delivered)) {
+      this.#bufferedPerNode.set(nodeId, this.#bufferedPerNode.get(nodeId)! - 1)
+      this.#acknowledge(this.#sessions.get(nodeId)!, partition, offset, offset, ShareAcknowledgeTypes.ACCEPT)
+    }
   }
 
   #releaseBuffered (): void {
-    for (const { nodeId, partition, offset } of this.#buffered.values()) {
+    this.#acknowledgeDelivered()
+
+    for (const { nodeId, partition, offset } of this.#buffered) {
       this.#acknowledge(this.#sessions.get(nodeId)!, partition, offset, offset, ShareAcknowledgeTypes.RELEASE)
     }
 
-    this.#buffered.clear()
+    this.#buffered = []
     this.#bufferedPerNode.clear()
   }
 

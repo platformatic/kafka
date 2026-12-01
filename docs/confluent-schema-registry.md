@@ -49,6 +49,7 @@ Options:
 | `retries`            | `number`                       | No       | Amount of retries for failed requests (default: `3`)                         |
 | `retryDelay`         | `number \| function`           | No       | Delay between retries in milliseconds (default: `1000`)                      |
 | `protobufTypeMapper` | `function`                     | No       | Custom type mapper for Protocol Buffers                                      |
+| `protobufLegacyFallback` | `boolean`                  | No       | Also read Protobuf payloads without message indexes, as written by previous versions (default: `true`). See [Message indexes](#message-indexes) |
 | `jsonValidateSend`   | `boolean`                      | No       | Enable JSON schema validation on send (default: `false`)                     |
 | `jsonAjvOptions`     | `object`                       | No       | AJV options for JSON schemas. Defaults to `{ allErrors: true, coerceTypes: false, strict: true }` |
 
@@ -451,6 +452,28 @@ Protocol Buffers schemas require the `protobufjs` library:
   "schema": "syntax = \"proto3\";\n\nmessage User {\n  int32 id = 1;\n  string name = 2;\n}"
 }
 ```
+
+#### Message indexes
+
+In the Confluent wire format, a Protobuf payload carries the message indexes of its type right after the schema ID.
+They are the position of the type inside the schema: a zigzag varint count followed by one zigzag varint index per
+nesting level. The first message type of a schema, `[0]`, is written as a single `0` byte. The registry always writes
+the message indexes, so that the payloads can be exchanged with the Confluent clients in both directions.
+
+Previous versions of this library wrote and read Protobuf payloads without the message indexes. To keep reading
+that data, `protobufLegacyFallback` is enabled by default. The message indexes of each payload are first checked
+against the ones of the type returned by `protobufTypeMapper`, and the message after them is decoded. If they don't
+match, or the message cannot be decoded, the whole payload after the schema ID is decoded again in the legacy format.
+
+With `protobufLegacyFallback: false`, only payloads with the message indexes of the expected type are read, and the
+others fail with a `UserError`. Previous versions of this library do not read payloads with message indexes, so
+upgrade the consumers before the producers.
+
+The message indexes are computed from the schema as parsed by `protobufjs`, which does not model the `MapEntry`
+message types that `protoc` generates for `map<>` fields. A message type nested, at any depth, inside a message which
+has `map<>` fields can therefore get message indexes which differ from the ones used by `protoc` and the Confluent
+clients. Top level message types, and message types which are not nested inside a message with `map<>` fields, are
+not affected.
 
 ### JSON Schema
 

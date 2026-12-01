@@ -1,9 +1,17 @@
 import type { LRUCache as LRUCacheType } from 'mnemonist'
 import { createRequire } from 'node:module'
 
-// mnemonist only exposes its single modules to require(), and its main entry point loads all of them
-const require = createRequire(import.meta.url)
-const LRUCache: typeof LRUCacheType = require('mnemonist/lru-cache.js')
+let cache: LRUCacheType<string, number> | undefined
+
+try {
+  // mnemonist only exposes its single modules to require(), and its main entry point loads all of them
+  const require = createRequire(import.meta.url)
+  const LRUCache: typeof LRUCacheType = require('mnemonist/lru-cache.js')
+  cache = new LRUCache<string, number>(1000)
+  /* c8 ignore next 3 - Only reachable when the package is bundled without mnemonist */
+} catch {
+  // The cache is permanently disabled, for instance in a bundle deployed without node_modules
+}
 
 // This is a Javascript port of
 // https://github.com/apache/kafka/blob/trunk/clients/src/main/java/org/apache/kafka/common/utils/Utils.java#L492
@@ -13,8 +21,6 @@ const seed = 0x9747b28c
 const m = 0x5bd1e995
 const r = 24
 
-const cache = new LRUCache<string, number>(1000)
-
 /*
   The Java implementation relies on 32-bit signed integer overflow. Math.imul and the bitwise
   operators give exactly those semantics on regular numbers, which is far cheaper than using BigInt.
@@ -22,10 +28,14 @@ const cache = new LRUCache<string, number>(1000)
 export function murmur2 (data: string | Buffer, useCache: boolean = false): number {
   let key: string | undefined
 
+  if (!cache) {
+    useCache = false
+  }
+
   if (typeof data === 'string') {
     if (useCache) {
       key = data
-      const existing = key ? cache.get(key) : undefined
+      const existing = key ? cache!.get(key) : undefined
 
       if (existing) {
         return existing
@@ -76,7 +86,7 @@ export function murmur2 (data: string | Buffer, useCache: boolean = false): numb
   const hash = h | 0
 
   if (key !== undefined) {
-    cache.set(key, hash)
+    cache!.set(key, hash)
   }
 
   return hash

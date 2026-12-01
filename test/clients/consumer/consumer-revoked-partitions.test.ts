@@ -3,7 +3,6 @@ import { once } from 'node:events'
 import { test, type TestContext } from 'node:test'
 import type { CallbackWithPromise } from '../../../src/apis/callbacks.ts'
 import type { FetchRequestTopic, FetchResponse } from '../../../src/apis/consumer/fetch-v17.ts'
-import { kConnections, kGetApi, kGetBootstrapConnection, kGetConnection } from '../../../src/clients/base/base.ts'
 import { consumerGroupHeartbeatV0, ResponseError, type Consumer, type MessagesStream } from '../../../src/index.ts'
 import type { RecordsBatch } from '../../../src/protocol/records.ts'
 import { createConsumer, mockConnectionPoolGet, mockMetadata, mockMethod, waitFor } from '../../helpers.ts'
@@ -105,12 +104,12 @@ function createGroup (t: TestContext, rebalanceTimeout: number = 6000) {
     return true
   })
 
-  mockMethod(consumer, kGetBootstrapConnection, () => true, null, null, (_original, callback) => {
+  mockMethod(consumer, '_getBootstrapConnection', () => true, null, null, (_original, callback) => {
     callback(null, {})
     return true
   })
 
-  mockMethod(consumer, kGetConnection, () => true, null, null, (_original, _broker, callback) => {
+  mockMethod(consumer, '_getConnection', () => true, null, null, (_original, _broker, callback) => {
     callback(null, {})
     return true
   })
@@ -127,7 +126,7 @@ function createGroup (t: TestContext, rebalanceTimeout: number = 6000) {
     return true
   })
 
-  mockMethod(consumer, kGetApi, () => true, null, null, (_original, name: string, callback: CallbackWithPromise<any>) => {
+  mockMethod(consumer, '_getApi', () => true, null, null, (_original, name: string, callback: CallbackWithPromise<any>) => {
     switch (name) {
       case 'FindCoordinator':
         callback(
@@ -231,7 +230,7 @@ async function startConsuming (group: ReturnType<typeof createGroup>, waitForPen
     waitForPendingCommitsOnRebalance
   })) as MessagesStream<Buffer, Buffer, Buffer, Buffer>
 
-  mockConnectionPoolGet(stream[kConnections], () => true, null, null, (_original, _broker, callback) => {
+  mockConnectionPoolGet(stream._connections, () => true, null, null, (_original, _broker, callback) => {
     callback(null, { instanceId: 1, send () {} } as any)
     return true
   })

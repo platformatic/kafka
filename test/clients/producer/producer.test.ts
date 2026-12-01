@@ -4,14 +4,6 @@ import { test } from 'node:test'
 import * as Prometheus from 'prom-client'
 import type { Callback } from '../../../src/apis/definitions.ts'
 import type { ProduceResponse } from '../../../src/apis/producer/produce-v11.ts'
-import {
-  kConnections,
-  kGetApi,
-  kGetBootstrapConnection,
-  kGetConnection,
-  kMetadata,
-  kOptions
-} from '../../../src/clients/base/base.ts'
 import type { ClusterMetadata } from '../../../src/clients/base/types.ts'
 import { initProducerIdV5, produceV11 } from '../../../src/apis/index.ts'
 import {
@@ -116,7 +108,7 @@ function mockProducerNetwork (producer: Producer, topic: string): void {
 
   mockMethod(
     producer,
-    kMetadata,
+    '_metadata',
     () => true,
     null,
     undefined,
@@ -128,7 +120,7 @@ function mockProducerNetwork (producer: Producer, topic: string): void {
 
   mockMethod(
     producer,
-    kGetConnection,
+    '_getConnection',
     () => true,
     null,
     undefined,
@@ -140,7 +132,7 @@ function mockProducerNetwork (producer: Producer, topic: string): void {
 
   mockMethod(
     producer,
-    kGetBootstrapConnection,
+    '_getBootstrapConnection',
     () => true,
     null,
     undefined,
@@ -154,7 +146,7 @@ function mockProducerNetwork (producer: Producer, topic: string): void {
 function mockProducerApis (producer: Producer, getProducerId: () => bigint, produceApi: MockProduceApi): void {
   mockMethod(
     producer,
-    kGetApi,
+    '_getApi',
     () => true,
     null,
     undefined,
@@ -190,7 +182,7 @@ function mockProducerApis (producer: Producer, getProducerId: () => bigint, prod
 function mockLeaders (producer: Producer, topic: string, getLeaders: () => number[] | Error): void {
   mockMethod(
     producer,
-    kMetadata,
+    '_metadata',
     () => true,
     null,
     undefined,
@@ -214,7 +206,7 @@ function mockLeaders (producer: Producer, topic: string, getLeaders: () => numbe
 
   mockMethod(
     producer,
-    kGetConnection,
+    '_getConnection',
     () => true,
     null,
     undefined,
@@ -385,13 +377,13 @@ test('constructor should keep custom retries when idempotent is enabled', t => {
     retries: 7
   })
 
-  strictEqual((producer[kOptions] as { retries: number }).retries, 7)
+  strictEqual((producer._options as { retries: number }).retries, 7)
 })
 
 test('constructor should default retries to safe value only when not set', t => {
   const producer = createProducer(t, { idempotent: true })
 
-  strictEqual((producer[kOptions] as { retries: number }).retries, Number.MAX_SAFE_INTEGER)
+  strictEqual((producer._options as { retries: number }).retries, Number.MAX_SAFE_INTEGER)
 })
 
 test('constructor should set retries to safe value when idempotent and too low', t => {
@@ -399,9 +391,9 @@ test('constructor should set retries to safe value when idempotent and too low',
   const producerOne = createProducer(t, { idempotent: true, retries: 1 })
   const producerNone = createProducer(t, { idempotent: true })
 
-  strictEqual((producerZero[kOptions] as { retries: number }).retries, Number.MAX_SAFE_INTEGER)
-  strictEqual((producerOne[kOptions] as { retries: number }).retries, Number.MAX_SAFE_INTEGER)
-  strictEqual((producerNone[kOptions] as { retries: number }).retries, Number.MAX_SAFE_INTEGER)
+  strictEqual((producerZero._options as { retries: number }).retries, Number.MAX_SAFE_INTEGER)
+  strictEqual((producerOne._options as { retries: number }).retries, Number.MAX_SAFE_INTEGER)
+  strictEqual((producerNone._options as { retries: number }).retries, Number.MAX_SAFE_INTEGER)
 })
 
 test('constructor should emit warnings for experimental APIs', () => {
@@ -464,7 +456,7 @@ test('close should handle errors from Base.close', async t => {
   const producer = createProducer(t)
 
   // Mock the super.close method to fail
-  mockMethod(producer[kConnections], 'close')
+  mockMethod(producer._connections, 'close')
 
   // Attempt to close with the mocked error
   try {
@@ -757,7 +749,7 @@ test('initIdempotentProducer should validate options in strict mode', async t =>
 test('initIdempotentProducer should handle errors from getFirstAvailable', async t => {
   const producer = createProducer(t)
 
-  mockConnectionPoolGetFirstAvailable(producer[kConnections])
+  mockConnectionPoolGetFirstAvailable(producer._connections)
 
   // Attempt to initialize idempotent producer - should fail with connection error
   await rejects(
@@ -775,7 +767,7 @@ test('initIdempotentProducer should handle errors from getFirstAvailable', async
 test('initIdempotentProducer should handle errors from the API', async t => {
   const producer = createProducer(t)
 
-  mockAPI(producer[kConnections], initProducerIdV5.api.key)
+  mockAPI(producer._connections, initProducerIdV5.api.key)
 
   // Attempt to initialize idempotent producer - should fail with API error
   await rejects(
@@ -811,7 +803,7 @@ test('initIdempotentProducer should handle unavailable API errors', async t => {
 test('initIdempotentProducer fails over to a healthy broker when the bootstrap broker is reachable but hung', async t => {
   // Regression: an idempotent producer running InitProducerId must rotate past a
   // bootstrap broker that accepts TCP but never serves requests (paused/fenced/GC-stalled).
-  // The rotation in kGetBootstrapConnection only fires when attempt > 0 is threaded
+  // The rotation in _getBootstrapConnection only fires when attempt > 0 is threaded
   // through, which #initIdempotentProducer previously failed to do, so it wedged on the
   // hung broker for the whole retry budget instead of failing over.
   const producer = createProducer(t, {
@@ -827,7 +819,7 @@ test('initIdempotentProducer fails over to a healthy broker when the bootstrap b
   const hungHost = 'broker-a'
   const triedHeads: string[] = []
   mockConnectionPoolGetFirstAvailable(
-    producer[kConnections],
+    producer._connections,
     () => true,
     null,
     undefined,
@@ -841,7 +833,7 @@ test('initIdempotentProducer fails over to a healthy broker when the bootstrap b
 
   mockMethod(
     producer,
-    kGetApi,
+    '_getApi',
     () => true,
     null,
     undefined,
@@ -1334,7 +1326,7 @@ test('send should support no response with backpressure handling', async t => {
   const producer = createProducer(t)
   const testTopic = await createTopic(t)
 
-  mockAPI(producer[kConnections], produceV11.api.key, null, false)
+  mockAPI(producer._connections, produceV11.api.key, null, false)
 
   // Produce a message
   const result = await producer.send({
@@ -1716,7 +1708,7 @@ test('send should handle errors from initIdempotentProducer', async t => {
   const producer = createProducer(t)
   const testTopic = await createTopic(t)
 
-  mockConnectionPoolGetFirstAvailable(producer[kConnections])
+  mockConnectionPoolGetFirstAvailable(producer._connections)
 
   // Attempt to initialize idempotent producer - should fail with connection error
   await rejects(
@@ -1793,10 +1785,10 @@ test('send should return produced messages when another destination fails', asyn
   // Produce once with retries still enabled. A freshly created topic can still be settling
   // leadership, and this test needs the destination that is not mocked to reliably succeed.
   await producer.send({ messages })
-  producer[kOptions].retries = 0
+  producer._options.retries = 0
 
   let calls = 0
-  mockAPI(producer[kConnections], produceV11.api.key, null, null, (
+  mockAPI(producer._connections, produceV11.api.key, null, null, (
     originalSend,
     apiKey,
     apiVersion,
@@ -1867,7 +1859,7 @@ test('send should keep the order of concurrent calls when a request is sent agai
   await producer.send({ messages: [{ topic: testTopic, value: Buffer.from('warmup') }] })
 
   let calls = 0
-  mockAPI(producer[kConnections], produceV11.api.key, null, null, (originalSend, ...args) => {
+  mockAPI(producer._connections, produceV11.api.key, null, null, (originalSend, ...args) => {
     calls++
 
     if (calls === 1) {
@@ -1910,7 +1902,7 @@ test('send should not wait for the calls which write to other partitions', async
 
   const started: number[] = []
   const held: (() => void)[] = []
-  mockAPI(producer[kConnections], produceV11.api.key, null, null, (originalSend, ...args) => {
+  mockAPI(producer._connections, produceV11.api.key, null, null, (originalSend, ...args) => {
     started.push(started.length)
     held.push(() => originalSend(...args))
     return true
@@ -1965,7 +1957,7 @@ test('send should produce the calls which wait for the same partition in a singl
   await producer.send({ messages: [{ topic: testTopic, value: Buffer.from('warmup') }] })
 
   let calls = 0
-  mockAPI(producer[kConnections], produceV11.api.key, null, null, (originalSend, ...args) => {
+  mockAPI(producer._connections, produceV11.api.key, null, null, (originalSend, ...args) => {
     calls++
     originalSend(...args)
     return true
@@ -2000,7 +1992,7 @@ test('send should not share a request between calls with different settings', as
   await producer.send({ messages: [{ topic: testTopic, value: Buffer.from('warmup') }] })
 
   let calls = 0
-  mockAPI(producer[kConnections], produceV11.api.key, null, null, (originalSend, ...args) => {
+  mockAPI(producer._connections, produceV11.api.key, null, null, (originalSend, ...args) => {
     calls++
     originalSend(...args)
     return true
@@ -2032,7 +2024,7 @@ test('send should not make two waiting requests wait for each other', async t =>
   })
 
   const held: (() => void)[] = []
-  mockAPI(producer[kConnections], produceV11.api.key, null, null, (originalSend, ...args) => {
+  mockAPI(producer._connections, produceV11.api.key, null, null, (originalSend, ...args) => {
     held.push(() => originalSend(...args))
     return true
   })
@@ -2101,7 +2093,7 @@ test('send should fail all the calls which shared a request', async t => {
   await producer.send({ messages: [{ topic: testTopic, value: Buffer.from('warmup') }] })
 
   let calls = 0
-  mockAPI(producer[kConnections], produceV11.api.key, null, null, (originalSend, ...args) => {
+  mockAPI(producer._connections, produceV11.api.key, null, null, (originalSend, ...args) => {
     calls++
 
     if (calls === 2) {
@@ -2138,7 +2130,7 @@ test('send should handle errors from ConnectionPool.get', async t => {
   const producer = createProducer(t)
   const testTopic = await createTopic(t)
 
-  mockConnectionPoolGet(producer[kConnections], 5)
+  mockConnectionPoolGet(producer._connections, 5)
 
   // Attempt to initialize idempotent producer - should fail with connection error
   await rejects(
@@ -2162,7 +2154,7 @@ test('send should repeat the operation in case of stale metadata', async t => {
   const testTopic = await createTopic(t, true)
 
   mockAPI(
-    producer[kConnections],
+    producer._connections,
     produceV11.api.key,
     new ProtocolError('UNKNOWN_TOPIC_OR_PARTITION', null, { topic: testTopic })
   )
@@ -2184,7 +2176,7 @@ test('send should refresh metadata after a network error from the partition lead
 
   mockMethod(
     producer,
-    kMetadata,
+    '_metadata',
     () => true,
     null,
     undefined,
@@ -2203,7 +2195,7 @@ test('send should refresh metadata after a network error from the partition lead
 
   mockMethod(
     producer,
-    kGetConnection,
+    '_getConnection',
     () => true,
     null,
     undefined,
@@ -3120,7 +3112,7 @@ test('getSendConnections should handle errors from ConnectionPool.get', async t 
     messages: [{ topic: testTopic, value: Buffer.from('message-value'), partition: 0 }]
   })
 
-  mockConnectionPoolGet(producer[kConnections])
+  mockConnectionPoolGet(producer._connections)
 
   await rejects(
     async () => {

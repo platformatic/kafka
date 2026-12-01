@@ -3,8 +3,6 @@ import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
 import { setImmediate as tick } from 'node:timers/promises'
 import type { CallbackWithPromise } from '../../src/apis/callbacks.ts'
-import { kGetFetchNode } from '../../src/symbols.ts'
-import { kCreateConnectionPool, kPrometheus } from '../../src/clients/base/base.ts'
 import { MessagesStream, MessagesStreamFallbackModes, MessagesStreamModes } from '../../src/index.ts'
 
 test('regression #223: rebalance does not fetch while committed offsets are refreshing', async () => {
@@ -22,9 +20,9 @@ test('regression #223: rebalance does not fetch while committed offsets are refr
   consumer.delayNextCommittedOffsets = false
   consumer.onDelayedCommittedOffsets = null
   consumer.onFetch = null
-  consumer[kPrometheus] = undefined
-  consumer[kCreateConnectionPool] = () => ({ close: (callback: CallbackWithPromise<void>) => callback(null) })
-  consumer[kGetFetchNode] = () => 1
+  consumer._prometheus = undefined
+  consumer._createConnectionPool = () => ({ close: (callback: CallbackWithPromise<void>) => callback(null) })
+  consumer._getFetchNode = () => 1
 
   consumer.metadata = (_: object, callback: CallbackWithPromise<any>) => {
     callback(null, {

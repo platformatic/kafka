@@ -1,7 +1,7 @@
 import { ok, strictEqual } from 'node:assert'
 import test, { type TestContext } from 'node:test'
 import * as apis from '../../src/apis/index.ts'
-import { type Connection, kGetBootstrapConnection, SASLMechanisms } from '../../src/index.ts'
+import { type Connection, SASLMechanisms } from '../../src/index.ts'
 import { kafkaSaslBootstrapServers } from '../helpers.ts'
 import {
   createAdmin,
@@ -24,7 +24,7 @@ function createSaslAdmin (t: any) {
 
 function connectionOf (admin: any): Promise<Connection> {
   return new Promise((resolve, reject) => {
-    admin[kGetBootstrapConnection]((error: Error | null, connection: Connection) => {
+    admin._getBootstrapConnection((error: Error | null, connection: Connection) => {
       error ? reject(error) : resolve(connection)
     })
   })

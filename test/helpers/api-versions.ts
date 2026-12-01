@@ -1,14 +1,14 @@
 import { type TestContext } from 'node:test'
 import * as apis from '../../src/apis/index.ts'
 import { type ApiVersionsResponseApi } from '../../src/apis/metadata/api-versions-v3.ts'
-import { type Base, kApis, kBootstrapBrokers, kListApis } from '../../src/clients/base/base.ts'
+import { type Base } from '../../src/clients/base/base.ts'
 
 export type ApiPins = Record<string, number>
 
 /**
  * The export name of a codec module.
  *
- * Mirrors the name mangling in Base[kGetApi]: the codec for Produce v3 is exported as produceV3.
+ * Mirrors the name mangling in Base._getApi: the codec for Produce v3 is exported as produceV3.
  */
 export function codecName (name: string, version: number): string {
   return name.slice(0, 1).toLowerCase() + name.slice(1) + 'V' + version
@@ -33,12 +33,12 @@ export function implementedVersions (name: string): number[] {
 const brokerApisCache = new Map<string, Promise<ApiVersionsResponseApi[]>>()
 
 function listApis (client: Base<any>): Promise<ApiVersionsResponseApi[]> {
-  const key = (client[kBootstrapBrokers] as unknown[]).join(',')
+  const key = (client._bootstrapBrokers as unknown[]).join(',')
   let cached = brokerApisCache.get(key)
 
   if (!cached) {
     cached = new Promise<ApiVersionsResponseApi[]>((resolve, reject) => {
-      client[kListApis]((error, list) => {
+      client.listApis((error, list) => {
         /* c8 ignore next 4 - Only reachable when the broker is unavailable */
         if (error) {
           reject(error)
@@ -80,7 +80,7 @@ export async function usableVersions (client: Base<any>, name: string): Promise<
 /**
  * Force a client to negotiate the given API versions instead of the highest it supports.
  *
- * The point is to exercise the legacy codecs against a real broker: Base[kGetApi] always walks down
+ * The point is to exercise the legacy codecs against a real broker: Base._getApi always walks down
  * from maxVersion, so against every broker in the CI matrix the newest codec always wins and the
  * legacy ones are never serialized, sent or parsed.
  *
@@ -113,7 +113,7 @@ export async function pinApiVersions<ClientType extends Base<any>> (
 
   // Base populates the list lazily on first use, so seed it before rewriting it, otherwise the
   // first operation would overwrite the pins with what the broker advertises.
-  client[kApis] = (await listApis(client)).map(api =>
+  client._apis = (await listApis(client)).map(api =>
     pins[api.name] !== undefined ? { ...api, minVersion: pins[api.name], maxVersion: pins[api.name] } : api
   )
 

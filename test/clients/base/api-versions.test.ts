@@ -1,7 +1,6 @@
 import { deepStrictEqual, rejects, strictEqual, throws } from 'node:assert'
 import { test } from 'node:test'
 import type { MetadataResponse } from '../../../src/apis/metadata/metadata-v12.ts'
-import { kApis, kGetApi } from '../../../src/clients/base/base.ts'
 import { Base, FetchId, MetadataId, type API, type ApiVersionContext, type Callback } from '../../../src/index.ts'
 import { createBase, mockConnectionPoolGetFirstAvailable } from '../../helpers.ts'
 
@@ -9,7 +8,7 @@ const fetchVersions = { apiKey: FetchId, name: 'Fetch', minVersion: 4, maxVersio
 
 function getFetch (client: Base): Promise<API<unknown[], unknown>> {
   return new Promise((resolve, reject) => {
-    client[kGetApi]('Fetch', (error, api) => {
+    client._getApi('Fetch', (error, api) => {
       if (error) {
         reject(error)
         return
@@ -22,13 +21,13 @@ function getFetch (client: Base): Promise<API<unknown[], unknown>> {
 
 test('pins APIs using their numeric IDs, including version zero', async t => {
   const client = createBase(t, { strict: true, apiVersions: { [FetchId]: 11, [MetadataId]: 0 } })
-  client[kApis] = [
+  client._apis = [
     fetchVersions,
     { apiKey: MetadataId, name: 'Metadata', minVersion: 0, maxVersion: 12 }
   ]
 
   strictEqual((await getFetch(client)).version, 11)
-  client[kGetApi]('Metadata', (error, api) => {
+  client._getApi('Metadata', (error, api) => {
     strictEqual(error, null)
     strictEqual(api!.version, 0)
   })
@@ -45,7 +44,7 @@ test('passes the local and broker versions and reevaluates the selector with fre
       }
     }
   })
-  client[kApis] = [
+  client._apis = [
     fetchVersions,
     { apiKey: MetadataId, name: 'Metadata', minVersion: 0, maxVersion: 12 }
   ]
@@ -100,7 +99,7 @@ test('rejects pinned or selected versions not supported by both sides', async t 
   for (const { minVersion, maxVersion, version } of cases) {
     for (const override of [version, () => version]) {
       const client = createBase(t, { apiVersions: { [FetchId]: override } })
-      client[kApis] = [{ ...fetchVersions, minVersion, maxVersion }]
+      client._apis = [{ ...fetchVersions, minVersion, maxVersion }]
       await rejects(getFetch(client), {
         code: 'PLT_KFK_UNSUPPORTED_API',
         candidateVersion: version,
@@ -113,7 +112,7 @@ test('rejects pinned or selected versions not supported by both sides', async t 
 test('reports synchronous selector exceptions', async t => {
   const cause = new Error('selector failed')
   const client = createBase(t, { apiVersions: { [FetchId]: () => { throw cause } } })
-  client[kApis] = [fetchVersions]
+  client._apis = [fetchVersions]
   await rejects(getFetch(client), { code: 'PLT_KFK_USER', cause })
 })
 

@@ -5,13 +5,6 @@ import { test, type TestContext } from 'node:test'
 import * as Prometheus from 'prom-client'
 import { type ShareGroupHeartbeatResponse } from '../../../src/apis/consumer/share-group-heartbeat-v1.ts'
 import { type Callback } from '../../../src/apis/definitions.ts'
-import {
-  kConnections,
-  kGetApi,
-  kGetBootstrapConnection,
-  kGetConnection,
-  kMetadata
-} from '../../../src/clients/base/base.ts'
 import { type ClusterMetadata, type MetadataOptions } from '../../../src/clients/base/types.ts'
 import {
   type ClientDiagnosticEvent,
@@ -128,7 +121,7 @@ function mockShareGroup (
 
   mockMethod(
     consumer,
-    kMetadata,
+    '_metadata',
     () => true,
     null,
     undefined,
@@ -152,7 +145,7 @@ function mockShareGroup (
     }
   )
 
-  for (const method of [kGetConnection, kGetBootstrapConnection]) {
+  for (const method of ['_getConnection', '_getBootstrapConnection']) {
     mockMethod(
       consumer,
       method,
@@ -168,7 +161,7 @@ function mockShareGroup (
 
   mockMethod(
     consumer,
-    kGetApi,
+    '_getApi',
     () => true,
     null,
     undefined,
@@ -475,9 +468,9 @@ test('joinGroup should find the coordinator again when it moves', async t => {
 })
 
 for (const [step, method] of [
-  ['connecting to the bootstrap broker', kGetBootstrapConnection],
-  ['loading the FindCoordinator API', kGetApi],
-  ['connecting to the coordinator', kGetConnection]
+  ['connecting to the bootstrap broker', '_getBootstrapConnection'],
+  ['loading the FindCoordinator API', '_getApi'],
+  ['connecting to the coordinator', '_getConnection']
 ] as const) {
   test(`joinGroup should fail when ${step} fails`, async t => {
     const consumer = createShareConsumer(t, { retries: 0 })
@@ -797,7 +790,7 @@ test('heartbeat responses received after leaving the group should be ignored', a
 
 function mockCoordinatorConnection (consumer: ShareConsumer): Connection {
   const connection = { isConnected: () => true } as unknown as Connection
-  consumer[kConnections].getEstablishedConnection = () => connection
+  consumer._connections.getEstablishedConnection = () => connection
   return connection
 }
 
@@ -864,7 +857,7 @@ test('close should not leave the group without an open connection to the coordin
 
 test('close should report errors from closing the connections', async t => {
   const consumer = createShareConsumer(t)
-  mockMethod(consumer[kConnections], 'close')
+  mockMethod(consumer._connections, 'close')
 
   await rejects(consumer.close(), { message: 'Cannot connect to any broker.' })
   await consumer.close()

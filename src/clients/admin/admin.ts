@@ -100,20 +100,7 @@ import {
 } from '../../diagnostic.ts'
 import { findErrorBy, MultipleErrors, NetworkError, ResponseError, UserError } from '../../errors.ts'
 import { type Broker, type Connection } from '../../index.ts'
-import {
-  Base,
-  kAfterCreate,
-  kCheckNotClosed,
-  kConnections,
-  kGetApi,
-  kGetBootstrapConnection,
-  kGetConnection,
-  kMetadata,
-  kOptions,
-  kPerformDeduplicated,
-  kPerformWithRetry,
-  kValidateOptions
-} from '../base/base.ts'
+import { Base } from '../base/base.ts'
 import { type BaseOptions } from '../base/types.ts'
 import { decodeConsumerProtocolAssignment, decodeConsumerProtocolSubscription } from '../consumer/consumer-protocol.ts'
 import {
@@ -184,7 +171,7 @@ export class Admin extends Base<AdminOptions> {
 
   constructor (options: AdminOptions) {
     super(options as BaseOptions)
-    this[kAfterCreate]('admin')
+    this._afterCreate('admin')
   }
 
   listTopics (options: ListTopicsOptions, callback: Callback<string[]>): void
@@ -194,7 +181,7 @@ export class Admin extends Base<AdminOptions> {
       callback = createPromisifiedCallback<string[]>()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
@@ -202,7 +189,7 @@ export class Admin extends Base<AdminOptions> {
       options = {}
     }
 
-    const validationError = this[kValidateOptions](options, listTopicsOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, listTopicsOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
@@ -230,11 +217,11 @@ export class Admin extends Base<AdminOptions> {
       callback = createPromisifiedCallback<CreatedTopic[]>()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, createTopicsOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, createTopicsOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
@@ -259,11 +246,11 @@ export class Admin extends Base<AdminOptions> {
       callback = createPromisifiedCallback()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, deleteTopicsOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, deleteTopicsOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
@@ -288,11 +275,11 @@ export class Admin extends Base<AdminOptions> {
       callback = createPromisifiedCallback()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, createPartitionsOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, createPartitionsOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError, undefined)
       return callback[kCallbackPromise]
@@ -320,7 +307,7 @@ export class Admin extends Base<AdminOptions> {
       callback = createPromisifiedCallback()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
@@ -328,7 +315,7 @@ export class Admin extends Base<AdminOptions> {
       options = {}
     }
 
-    const validationError = this[kValidateOptions](options, listGroupsOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, listGroupsOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
@@ -358,11 +345,11 @@ export class Admin extends Base<AdminOptions> {
       callback = createPromisifiedCallback()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, describeGroupsOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, describeGroupsOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
@@ -390,11 +377,11 @@ export class Admin extends Base<AdminOptions> {
       callback = createPromisifiedCallback()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, findCoordinatorOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, findCoordinatorOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
@@ -419,11 +406,11 @@ export class Admin extends Base<AdminOptions> {
       callback = createPromisifiedCallback()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, deleteGroupsOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, deleteGroupsOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
@@ -454,11 +441,11 @@ export class Admin extends Base<AdminOptions> {
       callback = createPromisifiedCallback()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](
+    const validationError = this._validateOptions(
       options,
       removeMembersFromConsumerGroupOptionsValidator,
       '/options',
@@ -494,11 +481,11 @@ export class Admin extends Base<AdminOptions> {
       callback = createPromisifiedCallback()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, describeClientQuotasOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, describeClientQuotasOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
@@ -529,11 +516,11 @@ export class Admin extends Base<AdminOptions> {
       callback = createPromisifiedCallback()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, alterClientQuotasOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, alterClientQuotasOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
@@ -562,11 +549,11 @@ export class Admin extends Base<AdminOptions> {
     }
 
     /* c8 ignore next 3 - Hard to test */
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, describeLogDirsOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, describeLogDirsOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
@@ -597,11 +584,11 @@ export class Admin extends Base<AdminOptions> {
       callback = createPromisifiedCallback()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, listConsumerGroupOffsetsOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, listConsumerGroupOffsetsOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
@@ -629,11 +616,11 @@ export class Admin extends Base<AdminOptions> {
       callback = createPromisifiedCallback()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](
+    const validationError = this._validateOptions(
       options,
       alterConsumerGroupOffsetsOptionsValidator,
       '/options',
@@ -671,11 +658,11 @@ export class Admin extends Base<AdminOptions> {
       callback = createPromisifiedCallback()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](
+    const validationError = this._validateOptions(
       options,
       deleteConsumerGroupOffsetsOptionsValidator,
       '/options',
@@ -708,11 +695,11 @@ export class Admin extends Base<AdminOptions> {
       callback = createPromisifiedCallback()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, describeConfigsOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, describeConfigsOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
@@ -737,11 +724,11 @@ export class Admin extends Base<AdminOptions> {
       callback = createPromisifiedCallback()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, alterConfigsOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, alterConfigsOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError, undefined)
       return callback[kCallbackPromise]
@@ -769,11 +756,11 @@ export class Admin extends Base<AdminOptions> {
       callback = createPromisifiedCallback()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, incrementalAlterConfigsOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, incrementalAlterConfigsOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError, undefined)
       return callback[kCallbackPromise]
@@ -798,11 +785,11 @@ export class Admin extends Base<AdminOptions> {
       callback = createPromisifiedCallback()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, createAclsOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, createAclsOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError, undefined)
       return callback[kCallbackPromise]
@@ -830,11 +817,11 @@ export class Admin extends Base<AdminOptions> {
       callback = createPromisifiedCallback()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, describeAclsOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, describeAclsOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
@@ -859,11 +846,11 @@ export class Admin extends Base<AdminOptions> {
       callback = createPromisifiedCallback()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, deleteAclsOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, deleteAclsOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
@@ -891,11 +878,11 @@ export class Admin extends Base<AdminOptions> {
       callback = createPromisifiedCallback()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, adminListOffsetsOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, adminListOffsetsOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
@@ -923,11 +910,11 @@ export class Admin extends Base<AdminOptions> {
       callback = createPromisifiedCallback()
     }
 
-    if (this[kCheckNotClosed](callback)) {
+    if (this._checkNotClosed(callback)) {
       return callback[kCallbackPromise]
     }
 
-    const validationError = this[kValidateOptions](options, deleteRecordsOptionsValidator, '/options', false)
+    const validationError = this._validateOptions(options, deleteRecordsOptionsValidator, '/options', false)
     if (validationError) {
       callback(validationError)
       return callback[kCallbackPromise]
@@ -947,7 +934,7 @@ export class Admin extends Base<AdminOptions> {
 
   #getControllerConnection (callback: Callback<Connection>): void {
     if (this.#controller) {
-      this[kConnections].get(this.#controller, (error, connection) => {
+      this._connections.get(this.#controller, (error, connection) => {
         if (NetworkError.isRetryable(error)) {
           this.#controller = null
         }
@@ -955,13 +942,13 @@ export class Admin extends Base<AdminOptions> {
         callback(error, connection)
       })
     } else {
-      this[kGetBootstrapConnection](callback)
+      this._getBootstrapConnection(callback)
     }
   }
 
   #handleNotControllerError<T> (error: Error | null, value: T, callback: Callback<T>): void {
     if (findErrorBy(error, 'apiCode', 41)) {
-      this[kMetadata]({ topics: [], forceUpdate: true }, (metadataError, metadata) => {
+      this._metadata({ topics: [], forceUpdate: true }, (metadataError, metadata) => {
         /* c8 ignore next 4 - Hard to test */
         if (metadataError) {
           callback(metadataError)
@@ -979,19 +966,19 @@ export class Admin extends Base<AdminOptions> {
   #listTopics (options: ListTopicsOptions, callback: CallbackWithPromise<string[]>): void {
     const includeInternals = options.includeInternals ?? false
 
-    this[kPerformDeduplicated](
+    this._performDeduplicated(
       'metadata',
       deduplicateCallback => {
-        this[kPerformWithRetry]<MetadataResponse>(
+        this._performWithRetry<MetadataResponse>(
           'metadata',
           retryCallback => {
-            this[kGetBootstrapConnection]((error, connection) => {
+            this._getBootstrapConnection((error, connection) => {
               if (error) {
                 retryCallback(error)
                 return
               }
 
-              this[kGetApi]<MetadataRequest, MetadataResponse>('Metadata', (error, api) => {
+              this._getApi<MetadataRequest, MetadataResponse>('Metadata', (error, api) => {
                 if (error) {
                   retryCallback(error)
                   return
@@ -1075,10 +1062,10 @@ export class Admin extends Base<AdminOptions> {
       })
     }
 
-    this[kPerformDeduplicated](
+    this._performDeduplicated(
       `createTopics-${options.topics.map(topic => (typeof topic === 'string' ? topic : topic.topic)).join(',')}`,
       deduplicateCallback => {
-        this[kPerformWithRetry](
+        this._performWithRetry(
           'createTopics',
           retryCallback => {
             this.#getControllerConnection((error, connection) => {
@@ -1087,13 +1074,13 @@ export class Admin extends Base<AdminOptions> {
                 return
               }
 
-              this[kGetApi]<CreateTopicsRequest, CreateTopicsResponse>('CreateTopics', (error, api) => {
+              this._getApi<CreateTopicsRequest, CreateTopicsResponse>('CreateTopics', (error, api) => {
                 if (error) {
                   retryCallback(error)
                   return
                 }
 
-                api!(connection!, requests, this[kOptions].timeout!, false, (error, response) => {
+                api!(connection!, requests, this._options.timeout!, false, (error, response) => {
                   this.#handleNotControllerError(error, response!, retryCallback)
                 })
               })
@@ -1134,10 +1121,10 @@ export class Admin extends Base<AdminOptions> {
   }
 
   #deleteTopics (options: DeleteTopicsOptions, callback: CallbackWithPromise<void>): void {
-    this[kPerformDeduplicated](
+    this._performDeduplicated(
       `deleteTopics-${options.topics.join(',')}`,
       deduplicateCallback => {
-        this[kPerformWithRetry](
+        this._performWithRetry(
           'deleteTopics',
           retryCallback => {
             this.#getControllerConnection((error, connection) => {
@@ -1151,13 +1138,13 @@ export class Admin extends Base<AdminOptions> {
                 requests.push({ name: topic })
               }
 
-              this[kGetApi]<DeleteTopicsRequest, DeleteTopicsResponse>('DeleteTopics', (error, api) => {
+              this._getApi<DeleteTopicsRequest, DeleteTopicsResponse>('DeleteTopics', (error, api) => {
                 if (error) {
                   retryCallback(error)
                   return
                 }
 
-                api!(connection!, requests, this[kOptions].timeout!, (error, response) => {
+                api!(connection!, requests, this._options.timeout!, (error, response) => {
                   this.#handleNotControllerError(error, response, retryCallback)
                 })
               })
@@ -1179,10 +1166,10 @@ export class Admin extends Base<AdminOptions> {
   }
 
   #createPartitions (options: CreatePartitionsOptions, callback: CallbackWithPromise<void>): void {
-    this[kPerformDeduplicated](
+    this._performDeduplicated(
       'createPartitions',
       deduplicateCallback => {
-        this[kPerformWithRetry](
+        this._performWithRetry(
           'createPartitions',
           retryCallback => {
             this.#getControllerConnection((error, connection) => {
@@ -1191,13 +1178,13 @@ export class Admin extends Base<AdminOptions> {
                 return
               }
 
-              this[kGetApi]<CreatePartitionsRequest, CreatePartitionsResponse>('CreatePartitions', (error, api) => {
+              this._getApi<CreatePartitionsRequest, CreatePartitionsResponse>('CreatePartitions', (error, api) => {
                 if (error) {
                   retryCallback(error)
                   return
                 }
 
-                api!(connection!, options.topics, this[kOptions].timeout!, options.validateOnly ?? false, (
+                api!(connection!, options.topics, this._options.timeout!, options.validateOnly ?? false, (
                   error,
                   response
                 ) => {
@@ -1221,7 +1208,7 @@ export class Admin extends Base<AdminOptions> {
   }
 
   #listGroups (options: ListGroupsOptions, callback: CallbackWithPromise<Map<string, GroupBase>>): void {
-    this[kMetadata]({ topics: [], forceUpdate: true }, (error, metadata) => {
+    this._metadata({ topics: [], forceUpdate: true }, (error, metadata) => {
       if (error) {
         callback(error)
         return
@@ -1232,16 +1219,16 @@ export class Admin extends Base<AdminOptions> {
         // metadata must be defined as error was undefined
         metadata!.brokers,
         ([, broker], concurrentCallback) => {
-          this[kGetConnection](broker, (error, connection) => {
+          this._getConnection(broker, (error, connection) => {
             if (error) {
               concurrentCallback(error)
               return
             }
 
-            this[kPerformWithRetry]<ListGroupsResponse>(
+            this._performWithRetry<ListGroupsResponse>(
               'listGroups',
               retryCallback => {
-                this[kGetApi]<ListGroupsRequestV4 | ListGroupsRequestV5, ListGroupsResponse>('ListGroups', (
+                this._getApi<ListGroupsRequestV4 | ListGroupsRequestV5, ListGroupsResponse>('ListGroups', (
                   error,
                   api
                 ) => {
@@ -1292,7 +1279,7 @@ export class Admin extends Base<AdminOptions> {
   }
 
   #describeGroups (options: DescribeGroupsOptions, callback: CallbackWithPromise<Map<string, Group>>): void {
-    this[kPerformWithRetry](
+    this._performWithRetry(
       'describeGroups',
       retryCallback => {
         this.#findCoordinator({ keyType: FindCoordinatorKeyTypes.GROUP, keys: options.groups }, (
@@ -1323,16 +1310,16 @@ export class Admin extends Base<AdminOptions> {
             'Describing groups failed.',
             coordinatorsMap.values(),
             (coordinator, concurrentCallback: Callback<DescribeGroupsResponse>) => {
-              this[kPerformWithRetry]<DescribeGroupsResponse>(
+              this._performWithRetry<DescribeGroupsResponse>(
                 'describeGroupsOnCoordinator',
                 retryCallback => {
-                  this[kGetConnection](coordinator, (error, connection) => {
+                  this._getConnection(coordinator, (error, connection) => {
                     if (error) {
                       retryCallback(error)
                       return
                     }
 
-                    this[kGetApi]<DescribeGroupsRequest, DescribeGroupsResponse>('DescribeGroups', (error, api) => {
+                    this._getApi<DescribeGroupsRequest, DescribeGroupsResponse>('DescribeGroups', (error, api) => {
                       if (error) {
                         retryCallback(error)
                         return
@@ -1426,7 +1413,7 @@ export class Admin extends Base<AdminOptions> {
   }
 
   #deleteGroups (options: DeleteGroupsOptions, callback: CallbackWithPromise<void>): void {
-    this[kPerformWithRetry](
+    this._performWithRetry(
       'deleteGroups',
       retryCallback => {
         this.#findCoordinator({ keyType: FindCoordinatorKeyTypes.GROUP, keys: options.groups }, (
@@ -1457,16 +1444,16 @@ export class Admin extends Base<AdminOptions> {
             'Deleting groups failed.',
             coordinatorsMap.values(),
             (coordinator, concurrentCallback: Callback<DeleteGroupsResponse>) => {
-              this[kPerformWithRetry](
+              this._performWithRetry(
                 'deleteGroupsOnCoordinator',
                 retryCallback => {
-                  this[kGetConnection](coordinator, (error, connection) => {
+                  this._getConnection(coordinator, (error, connection) => {
                     if (error) {
                       retryCallback(error)
                       return
                     }
 
-                    this[kGetApi]<DeleteGroupsRequest, DeleteGroupsResponse>('DeleteGroups', (error, api) => {
+                    this._getApi<DeleteGroupsRequest, DeleteGroupsResponse>('DeleteGroups', (error, api) => {
                       if (error) {
                         retryCallback(error)
                         return
@@ -1524,7 +1511,7 @@ export class Admin extends Base<AdminOptions> {
       return
     }
 
-    this[kPerformWithRetry]<void>(
+    this._performWithRetry<void>(
       'removeMembersFromConsumerGroup',
       retryCallback => {
         this.#findCoordinator({ keyType: FindCoordinatorKeyTypes.GROUP, keys: [options.groupId] }, (
@@ -1549,13 +1536,13 @@ export class Admin extends Base<AdminOptions> {
             return
           }
 
-          this[kGetConnection](coordinator, (error, connection) => {
+          this._getConnection(coordinator, (error, connection) => {
             if (error) {
               retryCallback(error)
               return
             }
 
-            this[kGetApi]<LeaveGroupRequest, LeaveGroupResponse>('LeaveGroup', (error, api) => {
+            this._getApi<LeaveGroupRequest, LeaveGroupResponse>('LeaveGroup', (error, api) => {
               if (error) {
                 retryCallback(error)
                 return
@@ -1603,16 +1590,16 @@ export class Admin extends Base<AdminOptions> {
   }
 
   #findCoordinator (options: FindCoordinatorOptions, callback: CallbackWithPromise<FindCoordinatorResult[]>): void {
-    this[kPerformWithRetry]<FindCoordinatorResponse>(
+    this._performWithRetry<FindCoordinatorResponse>(
       'findCoordinator',
       retryCallback => {
-        this[kGetBootstrapConnection]((error, connection) => {
+        this._getBootstrapConnection((error, connection) => {
           if (error) {
             retryCallback(error)
             return
           }
 
-          this[kGetApi]<FindCoordinatorRequest, FindCoordinatorResponse>('FindCoordinator', (error, api) => {
+          this._getApi<FindCoordinatorRequest, FindCoordinatorResponse>('FindCoordinator', (error, api) => {
             if (error) {
               retryCallback(error)
               return
@@ -1675,16 +1662,16 @@ export class Admin extends Base<AdminOptions> {
     options: DescribeClientQuotasOptions,
     callback: CallbackWithPromise<DescribeClientQuotasResponseEntry[]>
   ): void {
-    this[kPerformWithRetry](
+    this._performWithRetry(
       'describeClientQuotas',
       retryCallback => {
-        this[kGetBootstrapConnection]((error, connection) => {
+        this._getBootstrapConnection((error, connection) => {
           if (error) {
             retryCallback(error)
             return
           }
 
-          this[kGetApi]<DescribeClientQuotasRequest, DescribeClientQuotasResponse>('DescribeClientQuotas', (
+          this._getApi<DescribeClientQuotasRequest, DescribeClientQuotasResponse>('DescribeClientQuotas', (
             error,
             api
           ) => {
@@ -1713,16 +1700,16 @@ export class Admin extends Base<AdminOptions> {
     options: AlterClientQuotasOptions,
     callback: CallbackWithPromise<AlterClientQuotasResponseEntries[]>
   ): void {
-    this[kPerformWithRetry](
+    this._performWithRetry(
       'alterClientQuotas',
       retryCallback => {
-        this[kGetBootstrapConnection]((error, connection) => {
+        this._getBootstrapConnection((error, connection) => {
           if (error) {
             retryCallback(error)
             return
           }
 
-          this[kGetApi]<AlterClientQuotasRequest, AlterClientQuotasResponse>('AlterClientQuotas', (error, api) => {
+          this._getApi<AlterClientQuotasRequest, AlterClientQuotasResponse>('AlterClientQuotas', (error, api) => {
             if (error) {
               retryCallback(error)
               return
@@ -1745,7 +1732,7 @@ export class Admin extends Base<AdminOptions> {
   }
 
   #describeLogDirs (options: DescribeLogDirsOptions, callback: CallbackWithPromise<BrokerLogDirDescription[]>): void {
-    this[kMetadata]({ topics: [], forceUpdate: true }, (error, metadata) => {
+    this._metadata({ topics: [], forceUpdate: true }, (error, metadata) => {
       /* c8 ignore next 4 - Hard to test */
       if (error) {
         callback(error)
@@ -1757,16 +1744,16 @@ export class Admin extends Base<AdminOptions> {
         // metadata must be defined as error was undefined
         metadata!.brokers,
         ([id, broker], concurrentCallback) => {
-          this[kPerformWithRetry]<DescribeLogDirsResponse>(
+          this._performWithRetry<DescribeLogDirsResponse>(
             'describeLogDirs',
             retryCallback => {
-              this[kGetConnection](broker, (error, connection) => {
+              this._getConnection(broker, (error, connection) => {
                 if (error) {
                   retryCallback(error)
                   return
                 }
 
-                this[kGetApi]<DescribeLogDirsRequest, DescribeLogDirsResponse>('DescribeLogDirs', (error, api) => {
+                this._getApi<DescribeLogDirsRequest, DescribeLogDirsResponse>('DescribeLogDirs', (error, api) => {
                   if (error) {
                     retryCallback(error)
                     return
@@ -1805,7 +1792,7 @@ export class Admin extends Base<AdminOptions> {
     options: ListConsumerGroupOffsetsOptions,
     callback: CallbackWithPromise<ListConsumerGroupOffsetsGroup[]>
   ): void {
-    this[kPerformWithRetry](
+    this._performWithRetry(
       'listConsumerGroupOffsets',
       retryCallback => {
         /* c8 ignore next - Hard to test */
@@ -1857,16 +1844,16 @@ export class Admin extends Base<AdminOptions> {
             'Listing consumer group offsets failed.',
             coordinatorsMap.values(),
             ({ coordinator, groupRequests }, concurrentCallback: Callback<OffsetFetchResponse>) => {
-              this[kPerformWithRetry]<OffsetFetchResponse>(
+              this._performWithRetry<OffsetFetchResponse>(
                 'offsetFetch',
                 retryCallback => {
-                  this[kGetConnection](coordinator, (error, connection) => {
+                  this._getConnection(coordinator, (error, connection) => {
                     if (error) {
                       retryCallback(error)
                       return
                     }
 
-                    this[kGetApi]<OffsetFetchRequest, OffsetFetchResponse>('OffsetFetch', (error, api) => {
+                    this._getApi<OffsetFetchRequest, OffsetFetchResponse>('OffsetFetch', (error, api) => {
                       if (error) {
                         retryCallback(error)
                         return
@@ -1955,7 +1942,7 @@ export class Admin extends Base<AdminOptions> {
   }
 
   #alterConsumerGroupOffsets (options: AlterConsumerGroupOffsetsOptions, callback: CallbackWithPromise<void>): void {
-    this[kPerformWithRetry](
+    this._performWithRetry(
       'alterConsumerGroupOffsets',
       retryCallback => {
         this.#findCoordinator({ keyType: FindCoordinatorKeyTypes.GROUP, keys: [options.groupId] }, (
@@ -1980,13 +1967,13 @@ export class Admin extends Base<AdminOptions> {
             return
           }
 
-          this[kGetConnection](coordinator, (error, connection) => {
+          this._getConnection(coordinator, (error, connection) => {
             if (error) {
               retryCallback(error)
               return
             }
 
-            this[kGetApi]<OffsetCommitRequest, OffsetCommitResponse>('OffsetCommit', (error, api) => {
+            this._getApi<OffsetCommitRequest, OffsetCommitResponse>('OffsetCommit', (error, api) => {
               if (error) {
                 retryCallback(error)
                 return
@@ -2032,7 +2019,7 @@ export class Admin extends Base<AdminOptions> {
     options: DeleteConsumerGroupOffsetsOptions,
     callback: CallbackWithPromise<{ name: string; partitionIndexes: number[] }[]>
   ): void {
-    this[kPerformWithRetry]<{ name: string; partitionIndexes: number[] }[]>(
+    this._performWithRetry<{ name: string; partitionIndexes: number[] }[]>(
       'deleteConsumerGroupOffsets',
       retryCallback => {
         this.#findCoordinator({ keyType: FindCoordinatorKeyTypes.GROUP, keys: [options.groupId] }, (
@@ -2057,13 +2044,13 @@ export class Admin extends Base<AdminOptions> {
             return
           }
 
-          this[kGetConnection](coordinator, (error, connection) => {
+          this._getConnection(coordinator, (error, connection) => {
             if (error) {
               retryCallback(error)
               return
             }
 
-            this[kGetApi]<OffsetDeleteRequest, OffsetDeleteResponse>('OffsetDelete', (error, api) => {
+            this._getApi<OffsetDeleteRequest, OffsetDeleteResponse>('OffsetDelete', (error, api) => {
               if (error) {
                 retryCallback(error)
                 return
@@ -2132,11 +2119,11 @@ export class Admin extends Base<AdminOptions> {
 
   #getAnyOrSpecificBrokerConnection (brokerId: number, callback: CallbackWithPromise<Connection>): void {
     if (brokerId === -1) {
-      this[kGetBootstrapConnection](callback)
+      this._getBootstrapConnection(callback)
       return
     }
 
-    this[kMetadata]({ topics: [], forceUpdate: true }, (error, metadata) => {
+    this._metadata({ topics: [], forceUpdate: true }, (error, metadata) => {
       /* c8 ignore next 4 - Hard to test */
       if (error) {
         callback(error)
@@ -2150,7 +2137,7 @@ export class Admin extends Base<AdminOptions> {
         return
       }
 
-      this[kGetConnection](brokerInstance, callback)
+      this._getConnection(brokerInstance, callback)
     })
   }
 
@@ -2185,10 +2172,10 @@ export class Admin extends Base<AdminOptions> {
       return
     }
 
-    this[kPerformWithRetry](
+    this._performWithRetry(
       'describeConfigs',
       retryCallback => {
-        this[kGetApi]<DescribeConfigsRequest, DescribeConfigsResponse>('DescribeConfigs', (error, api) => {
+        this._getApi<DescribeConfigsRequest, DescribeConfigsResponse>('DescribeConfigs', (error, api) => {
           if (error) {
             retryCallback(error)
             return
@@ -2251,10 +2238,10 @@ export class Admin extends Base<AdminOptions> {
       return
     }
 
-    this[kPerformWithRetry](
+    this._performWithRetry(
       'alterConfigs',
       retryCallback => {
-        this[kGetApi]<AlterConfigsRequest, AlterConfigsResponse>('AlterConfigs', (error, api) => {
+        this._getApi<AlterConfigsRequest, AlterConfigsResponse>('AlterConfigs', (error, api) => {
           if (error) {
             retryCallback(error)
             return
@@ -2304,10 +2291,10 @@ export class Admin extends Base<AdminOptions> {
       return
     }
 
-    this[kPerformWithRetry](
+    this._performWithRetry(
       'incrementalAlterConfigs',
       retryCallback => {
-        this[kGetApi]<IncrementalAlterConfigsRequest, IncrementalAlterConfigsResponse>('IncrementalAlterConfigs', (
+        this._getApi<IncrementalAlterConfigsRequest, IncrementalAlterConfigsResponse>('IncrementalAlterConfigs', (
           error,
           api
         ) => {
@@ -2330,16 +2317,16 @@ export class Admin extends Base<AdminOptions> {
   }
 
   #createAcls (options: CreateAclsOptions, callback: CallbackWithPromise<void>): void {
-    this[kPerformWithRetry](
+    this._performWithRetry(
       'createAcls',
       retryCallback => {
-        this[kGetBootstrapConnection]((error, connection) => {
+        this._getBootstrapConnection((error, connection) => {
           if (error) {
             retryCallback(error, undefined)
             return
           }
 
-          this[kGetApi]<CreateAclsRequest, CreateAclsResponse>('CreateAcls', (error, api) => {
+          this._getApi<CreateAclsRequest, CreateAclsResponse>('CreateAcls', (error, api) => {
             if (error) {
               retryCallback(error, undefined)
               return
@@ -2362,16 +2349,16 @@ export class Admin extends Base<AdminOptions> {
   }
 
   #describeAcls (options: DescribeAclsOptions, callback: CallbackWithPromise<DescribeAclsResponseResource[]>): void {
-    this[kPerformWithRetry]<DescribeAclsResponse>(
+    this._performWithRetry<DescribeAclsResponse>(
       'describeAcls',
       retryCallback => {
-        this[kGetBootstrapConnection]((error, connection) => {
+        this._getBootstrapConnection((error, connection) => {
           if (error) {
             retryCallback(error)
             return
           }
 
-          this[kGetApi]<DescribeAclsRequest, DescribeAclsResponse>('DescribeAcls', (error, api) => {
+          this._getApi<DescribeAclsRequest, DescribeAclsResponse>('DescribeAcls', (error, api) => {
             if (error) {
               retryCallback(error)
               return
@@ -2394,16 +2381,16 @@ export class Admin extends Base<AdminOptions> {
   }
 
   #deleteAcls (options: DeleteAclsOptions, callback: CallbackWithPromise<Acl[]>): void {
-    this[kPerformWithRetry]<DeleteAclsResponse>(
+    this._performWithRetry<DeleteAclsResponse>(
       'deleteAcls',
       retryCallback => {
-        this[kGetBootstrapConnection]((error, connection) => {
+        this._getBootstrapConnection((error, connection) => {
           if (error) {
             retryCallback(error)
             return
           }
 
-          this[kGetApi]<DeleteAclsRequest, DeleteAclsResponse>('DeleteAcls', (error, api) => {
+          this._getApi<DeleteAclsRequest, DeleteAclsResponse>('DeleteAcls', (error, api) => {
             if (error) {
               retryCallback(error)
               return
@@ -2440,10 +2427,10 @@ export class Admin extends Base<AdminOptions> {
   }
 
   #deleteRecords (options: DeleteRecordsOptions, callback: CallbackWithPromise<DeletedRecordsTopic[]>): void {
-    this[kPerformWithRetry](
+    this._performWithRetry(
       'deleteRecords',
       retryCallback => {
-        this[kMetadata]({ topics: options.topics.map(topic => topic.name), forceUpdate: true }, (error, metadata) => {
+        this._metadata({ topics: options.topics.map(topic => topic.name), forceUpdate: true }, (error, metadata) => {
           if (error) {
             // Metadata request already retried some times so no retry again
             callback(error)
@@ -2489,21 +2476,21 @@ export class Admin extends Base<AdminOptions> {
             'Deleting records failed.',
             requests,
             ([leader, requests], concurrentCallback: Callback<DeleteRecordsResponse>) => {
-              this[kPerformWithRetry](
+              this._performWithRetry(
                 'deleteRecordsOnLeader',
                 retryCallback => {
-                  this[kGetConnection](leader, (error, connection) => {
+                  this._getConnection(leader, (error, connection) => {
                     if (error) {
                       retryCallback(error)
                       return
                     }
-                    this[kGetApi]<DeleteRecordsRequest, DeleteRecordsResponse>('DeleteRecords', (error, api) => {
+                    this._getApi<DeleteRecordsRequest, DeleteRecordsResponse>('DeleteRecords', (error, api) => {
                       if (error) {
                         retryCallback(error)
                         return
                       }
 
-                      api!(connection!, requests, this[kOptions].timeout!, retryCallback)
+                      api!(connection!, requests, this._options.timeout!, retryCallback)
                     })
                   })
                 },
@@ -2548,10 +2535,10 @@ export class Admin extends Base<AdminOptions> {
   }
 
   #listOffsets (options: AdminListOffsetsOptions, callback: CallbackWithPromise<ListedOffsetsTopic[]>): void {
-    this[kPerformWithRetry](
+    this._performWithRetry(
       'listOffsets',
       retryCallback => {
-        this[kMetadata]({ topics: options.topics.map(topic => topic.name), forceUpdate: true }, (error, metadata) => {
+        this._metadata({ topics: options.topics.map(topic => topic.name), forceUpdate: true }, (error, metadata) => {
           if (error) {
             // Metadata request already retried some times so no retry again
             callback(error)
@@ -2602,15 +2589,15 @@ export class Admin extends Base<AdminOptions> {
             'Listing offsets failed.',
             requests,
             ([leader, requests], concurrentCallback: Callback<ListOffsetsResponse>) => {
-              this[kPerformWithRetry](
+              this._performWithRetry(
                 'listOffsets',
                 retryCallback => {
-                  this[kGetConnection](leader, (error, connection) => {
+                  this._getConnection(leader, (error, connection) => {
                     if (error) {
                       retryCallback(error)
                       return
                     }
-                    this[kGetApi]<ListOffsetsRequest, ListOffsetsResponse>('ListOffsets', (error, api) => {
+                    this._getApi<ListOffsetsRequest, ListOffsetsResponse>('ListOffsets', (error, api) => {
                       if (error) {
                         retryCallback(error)
                         return

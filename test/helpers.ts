@@ -13,7 +13,6 @@ import {
 import { type TestContext } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Admin, type AdminOptions } from '../src/clients/admin/index.ts'
-import { kGetApi, kMetadata } from '../src/clients/base/base.ts'
 import {
   Base,
   type BaseOptions,
@@ -228,7 +227,7 @@ export function mockMetadata (
   returnValue?: unknown,
   fn?: (original: (...args: any[]) => void, ...args: any[]) => boolean | void
 ) {
-  mockMethod(client, kMetadata, callToMock, errorToMock, returnValue, fn)
+  mockMethod(client, '_metadata', callToMock, errorToMock, returnValue, fn)
 }
 
 export function mockConnectionAPI (
@@ -380,9 +379,9 @@ export function mockUnavailableAPI (
   api: string | ((api: string) => boolean),
   fn: boolean | (() => boolean) = true
 ): void {
-  const original = target[kGetApi].bind(target)
+  const original = target._getApi.bind(target)
 
-  target[kGetApi] = function (name: string, callback: Callback<unknown>) {
+  target._getApi = function (name: string, callback: Callback<unknown>) {
     const shouldMock = typeof api === 'function' ? api(name) : name === api
 
     if (shouldMock) {
@@ -391,7 +390,7 @@ export function mockUnavailableAPI (
       const shouldRestore = typeof fn === 'function' ? fn() : fn
 
       if (shouldRestore) {
-        target[kGetApi] = original
+        target._getApi = original
       }
 
       return

@@ -11,7 +11,6 @@ import {
   MessagesStreamModes,
   stringDeserializer
 } from '../../../src/index.ts'
-import { kRefreshOffsetsAndFetch } from '../../../src/symbols.ts'
 import { createConsumer, createProducer, createTopic, mockMethod, retry, waitFor } from '../../helpers.ts'
 
 /*
@@ -227,7 +226,7 @@ test('should drop a suspended response when the offsets are refreshed', async t 
       await message.commit()
 
       // Simulates a rebalance: the retained records must be discarded and fetched again from the commit
-      stream[kRefreshOffsetsAndFetch]()
+      stream._refreshOffsetsAndFetch()
     }
 
     if (offsets.length > 50 && message.offset === 50n) {

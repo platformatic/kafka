@@ -1,6 +1,5 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert'
 import { test, type TestContext } from 'node:test'
-import { kGetApi, kGetBootstrapConnection, kGetConnection, kMetadata } from '../../../src/clients/base/base.ts'
 import type { ClusterMetadata } from '../../../src/clients/base/types.ts'
 import {
   type ClientDiagnosticEvent,
@@ -78,22 +77,22 @@ function createHarness (t: TestContext, options: Partial<ProducerOptions<Buffer,
     onApi: () => {}
   }
 
-  mockMethod(producer, kMetadata, () => true, null, undefined, (_, ...args) => {
+  mockMethod(producer, '_metadata', () => true, null, undefined, (_, ...args) => {
     args.at(-1)(null, createMetadata())
     return true
   })
 
-  mockMethod(producer, kGetConnection, () => true, null, undefined, (_, ...args) => {
+  mockMethod(producer, '_getConnection', () => true, null, undefined, (_, ...args) => {
     harness.connect(args.at(-1))
     return true
   })
 
-  mockMethod(producer, kGetBootstrapConnection, () => true, null, undefined, (_, callback) => {
+  mockMethod(producer, '_getBootstrapConnection', () => true, null, undefined, (_, callback) => {
     callback(null, {} as Connection)
     return true
   })
 
-  mockMethod(producer, kGetApi, () => true, null, undefined, (_, name, callback) => {
+  mockMethod(producer, '_getApi', () => true, null, undefined, (_, name, callback) => {
     if (name === 'InitProducerId') {
       harness.producerIds++
 

@@ -1,6 +1,5 @@
 import { deepStrictEqual, rejects, strictEqual } from 'node:assert'
 import { test } from 'node:test'
-import { kGetApi, kGetBootstrapConnection, kGetConnection, kMetadata } from '../../../src/clients/base/base.ts'
 import { ProtocolError, ResponseError } from '../../../src/index.ts'
 import { createConsumer, mockMethod } from '../../helpers.ts'
 
@@ -52,7 +51,7 @@ for (const apiId of ['ILLEGAL_GENERATION', 'UNKNOWN_MEMBER_ID', 'REBALANCE_IN_PR
         // Mock only network-facing operations so commits use the real coordinator and retry paths.
         mockMethod(
           consumer,
-          kGetBootstrapConnection,
+          '_getBootstrapConnection',
           () => true,
           null,
           null,
@@ -63,7 +62,7 @@ for (const apiId of ['ILLEGAL_GENERATION', 'UNKNOWN_MEMBER_ID', 'REBALANCE_IN_PR
         )
         mockMethod(
           consumer,
-          kGetConnection,
+          '_getConnection',
           () => true,
           null,
           null,
@@ -74,7 +73,7 @@ for (const apiId of ['ILLEGAL_GENERATION', 'UNKNOWN_MEMBER_ID', 'REBALANCE_IN_PR
         )
         mockMethod(
           consumer,
-          kMetadata,
+          '_metadata',
           () => true,
           null,
           null,
@@ -85,7 +84,7 @@ for (const apiId of ['ILLEGAL_GENERATION', 'UNKNOWN_MEMBER_ID', 'REBALANCE_IN_PR
         )
         mockMethod(
           consumer,
-          kGetApi,
+          '_getApi',
           () => true,
           null,
           null,

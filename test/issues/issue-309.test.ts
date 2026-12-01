@@ -4,12 +4,6 @@ import { deepStrictEqual, rejects, strictEqual } from 'node:assert'
 import { test } from 'node:test'
 import type { Callback } from '../../src/apis/definitions.ts'
 import type { ProduceResponse } from '../../src/apis/producer/produce-v11.ts'
-import {
-  kGetApi,
-  kGetBootstrapConnection,
-  kGetConnection,
-  kMetadata
-} from '../../src/clients/base/base.ts'
 import type { ClusterMetadata } from '../../src/clients/base/types.ts'
 import type { CreateRecordsBatchOptions, MessageRecord } from '../../src/protocol/records.ts'
 import { type Connection, type Producer, ProtocolError } from '../../src/index.ts'
@@ -72,17 +66,17 @@ function createProduceResponse (topic: string, partition: number, offset: bigint
 function mockProducerNetwork (producer: Producer, topic: string): void {
   const connection = {} as Connection
 
-  mockMethod(producer, kMetadata, () => true, null, undefined, (_original, _options, callback) => {
+  mockMethod(producer, '_metadata', () => true, null, undefined, (_original, _options, callback) => {
     callback(null, createMetadata(topic))
     return true
   })
 
-  mockMethod(producer, kGetConnection, () => true, null, undefined, (_original, _broker, callback) => {
+  mockMethod(producer, '_getConnection', () => true, null, undefined, (_original, _broker, callback) => {
     callback(null, connection)
     return true
   })
 
-  mockMethod(producer, kGetBootstrapConnection, () => true, null, undefined, (_original, callback) => {
+  mockMethod(producer, '_getBootstrapConnection', () => true, null, undefined, (_original, callback) => {
     callback(null, connection)
     return true
   })
@@ -94,7 +88,7 @@ function mockProducerApis (
   produceApi: ProduceApi,
   version: number = 3
 ): void {
-  mockMethod(producer, kGetApi, () => true, null, undefined, (original, name, callback) => {
+  mockMethod(producer, '_getApi', () => true, null, undefined, (original, name, callback) => {
     if (name === 'InitProducerId') {
       const api = (
         _connection: Connection,

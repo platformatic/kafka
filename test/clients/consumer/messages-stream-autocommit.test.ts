@@ -2,9 +2,7 @@ import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
 import { ProtocolError } from '../../../src/errors.ts'
-import { kCreateConnectionPool, kPrometheus } from '../../../src/clients/base/base.ts'
 import { MessagesStream, MessagesStreamFallbackModes, MessagesStreamModes } from '../../../src/index.ts'
-import { kAutocommit, kGetFetchNode } from '../../../src/symbols.ts'
 import { mockMethod } from '../../helpers.ts'
 
 function createFakeConsumer (active: boolean) {
@@ -16,11 +14,11 @@ function createFakeConsumer (active: boolean) {
   consumer.memberId = 'test-member'
   consumer.generationId = 1
   consumer.coordinatorId = 1
-  consumer[kGetFetchNode] = (metadata: any, topic: string, partition: number) => {
+  consumer._getFetchNode = (metadata: any, topic: string, partition: number) => {
     return metadata.topics.get(topic).partitions[partition].leader
   }
-  consumer[kPrometheus] = undefined
-  consumer[kCreateConnectionPool] = () => {
+  consumer._prometheus = undefined
+  consumer._createConnectionPool = () => {
     return { close (callback: (error: Error | null) => void) { callback(null) } }
   }
   consumer.metadata = (_: object, callback: (error: null, metadata: unknown) => void) => {
@@ -53,13 +51,13 @@ function createStream (consumer: any) {
   })
 }
 
-test('kAutocommit skips committing while the consumer is not active (mid-rebalance)', () => {
+test('_autocommit skips committing while the consumer is not active (mid-rebalance)', () => {
   const consumer = createFakeConsumer(false)
   const stream = createStream(consumer)
 
   stream.offsetsToCommit.set('test-topic:0', { topic: 'test-topic', partition: 0, offset: 5n, leaderEpoch: 0 })
 
-  stream[kAutocommit]()
+  stream._autocommit()
 
   ok(!consumer.commitCalls, 'commit must not be attempted while the consumer is not active')
   // The pending offset must remain queued so it is committed once the consumer becomes active again.
@@ -68,13 +66,13 @@ test('kAutocommit skips committing while the consumer is not active (mid-rebalan
   stream.destroy()
 })
 
-test('kAutocommit flushes offsets queued during a rebalance once the group join completes', () => {
+test('_autocommit flushes offsets queued during a rebalance once the group join completes', () => {
   const consumer = createFakeConsumer(false)
   const stream = createStream(consumer)
 
   stream.offsetsToCommit.set('test-topic:0', { topic: 'test-topic', partition: 0, offset: 5n, leaderEpoch: 0 })
 
-  stream[kAutocommit]()
+  stream._autocommit()
   ok(!consumer.commitCalls, 'commit must not be attempted while the consumer is not active')
 
   // With autocommit disabled there is no periodic timer to retry this offset: without a
@@ -88,13 +86,13 @@ test('kAutocommit flushes offsets queued during a rebalance once the group join 
   stream.destroy()
 })
 
-test('kAutocommit commits normally once the consumer is active again', () => {
+test('_autocommit commits normally once the consumer is active again', () => {
   const consumer = createFakeConsumer(true)
   const stream = createStream(consumer)
 
   stream.offsetsToCommit.set('test-topic:0', { topic: 'test-topic', partition: 0, offset: 5n, leaderEpoch: 0 })
 
-  stream[kAutocommit]()
+  stream._autocommit()
 
   ok(consumer.commitCalls === 1, 'commit must be attempted once the consumer is active')
   deepStrictEqual(stream.offsetsToCommit.size, 0)
@@ -102,7 +100,7 @@ test('kAutocommit commits normally once the consumer is active again', () => {
   stream.destroy()
 })
 
-test('kAutocommit keeps offsets queued after a transient commit error', () => {
+test('_autocommit keeps offsets queued after a transient commit error', () => {
   const consumer = createFakeConsumer(true)
   const error = new ProtocolError('NOT_COORDINATOR', null, {}, {})
   mockMethod(consumer, 'commit', 1, error)
@@ -110,13 +108,13 @@ test('kAutocommit keeps offsets queued after a transient commit error', () => {
   const offset = { topic: 'test-topic', partition: 0, offset: 5n, leaderEpoch: 0 }
   stream.offsetsToCommit.set('test-topic:0', offset)
 
-  stream[kAutocommit]()
+  stream._autocommit()
 
   deepStrictEqual(stream.offsetsToCommit.get('test-topic:0'), offset)
   stream.destroy()
 })
 
-test('kAutocommit does not overlap an in-flight commit', () => {
+test('_autocommit does not overlap an in-flight commit', () => {
   const consumer = createFakeConsumer(true)
   let commitCallback!: (error: Error | null) => void
   let commitCalls = 0
@@ -128,9 +126,9 @@ test('kAutocommit does not overlap an in-flight commit', () => {
   const stream = createStream(consumer)
   stream.offsetsToCommit.set('test-topic:0', { topic: 'test-topic', partition: 0, offset: 5n, leaderEpoch: 0 })
 
-  stream[kAutocommit]()
+  stream._autocommit()
   stream.offsetsToCommit.set('test-topic:0', { topic: 'test-topic', partition: 0, offset: 6n, leaderEpoch: 0 })
-  stream[kAutocommit]()
+  stream._autocommit()
 
   strictEqual(commitCalls, 1)
   commitCallback(null)
@@ -143,7 +141,7 @@ test('kAutocommit does not overlap an in-flight commit', () => {
   stream.destroy()
 })
 
-test('kAutocommit with a callback also commits offsets queued while a commit was in flight', () => {
+test('_autocommit with a callback also commits offsets queued while a commit was in flight', () => {
   const consumer = createFakeConsumer(true)
   const commits: Array<{ offsets: Array<{ offset: bigint }>; callback: (error: Error | null) => void }> = []
   mockMethod(consumer, 'commit', () => true, undefined, undefined, (_original, ...args) => {
@@ -152,13 +150,13 @@ test('kAutocommit with a callback also commits offsets queued while a commit was
   })
   const stream = createStream(consumer)
   stream.offsetsToCommit.set('test-topic:0', { topic: 'test-topic', partition: 0, offset: 5n, leaderEpoch: 0 })
-  stream[kAutocommit]()
+  stream._autocommit()
 
   // A cooperative rebalance starts while that commit is in flight, after offset 6 was queued
   consumer.isActive = () => false
   stream.offsetsToCommit.set('test-topic:0', { topic: 'test-topic', partition: 0, offset: 6n, leaderEpoch: 0 })
   let flushed = false
-  stream[kAutocommit](error => {
+  stream._autocommit(error => {
     strictEqual(error, null)
     flushed = true
   })
@@ -174,7 +172,7 @@ test('kAutocommit with a callback also commits offsets queued while a commit was
   stream.destroy()
 })
 
-test('ILLEGAL_GENERATION ProtocolError has needsRejoin: true so kAutocommit destroys the stream', () => {
+test('ILLEGAL_GENERATION ProtocolError has needsRejoin: true so _autocommit destroys the stream', () => {
   const error = new ProtocolError('ILLEGAL_GENERATION', null, {}, {})
   ok(error.needsRejoin, 'ILLEGAL_GENERATION requires a group rejoin')
 })
@@ -189,12 +187,12 @@ test('REBALANCE_IN_PROGRESS ProtocolError has needsRejoin: true', () => {
   ok(error.needsRejoin)
 })
 
-test('COORDINATOR_LOAD_IN_PROGRESS ProtocolError has needsRejoin: false — kAutocommit must not destroy the stream', () => {
+test('COORDINATOR_LOAD_IN_PROGRESS ProtocolError has needsRejoin: false — _autocommit must not destroy the stream', () => {
   const error = new ProtocolError('COORDINATOR_LOAD_IN_PROGRESS', null, {}, {})
   ok(!error.needsRejoin, 'transient coordinator error must not trigger stream destruction')
 })
 
-test('NOT_COORDINATOR ProtocolError has needsRejoin: false — kAutocommit must not destroy the stream', () => {
+test('NOT_COORDINATOR ProtocolError has needsRejoin: false — _autocommit must not destroy the stream', () => {
   const error = new ProtocolError('NOT_COORDINATOR', null, {}, {})
   ok(!error.needsRejoin, 'NOT_COORDINATOR is a transient routing error, not a rejoin signal')
 })

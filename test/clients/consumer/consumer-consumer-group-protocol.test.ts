@@ -2,7 +2,6 @@ import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { test, type TestContext } from 'node:test'
-import { kClosed, kConnections, kMetadata } from '../../../src/clients/base/base.ts'
 import { consumerGroupHeartbeatV0, offsetCommitV9 } from '../../../src/apis/index.ts'
 import {
   MultipleErrors,
@@ -158,7 +157,7 @@ test(
     const topic = await createTopic(t, true, 1)
     const consumer = createConsumer(t, { groupProtocol: 'consumer', maxWaitTime: 100 })
     let explicitEmpty = false
-    mockAPI(consumer[kConnections], consumerGroupHeartbeatV0.api.key, null, null, (
+    mockAPI(consumer._connections, consumerGroupHeartbeatV0.api.key, null, null, (
       originalSend,
       apiKey,
       apiVersion,
@@ -250,7 +249,7 @@ test('OffsetCommit UNKNOWN_MEMBER_ID should preserve the member ID', skipConsume
   // The retry after the rejoin only commits partitions which are still assigned
   await waitFor(() => deepStrictEqual(consumer.assignments, [{ topic, partitions: [0] }]))
 
-  mockAPI(consumer[kConnections], offsetCommitV9.api.key, new ProtocolError('UNKNOWN_MEMBER_ID'))
+  mockAPI(consumer._connections, offsetCommitV9.api.key, new ProtocolError('UNKNOWN_MEMBER_ID'))
   await consumer.commit({ offsets: [{ topic, partition: 0, offset: 1n, leaderEpoch: -1 }] })
   strictEqual(consumer.memberId, memberId)
 })
@@ -264,7 +263,7 @@ test('consumer should handle fenced member epoch error', skipConsumerGroupProtoc
   const heartbeatError = once(consumer, 'consumer:heartbeat:error')
 
   mockAPI(
-    consumer[kConnections],
+    consumer._connections,
     consumerGroupHeartbeatV0.api.key,
     new ResponseError(
       consumerGroupHeartbeatV0.api.key,
@@ -307,9 +306,9 @@ test('#consumerGroupHeartbeat should ignore response when closed ', skipConsumer
   const consumer = createConsumer(t, { groupProtocol: 'consumer', maxWaitTime: 100 })
   const topic = await createTopic(t, true, 1)
   const stream = await consumer.consume({ topics: [topic] })
-  consumer[kClosed] = true
+  consumer._closed = true
   await once(consumer, 'consumer:heartbeat:end')
-  consumer[kClosed] = false
+  consumer._closed = false
   await stream.close()
 })
 
@@ -317,7 +316,7 @@ test('#consumerGroupHeartbeat should timeout and schedule another heartbeat', sk
   const consumer = createConsumer(t, { groupProtocol: 'consumer', maxWaitTime: 100 })
   const topic = await createTopic(t, true, 1)
   const stream = await consumer.consume({ topics: [topic] })
-  mockAPI(consumer[kConnections], consumerGroupHeartbeatV0.api.key, null, null, (
+  mockAPI(consumer._connections, consumerGroupHeartbeatV0.api.key, null, null, (
     _originalSend,
     _apiKey,
     _apiVersion,
@@ -375,7 +374,7 @@ test(
     })
 
     // Fail a single heartbeat, then let the following ones succeed
-    mockAPI(consumer[kConnections], consumerGroupHeartbeatV0.api.key, null, null, (...args) => {
+    mockAPI(consumer._connections, consumerGroupHeartbeatV0.api.key, null, null, (...args) => {
       const callback = args.at(-1) as (error: Error | null, response: null) => void
       callback(new TimeoutError('Request timed out'), null)
       return false
@@ -408,7 +407,7 @@ test('#updateAssignments should handle metadata error', skipConsumerGroupProtoco
   // 'consumer:heartbeat:start' listener instead leaves it live across the whole request/response
   // round trip, where the stream's own metadata calls can consume it and destroy the stream with the
   // mocked error - which surfaced as an uncaught exception under load. See #341.
-  mockAPI(consumer[kConnections], consumerGroupHeartbeatV0.api.key, null, null, (
+  mockAPI(consumer._connections, consumerGroupHeartbeatV0.api.key, null, null, (
     originalSend,
     apiKey,
     apiVersion,
@@ -431,7 +430,7 @@ test('#updateAssignments should handle metadata error', skipConsumerGroupProtoco
           return
         }
 
-        const originalMetadata = consumer[kMetadata]
+        const originalMetadata = consumer._metadata
 
         mockMetadata(consumer, 1, undefined, undefined, (_original, ...args: unknown[]) => {
           // A prior heartbeat may already have confirmed an empty assignment. The metadata
@@ -450,7 +449,7 @@ test('#updateAssignments should handle metadata error', skipConsumerGroupProtoco
         try {
           callback(error, response)
         } finally {
-          consumer[kMetadata] = originalMetadata
+          consumer._metadata = originalMetadata
         }
       }
     )

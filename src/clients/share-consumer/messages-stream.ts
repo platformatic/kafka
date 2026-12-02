@@ -17,6 +17,7 @@ import {
 } from '../../apis/consumer/share-fetch-v2.ts'
 import { ShareAcknowledgeTypes, ShareAcquireModes } from '../../apis/enumerations.ts'
 import { findErrorBy, type GenericError, MultipleErrors, ProtocolError, UserError } from '../../errors.ts'
+import { protocolErrors } from '../../protocol/errors.ts'
 import { type Callback } from '../../apis/definitions.ts'
 import { type ConnectionPool } from '../../network/connection-pool.ts'
 import { type Broker } from '../../network/connection.ts'
@@ -110,6 +111,11 @@ interface BufferedRecord {
   nodeId: number
   partition: SharePartition
   offset: bigint
+}
+
+// A record which the application has to acknowledge before its acquisition lock expires
+interface UnacknowledgedRecord extends BufferedRecord {
+  expiresAt: number
 }
 
 type ShareFetchRequestArguments = unknown[]
@@ -223,8 +229,11 @@ export class ShareMessagesStream<
   // In the implicit acknowledgement mode, the records pushed to the stream which may still be in its buffer, in the
   // order they were pushed
   #buffered: BufferedRecord[]
-  // In the explicit acknowledgement mode, the records pushed to the stream until the application acknowledges them
-  #unacknowledged: Map<ShareMessage<Key, Value, HeaderKey, HeaderValue>, BufferedRecord>
+  // In the explicit acknowledgement mode, the records pushed to the stream until the application acknowledges them or
+  // their acquisition lock expires, in the order they were acquired
+  #unacknowledged: Map<ShareMessage<Key, Value, HeaderKey, HeaderValue>, UnacknowledgedRecord>
+  // The messages whose acquisition lock expired before the application acknowledged them
+  #expired: WeakMap<ShareMessage<Key, Value, HeaderKey, HeaderValue>, UnacknowledgedRecord>
   // A session is only closed once none of its records is buffered or unacknowledged, since closing it releases them
   #lockedPerNode: Map<number, number>
   // Topics of the assignment which do not exist anymore, until the heartbeats bring a new assignment
@@ -267,6 +276,7 @@ export class ShareMessagesStream<
     this.#sessions = new Map()
     this.#buffered = []
     this.#unacknowledged = new Map()
+    this.#expired = new WeakMap()
     this.#lockedPerNode = new Map()
     this.#missingTopics = new Set()
     this.#missingTopicsAssignment = null
@@ -463,6 +473,7 @@ export class ShareMessagesStream<
 
   #sendRequests (partitionsByLeader: Map<number, Map<string, SharePartition>>): void {
     this.#acknowledgeDelivered()
+    this.#forgetExpired()
 
     for (const session of Array.from(this.#sessions.values())) {
       if (session.inflight || session.retryTimeout) {
@@ -739,6 +750,8 @@ export class ShareMessagesStream<
       session.partitions.delete(partition.key)
     }
 
+    // The broker locks the records it acquired for this response
+    const expiresAt = Date.now() + response!.acquisitionLockTimeoutMs
     let canPush = true
     const partitionErrors: Error[] = []
 
@@ -765,7 +778,7 @@ export class ShareMessagesStream<
           continue
         }
 
-        canPush = this.#pushRecords(session, partition, partitionResponse) && canPush
+        canPush = this.#pushRecords(session, partition, partitionResponse, expiresAt) && canPush
 
         if (this.#closing || this.destroyed) {
           return
@@ -854,7 +867,12 @@ export class ShareMessagesStream<
     return true
   }
 
-  #pushRecords (session: ShareSession, partition: SharePartition, response: ShareFetchResponsePartition): boolean {
+  #pushRecords (
+    session: ShareSession,
+    partition: SharePartition,
+    response: ShareFetchResponsePartition,
+    expiresAt: number
+  ): boolean {
     const acquired = response.acquiredRecords
 
     if (!acquired.length) {
@@ -914,7 +932,7 @@ export class ShareMessagesStream<
 
         // Tracked before pushing, as push can hand the record to a data listener synchronously
         if (this.#explicit) {
-          this.#unacknowledged.set(message, { nodeId: session.nodeId, partition, offset })
+          this.#unacknowledged.set(message, { nodeId: session.nodeId, partition, offset, expiresAt })
         } else {
           this.#buffered.push({ nodeId: session.nodeId, partition, offset })
         }
@@ -1073,7 +1091,12 @@ export class ShareMessagesStream<
       throw new UserError(`Unsupported acknowledgement type "${type}".`)
     }
 
-    const record = this.#unacknowledged.get(message)
+    let record = this.#unacknowledged.get(message)
+
+    if (record && record.expiresAt <= Date.now()) {
+      this.#expire(message, record)
+      record = undefined
+    }
 
     if (!record) {
       // Closing the stream released the record
@@ -1081,11 +1104,44 @@ export class ShareMessagesStream<
         return
       }
 
-      throw new UserError('The message has already been acknowledged.')
+      const expired = this.#expired.get(message)
+
+      if (!expired) {
+        throw new UserError('The message has already been acknowledged.')
+      }
+
+      this.#expired.delete(message)
+      this.#acknowledgementFailed(
+        expired.partition,
+        protocolErrors.INVALID_RECORD_STATE.code,
+        'The acquisition lock of the record expired.'
+      )
+      return
     }
 
     this.#unacknowledged.delete(message)
     this.#acknowledgeRecord(record, acknowledgementType)
+  }
+
+  // The broker releases a record once its acquisition lock expires, and can deliver it again, even to this member.
+  // The record is forgotten, so that acknowledging the old message does not acknowledge the new delivery.
+  #expire (message: ShareMessage<Key, Value, HeaderKey, HeaderValue>, record: UnacknowledgedRecord): void {
+    this.#unacknowledged.delete(message)
+    this.#lockedPerNode.set(record.nodeId, this.#lockedPerNode.get(record.nodeId)! - 1)
+    this.#expired.set(message, record)
+  }
+
+  #forgetExpired (): void {
+    const now = Date.now()
+
+    // The records are in the order they were acquired, so the first one which is still locked ends the search
+    for (const [message, record] of this.#unacknowledged) {
+      if (record.expiresAt > now) {
+        return
+      }
+
+      this.#expire(message, record)
+    }
   }
 
   #acknowledgeRecord ({ nodeId, partition, offset }: BufferedRecord, type: number): void {
@@ -1096,6 +1152,7 @@ export class ShareMessagesStream<
   // The records which are buffered, or which the application did not acknowledge, are delivered again by the group
   #releaseUnacknowledged (): void {
     this.#acknowledgeDelivered()
+    this.#forgetExpired()
 
     for (const records of [this.#buffered, this.#unacknowledged.values()]) {
       for (const { nodeId, partition, offset } of records) {

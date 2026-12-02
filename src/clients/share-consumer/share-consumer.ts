@@ -399,7 +399,9 @@ export class ShareConsumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, Hea
       maxBytes: options.maxBytes ?? defaults.maxBytes,
       maxWaitTime: options.maxWaitTime ?? defaults.maxWaitTime,
       maxRecords: options.maxRecords ?? defaults.maxRecords,
-      highWaterMark: options.highWaterMark ?? defaults.highWaterMark
+      highWaterMark: options.highWaterMark ?? defaults.highWaterMark,
+      acknowledgementMode: options.acknowledgementMode ?? defaults.acknowledgementMode,
+      onDeserializationError: options.onDeserializationError ?? defaults.onDeserializationError
     })
 
     this.#stream = stream

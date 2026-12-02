@@ -106,6 +106,24 @@ jobs:
           RELEASE_VERSION: ${{ steps.bump.outputs.version }}
         run: |
           pnpx @matteo.collina/release-notes -t "v$RELEASE_VERSION" -r kafka -o platformatic -d ${{ github.event.inputs.prerelease == 'true' && '-p' || '' }} -c "$(git rev-parse HEAD)"
+      - name: Complete release notes for maintenance branches
+        if: ${{ github.ref_name != 'main' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          # GitHub omits direct cherry-picks because they have no associated PR.
+          notes=$(gh release view "v$RELEASE_VERSION" --repo "$GITHUB_REPOSITORY" --json body --jq .body)
+          range=$(sed -n 's|^\*\*Full Changelog\*\*: .*/compare/||p' <<< "$notes")
+          if [[ "$range" == *"...v$RELEASE_VERSION" ]] && ! grep -qE '^[*-] ' <<< "$notes"; then
+            changes=$(gh api --paginate \
+              "repos/$GITHUB_REPOSITORY/compare/$range?per_page=100" \
+              --jq '.commits[].commit.message | split("\n")[0] | select(startswith("chore: Bumped v") | not) | "* " + .')
+            if [ -n "$changes" ]; then
+              printf "## What's Changed\n%s\n\n%s\n" "$changes" "$notes" |
+                gh release edit "v$RELEASE_VERSION" --repo "$GITHUB_REPOSITORY" --notes-file -
+            fi
+          fi
       - name: Attach regression summary
         if: ${{ inputs.skip_regression != true }}
         env:

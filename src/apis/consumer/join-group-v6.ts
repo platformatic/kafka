@@ -51,7 +51,7 @@ export function createRequest (
   protocols: JoinGroupRequestProtocol[],
   _reason?: NullableString
 ): Writer {
-  return Writer.create()
+  const writer = Writer.create()
     .appendString(groupId)
     .appendInt32(sessionTimeoutMs)
     .appendInt32(rebalanceTimeoutMs)
@@ -63,6 +63,10 @@ export function createRequest (
       w.appendTaggedFields()
     }, true, false)
     .appendTaggedFields()
+
+  writer.context.brokerWait = rebalanceTimeoutMs
+
+  return writer
 }
 
 /*

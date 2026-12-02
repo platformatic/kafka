@@ -5,7 +5,7 @@ import { defineValidator, type OptionsValidator } from '../../ajv.ts'
 import { shareConsumerOptionsSchema, shareGroupOptionsSchema, shareConsumeOptionsSchema } from './options.ts'
 
 export const shareConsumerOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate58, () => shareConsumerOptionsSchema);
-const schema69 = {"type":"object","properties":{"groupId":{"type":"string","pattern":"^\\S+$"},"context":true,"leaveGroupTimeout":{"type":"number","minimum":0},"deserializers":{"type":"object","properties":{"key":{"function":true},"value":{"function":true},"headerKey":{"function":true},"headerValue":{"function":true}},"additionalProperties":false},"minBytes":{"type":"integer","minimum":0},"maxBytes":{"type":"integer","minimum":0},"maxWaitTime":{"type":"integer","minimum":0},"maxRecords":{"type":"integer","minimum":1},"highWaterMark":{"type":"integer","minimum":1}},"required":["groupId"],"additionalProperties":true};
+const schema69 = {"type":"object","properties":{"groupId":{"type":"string","pattern":"^\\S+$"},"context":true,"leaveGroupTimeout":{"type":"number","minimum":0},"deserializers":{"type":"object","properties":{"key":{"function":true},"value":{"function":true},"headerKey":{"function":true},"headerValue":{"function":true}},"additionalProperties":false},"minBytes":{"type":"integer","minimum":0},"maxBytes":{"type":"integer","minimum":0},"maxWaitTime":{"type":"integer","minimum":0},"maxRecords":{"type":"integer","minimum":1},"highWaterMark":{"type":"integer","minimum":1},"acknowledgementMode":{"type":"string","enum":["implicit","explicit"]},"onDeserializationError":{"function":true}},"required":["groupId"],"additionalProperties":true};
 const pattern4 = new RegExp("^\\S+$", "u");
 
 function validate58(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
@@ -279,14 +279,49 @@ errors++;
 }
 }
 }
-}
-else {
-const err21 = {instancePath,schemaPath:"#/type",keyword:"type",params:{type: "object"},message:"must be object"};
+if(data.acknowledgementMode !== undefined){
+let data12 = data.acknowledgementMode;
+if(typeof data12 !== "string"){
+const err21 = {instancePath:instancePath+"/acknowledgementMode",schemaPath:"#/properties/acknowledgementMode/type",keyword:"type",params:{type: "string"},message:"must be string"};
 if(vErrors === null){
 vErrors = [err21];
 }
 else {
 vErrors.push(err21);
+}
+errors++;
+}
+if(!((data12 === "implicit") || (data12 === "explicit"))){
+const err22 = {instancePath:instancePath+"/acknowledgementMode",schemaPath:"#/properties/acknowledgementMode/enum",keyword:"enum",params:{allowedValues: schema69.properties.acknowledgementMode.enum},message:"must be equal to one of the allowed values"};
+if(vErrors === null){
+vErrors = [err22];
+}
+else {
+vErrors.push(err22);
+}
+errors++;
+}
+}
+if(data.onDeserializationError !== undefined){
+if(typeof data.onDeserializationError !== "function"){
+const err23 = {instancePath:instancePath+"/onDeserializationError",schemaPath:"#/properties/onDeserializationError/function",keyword:"function",params:{},message:"must be function"};
+if(vErrors === null){
+vErrors = [err23];
+}
+else {
+vErrors.push(err23);
+}
+errors++;
+}
+}
+}
+else {
+const err24 = {instancePath,schemaPath:"#/type",keyword:"type",params:{type: "object"},message:"must be object"};
+if(vErrors === null){
+vErrors = [err24];
+}
+else {
+vErrors.push(err24);
 }
 errors++;
 }
@@ -399,7 +434,8 @@ return errors === 0;
 validate59.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
 export const shareConsumeOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate60, () => shareConsumeOptionsSchema);
-const schema71 = {"type":"object","properties":{"topics":{"type":"array","items":{"type":"string","pattern":"^\\S+$"},"minItems":1},"deserializers":{"type":"object","properties":{"key":{"function":true},"value":{"function":true},"headerKey":{"function":true},"headerValue":{"function":true}},"additionalProperties":false},"minBytes":{"type":"integer","minimum":0},"maxBytes":{"type":"integer","minimum":0},"maxWaitTime":{"type":"integer","minimum":0},"maxRecords":{"type":"integer","minimum":1},"highWaterMark":{"type":"integer","minimum":1}},"required":["topics"],"additionalProperties":false};
+const schema71 = {"type":"object","properties":{"topics":{"type":"array","items":{"type":"string","pattern":"^\\S+$"},"minItems":1},"deserializers":{"type":"object","properties":{"key":{"function":true},"value":{"function":true},"headerKey":{"function":true},"headerValue":{"function":true}},"additionalProperties":false},"minBytes":{"type":"integer","minimum":0},"maxBytes":{"type":"integer","minimum":0},"maxWaitTime":{"type":"integer","minimum":0},"maxRecords":{"type":"integer","minimum":1},"highWaterMark":{"type":"integer","minimum":1},"acknowledgementMode":{"type":"string","enum":["implicit","explicit"]},"onDeserializationError":{"function":true}},"required":["topics"],"additionalProperties":false};
+const func1 = Object.prototype.hasOwnProperty;
 
 function validate60(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
@@ -423,7 +459,7 @@ vErrors.push(err0);
 errors++;
 }
 for(const key0 in data){
-if(!(((((((key0 === "topics") || (key0 === "deserializers")) || (key0 === "minBytes")) || (key0 === "maxBytes")) || (key0 === "maxWaitTime")) || (key0 === "maxRecords")) || (key0 === "highWaterMark"))){
+if(!(func1.call(schema71.properties, key0))){
 const err1 = {instancePath,schemaPath:"#/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key0},message:"must NOT have additional properties"};
 if(vErrors === null){
 vErrors = [err1];
@@ -685,14 +721,49 @@ errors++;
 }
 }
 }
-}
-else {
-const err22 = {instancePath,schemaPath:"#/type",keyword:"type",params:{type: "object"},message:"must be object"};
+if(data.acknowledgementMode !== undefined){
+let data12 = data.acknowledgementMode;
+if(typeof data12 !== "string"){
+const err22 = {instancePath:instancePath+"/acknowledgementMode",schemaPath:"#/properties/acknowledgementMode/type",keyword:"type",params:{type: "string"},message:"must be string"};
 if(vErrors === null){
 vErrors = [err22];
 }
 else {
 vErrors.push(err22);
+}
+errors++;
+}
+if(!((data12 === "implicit") || (data12 === "explicit"))){
+const err23 = {instancePath:instancePath+"/acknowledgementMode",schemaPath:"#/properties/acknowledgementMode/enum",keyword:"enum",params:{allowedValues: schema71.properties.acknowledgementMode.enum},message:"must be equal to one of the allowed values"};
+if(vErrors === null){
+vErrors = [err23];
+}
+else {
+vErrors.push(err23);
+}
+errors++;
+}
+}
+if(data.onDeserializationError !== undefined){
+if(typeof data.onDeserializationError !== "function"){
+const err24 = {instancePath:instancePath+"/onDeserializationError",schemaPath:"#/properties/onDeserializationError/function",keyword:"function",params:{},message:"must be function"};
+if(vErrors === null){
+vErrors = [err24];
+}
+else {
+vErrors.push(err24);
+}
+errors++;
+}
+}
+}
+else {
+const err25 = {instancePath,schemaPath:"#/type",keyword:"type",params:{type: "object"},message:"must be object"};
+if(vErrors === null){
+vErrors = [err25];
+}
+else {
+vErrors.push(err25);
 }
 errors++;
 }

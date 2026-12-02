@@ -4,7 +4,7 @@ Client for share groups ([KIP-932](https://cwiki.apache.org/confluence/display/K
 
 The members of a share group read the same partitions together: the coordinator can assign a partition to more than one member, and each record is acknowledged on its own instead of committing an offset. A share group gives no ordering guarantees.
 
-The records are acknowledged implicitly: a record is accepted once the stream hands it to the application. Explicit acknowledgements will be added later.
+By default the records are acknowledged implicitly: a record is accepted once the stream hands it to the application. With the explicit acknowledgement mode, the application acknowledges each record.
 
 The share consumer inherits from the [`Base`](./base.md) client.
 
@@ -37,14 +37,16 @@ Options:
 
 The share consumer also supports these options, which `consume` can override:
 
-| Property      | Type            | Default            | Description                                                                                                                       |
-| ------------- | --------------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| deserializers | `Deserializers` |                    | Deserializers for the keys, values and headers, as in the [`Consumer`](./consumer.md).                                            |
-| minBytes      | `number`        | `1`                | Minimum amount of data the broker should return for a fetch.                                                                      |
-| maxBytes      | `number`        | `52428800` (50 MB) | Maximum amount of data the broker should return for a fetch.                                                                      |
-| maxWaitTime   | `number`        | `5000`             | Maximum time in milliseconds the broker waits for `minBytes` of records.                                                          |
-| maxRecords    | `number`        | `500`              | Maximum number of records the broker should acquire for a fetch. The broker can return more, as it acquires whole record batches. |
-| highWaterMark | `number`        | `maxRecords`       | Number of records the stream buffers before it stops fetching.                                                                    |
+| Property               | Type                               | Default            | Description                                                                                                                                                       |
+| ---------------------- | ---------------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| deserializers          | `Deserializers`                    |                    | Deserializers for the keys, values and headers, as in the [`Consumer`](./consumer.md).                                                                            |
+| minBytes               | `number`                           | `1`                | Minimum amount of data the broker should return for a fetch.                                                                                                      |
+| maxBytes               | `number`                           | `52428800` (50 MB) | Maximum amount of data the broker should return for a fetch.                                                                                                      |
+| maxWaitTime            | `number`                           | `5000`             | Maximum time in milliseconds the broker waits for `minBytes` of records.                                                                                          |
+| maxRecords             | `number`                           | `500`              | Maximum number of records the broker should acquire for a fetch. The broker can return more, as it acquires whole record batches.                                 |
+| highWaterMark          | `number`                           | `maxRecords`       | Number of records the stream buffers before it stops fetching.                                                                                                    |
+| acknowledgementMode    | `string`                           | `implicit`         | How the records are acknowledged: `implicit` or `explicit`, as defined in the `ShareAcknowledgementModes` enumeration. See [Acknowledgements](#acknowledgements). |
+| onDeserializationError | `ShareDeserializationErrorHandler` |                    | A function called when a record cannot be deserialized. See [Records which cannot be deserialized](#records-which-cannot-be-deserialized).                        |
 
 It also supports all the constructor options of `Base`. The `clientRack` option is sent to the coordinator as the rack of the member.
 
@@ -78,9 +80,9 @@ Options:
 | -------- | ---------- | ----------------------- |
 | topics   | `string[]` | Topics to consume from. |
 
-It also supports the `deserializers`, `minBytes`, `maxBytes`, `maxWaitTime`, `maxRecords` and `highWaterMark` options of the constructor.
+It also supports the `deserializers`, `minBytes`, `maxBytes`, `maxWaitTime`, `maxRecords`, `highWaterMark`, `acknowledgementMode` and `onDeserializationError` options of the constructor.
 
-The messages have the `key`, `value`, `headers`, `headerEntries`, `topic`, `partition`, `timestamp` and `offset` properties of the messages of the [`Consumer`](./consumer.md), and a `deliveryCount` property with the number of times the record has been delivered to the group. They cannot be committed.
+The messages have the `key`, `value`, `headers`, `headerEntries`, `topic`, `partition`, `timestamp` and `offset` properties of the messages of the [`Consumer`](./consumer.md), and a `deliveryCount` property with the number of times the record has been delivered to the group. They cannot be committed, but they can be acknowledged with the explicit acknowledgement mode.
 
 ```typescript
 import { ShareConsumer, stringDeserializers } from '@platformatic/kafka'
@@ -101,23 +103,56 @@ for await (const message of stream) {
 
 #### Acknowledgements
 
-The records are acknowledged implicitly. A record is accepted once the stream hands it to the application, whether the stream is read with `for await`, a `data` listener or a pipe. The acknowledgement is sent with the next fetch to the same broker, or when the stream is closed. A fetch can wait up to `maxWaitTime` on the broker, so an acknowledgement can wait as long, and so can `close()`. When the buffer is full and the stream stops fetching, the acknowledgements are sent with each heartbeat instead.
+By default the records are acknowledged implicitly. A record is accepted once the stream hands it to the application, whether the stream is read with `for await`, a `data` listener or a pipe. An accepted record is never delivered again to any member of the group. So if the processing of a record fails, or the process crashes while handling it, the record is lost.
 
-An accepted record is never delivered again to any member of the group. So if the processing of a record fails, or the process crashes while handling it, the record is lost.
+With `acknowledgementMode: 'explicit'`, the application acknowledges each record with `message.acknowledge([type])`, where `type` is one of the `ShareAcknowledgementTypes`:
 
-The records which are still buffered in the stream when it is closed have not reached the application: they are released, so the group delivers them again. Their delivery count increases. Once it reaches the `group.share.delivery.count.limit` broker setting (5 by default), the record is archived and not delivered anymore.
+- `accept` (the default): the record was processed, and it is never delivered again.
+- `release`: the record is delivered again, to this member or to another one.
+- `reject`: the record could not be processed, and it is never delivered again.
+
+```typescript
+const stream = await consumer.consume({ topics: ['jobs'], acknowledgementMode: 'explicit' })
+
+for await (const message of stream) {
+  try {
+    await handle(message.value)
+    message.acknowledge('accept')
+  } catch {
+    message.acknowledge(message.deliveryCount < 3 ? 'release' : 'reject')
+  }
+}
+```
+
+`acknowledge` returns nothing: the errors of the broker are emitted with `share-consumer:acknowledgement:error`. It throws with the implicit acknowledgement mode, with an unknown type, and when the message was already acknowledged. Once the stream is closed it does nothing, since the record was released. A record which is never acknowledged stays locked until its acquisition lock expires, and is then delivered again, possibly to the same consumer. The stream then forgets the message: acknowledging it sends nothing, since that would acknowledge the new delivery, and emits a `share-consumer:acknowledgement:error` event with an `INVALID_RECORD_STATE` error instead.
+
+The acknowledgements are sent with the next fetch to the same broker, or when the stream is closed. A fetch can wait up to `maxWaitTime` on the broker, so an acknowledgement can wait as long, and so can `close()`. When the buffer is full and the stream stops fetching, the acknowledgements are sent with each heartbeat instead.
+
+The records which are still buffered in the stream when it is closed have not reached the application: they are released, so the group delivers them again. With the explicit acknowledgement mode, so are the records which the application did not acknowledge. Their delivery count increases. Once it reaches the `group.share.delivery.count.limit` broker setting (5 by default), the record is archived and not delivered anymore.
 
 The broker locks the records it hands to a member for the time set by the `group.share.record.lock.duration.ms` broker setting (30 seconds by default). The stream still delivers a record which waited in its buffer for longer than that, but by then the broker may already have released the record and delivered it to another member. Accepting it then fails with a `share-consumer:acknowledgement:error` event. Share groups deliver records at least once, so applications must be ready to handle the same record more than once. Use a lower `highWaterMark` or `maxRecords` when processing records takes long, and keep `maxWaitTime` well below the lock duration.
+
+#### Records which cannot be deserialized
+
+By default a record which cannot be deserialized destroys the stream with an error, and the record is released when the stream is closed. So it is delivered again until its delivery count reaches the limit.
+
+The `onDeserializationError` option is a function which decides what to do instead. It receives a `ShareDeserializationErrorContext` with the `error`, the `payloadType` which failed (`key`, `value`, `headerKey` or `headerValue`), the raw `record`, and its `topic`, `partition`, `offset`, `timestamp` and `deliveryCount`. It returns one of the `ShareDeserializationErrorActions`:
+
+- `reject`: the record is rejected and the stream goes on with the next one.
+- `release`: the record is released and the stream goes on with the next one. The group delivers it again, until its delivery count reaches the limit.
+- `fail`: the stream is destroyed with an error, as without the option. So is any other value, like the promise of an `async` function.
+
+If the function throws, the stream is destroyed with that error. It works with both acknowledgement modes.
 
 #### `ShareMessagesStream`
 
 The stream fetches from the leader of each assigned partition. It follows the assignment the share consumer receives with its heartbeats, so it waits until the coordinator sends one.
 
-Errors which can be retried are retried according to the `retries` and `retryDelay` options of the share consumer, including the errors of a single partition. Other errors, or a record which cannot be deserialized, destroy the stream with an error.
+Errors which can be retried are retried according to the `retries` and `retryDelay` options of the share consumer, including the errors of a single partition. Other errors, or a record which cannot be deserialized (unless `onDeserializationError` says otherwise), destroy the stream with an error.
 
 ##### `close([callback])`
 
-Closes the stream: the records still buffered are released and the share sessions on the brokers are closed, sending the pending acknowledgements. A `for await` loop reading the stream ends without errors.
+Closes the stream: the records still buffered, or not acknowledged with the explicit acknowledgement mode, are released and the share sessions on the brokers are closed, sending the pending acknowledgements. A `for await` loop reading the stream ends without errors.
 
 The return value is `void`.
 

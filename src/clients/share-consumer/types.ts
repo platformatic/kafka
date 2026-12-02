@@ -1,5 +1,47 @@
+import { type KafkaRecord } from '../../protocol/records.ts'
 import { type BaseOptions } from '../base/types.ts'
-import { type Deserializers } from '../serde.ts'
+import { type BeforeHookPayloadType, type Deserializers } from '../serde.ts'
+
+export const ShareAcknowledgementModes = {
+  IMPLICIT: 'implicit',
+  EXPLICIT: 'explicit'
+} as const
+
+export type ShareAcknowledgementMode = (typeof ShareAcknowledgementModes)[keyof typeof ShareAcknowledgementModes]
+export const allowedShareAcknowledgementModes = Object.values(ShareAcknowledgementModes) as ShareAcknowledgementMode[]
+
+// The acknowledgements an application can send for a message in the explicit acknowledgement mode
+export const ShareAcknowledgementTypes = {
+  ACCEPT: 'accept',
+  RELEASE: 'release',
+  REJECT: 'reject'
+} as const
+
+export type ShareAcknowledgementType = (typeof ShareAcknowledgementTypes)[keyof typeof ShareAcknowledgementTypes]
+
+export const ShareDeserializationErrorActions = {
+  FAIL: 'fail',
+  REJECT: 'reject',
+  RELEASE: 'release'
+} as const
+
+export type ShareDeserializationErrorAction =
+  (typeof ShareDeserializationErrorActions)[keyof typeof ShareDeserializationErrorActions]
+
+export interface ShareDeserializationErrorContext {
+  error: unknown
+  payloadType: BeforeHookPayloadType
+  record: KafkaRecord
+  topic: string
+  partition: number
+  offset: bigint
+  timestamp: bigint
+  deliveryCount: number
+}
+
+export type ShareDeserializationErrorHandler = (
+  context: ShareDeserializationErrorContext
+) => ShareDeserializationErrorAction
 
 export interface ShareFetchOptions<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderValue = Buffer> {
   deserializers?: Partial<Deserializers<Key, Value, HeaderKey, HeaderValue>>
@@ -8,6 +50,8 @@ export interface ShareFetchOptions<Key = Buffer, Value = Buffer, HeaderKey = Buf
   maxWaitTime?: number
   maxRecords?: number
   highWaterMark?: number
+  acknowledgementMode?: ShareAcknowledgementMode
+  onDeserializationError?: ShareDeserializationErrorHandler
 }
 
 export interface ShareConsumerOptions<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderValue = Buffer>
@@ -44,6 +88,7 @@ export interface ShareMessage<Key = Buffer, Value = Buffer, HeaderKey = Buffer, 
   timestamp: bigint
   offset: bigint
   deliveryCount: number
+  acknowledge (type?: ShareAcknowledgementType): void
   toJSON (): ShareMessageJSON<Key, Value, HeaderKey, HeaderValue>
 }
 

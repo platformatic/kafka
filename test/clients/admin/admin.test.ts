@@ -3102,18 +3102,26 @@ test('describeShareGroups should fail for a group which is not a share group', a
   }
 
   const groupId = `test-missing-share-group-${randomUUID()}`
+  const error = await admin.describeShareGroups({ groups: [groupId] }).then(
+    () => null,
+    (error: MultipleErrors) => error
+  )
 
-  await rejects(admin.describeShareGroups({ groups: [groupId] }), (error: MultipleErrors) => {
-    strictEqual(error.message, 'Describing share groups failed.')
-    const subError = error.errors[0] as ResponseError
-    ok(subError instanceof ResponseError)
-    strictEqual(subError.errors[0].apiCode, 69)
-    deepStrictEqual(
-      subError.response.groups.map(({ groupId }: { groupId: string }) => groupId),
-      [groupId]
-    )
-    return true
-  })
+  // Some brokers advertise the API but ship with share groups disabled
+  if (isUnsupportedVersion(error)) {
+    t.skip('share groups are not enabled on the broker')
+    return
+  }
+
+  ok(error instanceof MultipleErrors)
+  strictEqual(error.message, 'Describing share groups failed.')
+  const subError = error.errors[0] as ResponseError
+  ok(subError instanceof ResponseError)
+  strictEqual(subError.errors[0].apiCode, 69)
+  deepStrictEqual(
+    subError.response.groups.map(({ groupId }: { groupId: string }) => groupId),
+    [groupId]
+  )
 })
 
 test('describeShareGroups should validate options in strict mode', async t => {

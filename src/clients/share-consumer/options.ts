@@ -1,5 +1,6 @@
 import { idProperty } from '../base/options.ts'
 import { serdeProperties } from '../serde.ts'
+import { allowedShareAcknowledgementModes } from './types.ts'
 
 export const shareFetchOptionsProperties = {
   deserializers: serdeProperties,
@@ -7,7 +8,9 @@ export const shareFetchOptionsProperties = {
   maxBytes: { type: 'integer', minimum: 0 },
   maxWaitTime: { type: 'integer', minimum: 0 },
   maxRecords: { type: 'integer', minimum: 1 },
-  highWaterMark: { type: 'integer', minimum: 1 }
+  highWaterMark: { type: 'integer', minimum: 1 },
+  acknowledgementMode: { type: 'string', enum: allowedShareAcknowledgementModes },
+  onDeserializationError: { function: true }
 }
 
 export const shareConsumerOptionsSchema = {

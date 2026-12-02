@@ -1,4 +1,4 @@
-import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert'
+import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { test, type TestContext } from 'node:test'
@@ -32,11 +32,14 @@ import {
   ProtocolError,
   protocolErrors,
   ResponseError,
+  ShareAcknowledgementTypes,
   ShareAcknowledgeTypes,
   ShareConsumer,
   type ShareConsumerAcknowledgementErrorPayload,
   type ShareConsumeOptions,
   type ShareConsumerOptions,
+  type ShareDeserializationErrorContext,
+  type ShareDeserializationErrorHandler,
   type ShareMessage,
   type ShareMessagesStream,
   stringDeserializers,
@@ -48,7 +51,7 @@ import { IS_CONTROL, type RecordsBatch } from '../../../src/protocol/records.ts'
 import { isUnsupportedVersion, usableVersions } from '../../helpers/api-versions.ts'
 import { createAdmin, createProducer, createTopic, kafkaSingleBootstrapServers, waitFor } from '../../helpers.ts'
 
-const { ACCEPT, GAP, RELEASE } = ShareAcknowledgeTypes
+const { ACCEPT, GAP, REJECT, RELEASE } = ShareAcknowledgeTypes
 
 interface FetchRequest {
   broker: Broker
@@ -1502,6 +1505,26 @@ test('consume should validate the options', async t => {
     ok(error.message.includes('/options/maxWaitTime must be integer'))
     return true
   })
+  const invalidMode = { topics: ['topic'], acknowledgementMode: 'manual' } as unknown as ShareConsumeOptions<
+    string,
+    string,
+    string,
+    string
+  >
+  await rejects(consumer.consume(invalidMode), (error: Error) => {
+    ok(error.message.includes('/options/acknowledgementMode must be equal to one of the allowed values'))
+    return true
+  })
+  const invalidHandler = { topics: ['topic'], onDeserializationError: 'reject' } as unknown as ShareConsumeOptions<
+    string,
+    string,
+    string,
+    string
+  >
+  await rejects(consumer.consume(invalidHandler), (error: Error) => {
+    ok(error.message.includes('/options/onDeserializationError must be function'))
+    return true
+  })
   const unknownOption = { topics: ['topic'], unknown: true } as unknown as ShareConsumeOptions<
     string,
     string,
@@ -2187,11 +2210,456 @@ test('a deserialization failure should fail the stream', async t => {
   deepStrictEqual(acknowledgementsOf(network.acknowledgements[0]), [[0, 0n, 0n, ACCEPT]])
 })
 
-test('a share consumer should accept the records it reads and release the others on close', async t => {
+function failingDeserializers (failing: string) {
+  return {
+    value (data?: Buffer) {
+      if (data?.toString() === failing) {
+        throw new Error('Cannot deserialize.')
+      }
+
+      return data?.toString()
+    }
+  }
+}
+
+test('in explicit mode, records should only be acknowledged by the application', async t => {
+  const consumer = createShareConsumer(t)
+  const network = mockShareNetwork(consumer, {
+    fetch: scriptedFetch(
+      fetchResponse('topic-id', [partitionResponse(0, [recordsBatch(0n, ['a', 'b', 'c', 'd'])], [[0n, 3n, 1]])]),
+      null
+    )
+  })
+
+  const stream = await consumer.consume({ topics: ['topic'], acknowledgementMode: 'explicit' })
+  const [a, b, c, d] = await read(stream, 4)
+
+  // Reading the records does not accept them
+  await waitFor(() => ok(network.fetches.length >= 2))
+  deepStrictEqual(acknowledgementsOf(network.fetches[1]), [])
+
+  a.acknowledge()
+  b.acknowledge(ShareAcknowledgementTypes.RELEASE)
+  c.acknowledge('reject')
+  d.acknowledge('accept')
+
+  await waitFor(() => ok(acknowledgedOffsets(network.fetches).size === 4))
+  deepStrictEqual(
+    acknowledgedOffsets(network.fetches),
+    new Map([
+      [0n, [ACCEPT]],
+      [1n, [RELEASE]],
+      [2n, [REJECT]],
+      [3n, [ACCEPT]]
+    ])
+  )
+})
+
+test('acknowledge should fail in implicit mode', async t => {
+  const consumer = createShareConsumer(t)
+  mockShareNetwork(consumer, {
+    fetch: scriptedFetch(fetchResponse('topic-id', [partitionResponse(0, [recordsBatch(0n, ['a'])], [[0n, 0n, 1]])]))
+  })
+
+  const stream = await consumer.consume({ topics: ['topic'] })
+  const [message] = await read(stream, 1)
+
+  throws(() => message.acknowledge(), {
+    message: 'Messages can only be acknowledged with the explicit acknowledgement mode.'
+  })
+})
+
+test('acknowledge should fail with an unknown type and when the message was already acknowledged', async t => {
+  const consumer = createShareConsumer(t, { acknowledgementMode: 'explicit' })
+  const network = mockShareNetwork(consumer, {
+    fetch: scriptedFetch(fetchResponse('topic-id', [partitionResponse(0, [recordsBatch(0n, ['a'])], [[0n, 0n, 1]])]))
+  })
+
+  const stream = await consumer.consume({ topics: ['topic'] })
+  const [message] = await read(stream, 1)
+
+  throws(() => message.acknowledge('renew' as 'accept'), { message: 'Unsupported acknowledgement type "renew".' })
+  message.acknowledge('release')
+  throws(() => message.acknowledge('accept'), { message: 'The message has already been acknowledged.' })
+
+  await stream.close()
+  deepStrictEqual(acknowledgedOffsets([...network.fetches, ...network.acknowledgements]), new Map([[0n, [RELEASE]]]))
+})
+
+test('in explicit mode, close should release the records which were not acknowledged', async t => {
+  const consumer = createShareConsumer(t)
+  const network = mockShareNetwork(consumer, {
+    fetch: scriptedFetch(
+      fetchResponse('topic-id', [partitionResponse(0, [recordsBatch(0n, ['a', 'b', 'c'])], [[0n, 2n, 1]])]),
+      null
+    )
+  })
+
+  const stream = await consumer.consume({ topics: ['topic'], acknowledgementMode: 'explicit' })
+  const [a, b] = await read(stream, 2)
+  a.acknowledge()
+
+  // b was read but not acknowledged, c is still buffered
+  await stream.close()
+
+  // The record was released when the stream was closed
+  b.acknowledge()
+
+  deepStrictEqual(
+    acknowledgedOffsets([...network.fetches, ...network.acknowledgements]),
+    new Map([
+      [0n, [ACCEPT]],
+      [1n, [RELEASE]],
+      [2n, [RELEASE]]
+    ])
+  )
+})
+
+test('in explicit mode, a session should stay open while one of its records waits for an acknowledgement', async t => {
+  const consumer = createShareConsumer(t)
+  const network = mockShareNetwork(consumer, {
+    topics: { topic: { id: 'topic-id', leaders: [0, 1] } },
+    fetch (request, callback) {
+      const first = network.fetches.filter(fetch => fetch.broker.host === request.broker.host).length === 1
+      const response =
+        first && request.broker.host === 'broker-1'
+          ? fetchResponse('topic-id', [partitionResponse(1, [recordsBatch(0n, ['x'])], [[0n, 0n, 1]])])
+          : emptyFetch()
+
+      setTimeout(() => callback(null, response), 2)
+    }
+  })
+
+  const stream = await consumer.consume({ topics: ['topic'], acknowledgementMode: 'explicit' })
+  const [message] = await read(stream, 1)
+
+  // Partition 1 is revoked while its record waits for the application
+  network.assignment = [{ topicId: 'topic-id', partitions: [0] }]
+  stream.resume()
+  await waitFor(() => {
+    ok(network.fetches.some(request => request.broker.host === 'broker-1' && request.forgotten.length))
+  })
+
+  await sleep(50)
+  strictEqual(network.acknowledgements.length, 0)
+
+  message.acknowledge()
+  await waitFor(() => ok(network.acknowledgements.length === 1))
+  deepStrictEqual(acknowledgedOffsets(network.fetches), new Map([[0n, [ACCEPT]]]))
+  deepStrictEqual(
+    [network.acknowledgements[0].broker.host, network.acknowledgements[0].epoch],
+    ['broker-1', -1]
+  )
+})
+
+test('in explicit mode, a message should not be acknowledged once its acquisition lock expired', async t => {
+  const consumer = createShareConsumer(t)
+  let release: (() => void) | undefined
+  const network = mockShareNetwork(consumer, {
+    fetch (_, callback) {
+      if (network.fetches.length === 2) {
+        // The broker delivers the record again once its lock expired. The fetch waits until the test lets it return.
+        const response = fetchResponse('topic-id', [partitionResponse(0, [recordsBatch(0n, ['a'])], [[0n, 0n, 2]])])
+        release = () => callback(null, response)
+        return
+      }
+
+      const response =
+        network.fetches.length === 1
+          ? {
+              ...fetchResponse('topic-id', [partitionResponse(0, [recordsBatch(0n, ['a'])], [[0n, 0n, 1]])]),
+              acquisitionLockTimeoutMs: 100
+            }
+          : emptyFetch()
+
+      setTimeout(() => callback(null, response), 2)
+    }
+  })
+
+  const errors: ShareConsumerAcknowledgementErrorPayload[] = []
+  consumer.on('share-consumer:acknowledgement:error', payload => errors.push(payload))
+
+  const stream = await consumer.consume({ topics: ['topic'], acknowledgementMode: 'explicit' })
+  const [first] = await read(stream, 1)
+  // The lock started before the record was read
+  const expired = performance.now() + 100
+  await waitFor(() => ok(release))
+  await waitFor(() => ok(performance.now() > expired))
+
+  // Accepting the first delivery would accept the second one
+  first.acknowledge()
+  throws(() => first.acknowledge(), { message: 'The message has already been acknowledged.' })
+
+  const next = read(stream, 1)
+  stream.resume()
+  release!()
+  const [second] = await next
+  strictEqual(second.deliveryCount, 2)
+  second.acknowledge()
+
+  await stream.close()
+  deepStrictEqual(acknowledgedOffsets([...network.fetches, ...network.acknowledgements]), new Map([[0n, [ACCEPT]]]))
+
+  strictEqual(errors.length, 1)
+  const [{ error, topic, partition }] = errors
+  deepStrictEqual([topic, partition], ['topic', 0])
+  ok(error instanceof ProtocolError)
+  strictEqual(error.message, protocolErrors.INVALID_RECORD_STATE.message)
+  strictEqual(error.serverErrorMessage, 'The acquisition lock of the record expired.')
+})
+
+test('in explicit mode, a session should be closed once the locks of its unacknowledged records expired', async t => {
+  const consumer = createShareConsumer(t)
+  const network = mockShareNetwork(consumer, {
+    topics: { topic: { id: 'topic-id', leaders: [0, 1] } },
+    fetch (request, callback) {
+      const first = network.fetches.filter(fetch => fetch.broker.host === request.broker.host).length === 1
+      const response =
+        first && request.broker.host === 'broker-1'
+          ? {
+              ...fetchResponse('topic-id', [partitionResponse(1, [recordsBatch(0n, ['x'])], [[0n, 0n, 1]])]),
+              acquisitionLockTimeoutMs: 50
+            }
+          : emptyFetch()
+
+      setTimeout(() => callback(null, response), 2)
+    }
+  })
+
+  const errors: ShareConsumerAcknowledgementErrorPayload[] = []
+  consumer.on('share-consumer:acknowledgement:error', payload => errors.push(payload))
+
+  const stream = await consumer.consume({ topics: ['topic'], acknowledgementMode: 'explicit' })
+  const [message] = await read(stream, 1)
+
+  // Partition 1 is revoked while its record waits for the application, and the lock of the record expires
+  network.assignment = [{ topicId: 'topic-id', partitions: [0] }]
+  stream.resume()
+
+  // The session is closed without acknowledging the record
+  await waitFor(() => ok(network.acknowledgements.length === 1))
+  deepStrictEqual(
+    [
+      network.acknowledgements[0].broker.host,
+      network.acknowledgements[0].epoch,
+      acknowledgementsOf(network.acknowledgements[0])
+    ],
+    ['broker-1', -1, []]
+  )
+
+  message.acknowledge()
+  await sleep(20)
+  strictEqual(network.acknowledgements.length, 1)
+  deepStrictEqual(acknowledgedOffsets(network.fetches), new Map())
+  deepStrictEqual(
+    errors.map(({ topic, partition, error }) => [topic, partition, error.message]),
+    [['topic', 1, protocolErrors.INVALID_RECORD_STATE.message]]
+  )
+})
+
+test('in explicit mode, close should not release the records whose lock expired', async t => {
+  const consumer = createShareConsumer(t)
+  let release: (() => void) | undefined
+  const network = mockShareNetwork(consumer, {
+    fetch (_, callback) {
+      // The second fetch waits on the broker until the test lets it return
+      if (network.fetches.length === 2) {
+        release = () => callback(null, emptyFetch())
+        return
+      }
+
+      const response =
+        network.fetches.length === 1
+          ? {
+              ...fetchResponse('topic-id', [partitionResponse(0, [recordsBatch(0n, ['a'])], [[0n, 0n, 1]])]),
+              acquisitionLockTimeoutMs: 100
+            }
+          : emptyFetch()
+
+      setTimeout(() => callback(null, response), 2)
+    }
+  })
+
+  const stream = await consumer.consume({ topics: ['topic'], acknowledgementMode: 'explicit' })
+  await read(stream, 1)
+  const expired = performance.now() + 100
+  await waitFor(() => ok(release))
+  await waitFor(() => ok(performance.now() > expired))
+
+  // Releasing the record could release a new delivery of it
+  const closing = stream.close()
+  release!()
+  await closing
+
+  deepStrictEqual(acknowledgedOffsets([...network.fetches, ...network.acknowledgements]), new Map())
+})
+
+for (const [action, type] of [
+  ['reject', REJECT],
+  ['release', RELEASE]
+] as const) {
+  test(`a record which cannot be deserialized should be acknowledged with ${action} when the handler says so`, async t => {
+    const consumer = createShareConsumer(t)
+    const network = mockShareNetwork(consumer, {
+      fetch: scriptedFetch(
+        fetchResponse('topic-id', [partitionResponse(0, [recordsBatch(0n, ['a', 'b', 'c'])], [[0n, 2n, 3]])]),
+        null
+      )
+    })
+
+    const contexts: ShareDeserializationErrorContext[] = []
+    const stream = await consumer.consume({
+      topics: ['topic'],
+      deserializers: failingDeserializers('b'),
+      onDeserializationError (context) {
+        contexts.push(context)
+        return action
+      }
+    })
+
+    const messages = await read(stream, 2)
+    deepStrictEqual(
+      messages.map(message => message.value),
+      ['a', 'c']
+    )
+
+    await waitFor(() => ok(acknowledgedOffsets(network.fetches).size === 3))
+    deepStrictEqual(
+      acknowledgedOffsets(network.fetches),
+      new Map([
+        [0n, [ACCEPT]],
+        [1n, [type]],
+        [2n, [ACCEPT]]
+      ])
+    )
+
+    strictEqual(contexts.length, 1)
+    const { error, payloadType, record, topic, partition, offset, timestamp, deliveryCount } = contexts[0]
+    deepStrictEqual(
+      [(error as Error).message, payloadType, record.value, topic, partition, offset, timestamp, deliveryCount],
+      ['Cannot deserialize.', 'value', Buffer.from('b'), 'topic', 0, 1n, 1001n, 3]
+    )
+  })
+}
+
+test('in explicit mode, a message should be acknowledged from its data event', async t => {
+  const consumer = createShareConsumer(t)
+  const network = mockShareNetwork(consumer, {
+    fetch: scriptedFetch(
+      fetchResponse('topic-id', [partitionResponse(0, [recordsBatch(0n, ['a', 'b'])], [[0n, 1n, 1]])]),
+      null
+    )
+  })
+
+  const stream = await consumer.consume({ topics: ['topic'], acknowledgementMode: 'explicit' })
+  stream.on('data', message => message.acknowledge(message.value === 'a' ? 'accept' : 'reject'))
+
+  await waitFor(() => ok(acknowledgedOffsets(network.fetches).size === 2))
+  deepStrictEqual(
+    acknowledgedOffsets(network.fetches),
+    new Map([
+      [0n, [ACCEPT]],
+      [1n, [REJECT]]
+    ])
+  )
+})
+
+test('a record whose headers cannot be deserialized should only be acknowledged as the handler says', async t => {
+  const consumer = createShareConsumer(t)
+  const network = mockShareNetwork(consumer, {
+    fetch: scriptedFetch(
+      fetchResponse('topic-id', [
+        partitionResponse(0, [recordsBatch(0n, ['a'], { headers: [[Buffer.from('h'), Buffer.from('v')]] })], [
+          [0n, 1n, 1]
+        ])
+      ]),
+      null
+    )
+  })
+
+  const payloadTypes: string[] = []
+  const stream = await consumer.consume({
+    topics: ['topic'],
+    deserializers: {
+      headerKey () {
+        throw new Error('Cannot deserialize.')
+      }
+    },
+    onDeserializationError ({ payloadType }) {
+      payloadTypes.push(payloadType)
+      return 'reject'
+    }
+  })
+
+  stream.resume()
+
+  // The offset without a record is still a gap
+  await waitFor(() => ok(acknowledgedOffsets(network.fetches).size === 2))
+  deepStrictEqual(
+    acknowledgedOffsets(network.fetches),
+    new Map([
+      [0n, [REJECT]],
+      [1n, [GAP]]
+    ])
+  )
+  deepStrictEqual(payloadTypes, ['headerKey'])
+})
+
+for (const [returned, expected] of [
+  ['fail', 'Failed to deserialize a message.'],
+  ['a promise', 'The onDeserializationError handler must return "fail", "reject" or "release".']
+] as const) {
+  test(`a record which cannot be deserialized should fail the stream when the handler returns ${returned}`, async t => {
+    const consumer = createShareConsumer(t)
+    mockShareNetwork(consumer, {
+      fetch: scriptedFetch(fetchResponse('topic-id', [partitionResponse(0, [recordsBatch(0n, ['a'])], [[0n, 0n, 1]])]))
+    })
+
+    const stream = await consumer.consume({
+      topics: ['topic'],
+      deserializers: failingDeserializers('a'),
+      onDeserializationError: (returned === 'fail'
+        ? () => 'fail'
+        : async () => 'reject') as unknown as ShareDeserializationErrorHandler
+    })
+
+    stream.resume()
+    const [error] = await once(stream, 'error')
+    strictEqual(error.message, expected)
+    strictEqual(error.cause.message, 'Cannot deserialize.')
+  })
+}
+
+test('a deserialization error handler which throws should fail the stream', async t => {
+  const consumer = createShareConsumer(t)
+  mockShareNetwork(consumer, {
+    fetch: scriptedFetch(fetchResponse('topic-id', [partitionResponse(0, [recordsBatch(0n, ['a'])], [[0n, 0n, 1]])]))
+  })
+
+  const stream = await consumer.consume({
+    topics: ['topic'],
+    deserializers: failingDeserializers('a'),
+    onDeserializationError () {
+      throw new Error('Handler failed.')
+    }
+  })
+
+  stream.resume()
+  const [error] = await once(stream, 'error')
+  strictEqual(error.message, 'Handler failed.')
+})
+
+// Joins a new share group on the single broker and produces the records in one batch, so that the first member
+// acquires all of them. It returns null when the broker has no share groups.
+async function joinBrokerShareGroup (t: TestContext, count: number): Promise<{
+  topic: string
+  first: ShareConsumer<string, string, string, string>
+  createConsumer: () => ShareConsumer<string, string, string, string>
+} | null> {
   const admin = createAdmin(t, { bootstrapBrokers: kafkaSingleBootstrapServers })
   if (!(await usableVersions(admin, 'ShareFetch')).length) {
     t.skip('the broker does not support share groups')
-    return
+    return null
   }
 
   const topic = await createTopic(t, true, 1, kafkaSingleBootstrapServers)
@@ -2207,7 +2675,7 @@ test('a share consumer should accept the records it reads and release the others
     // Some brokers advertise the API but ship with share groups disabled
     if (isUnsupportedVersion(error)) {
       t.skip('share groups are not enabled on the broker')
-      return
+      return null
     }
 
     throw error
@@ -2232,8 +2700,19 @@ test('a share consumer should accept the records it reads and release the others
 
   const producer = createProducer(t, { bootstrapBrokers: kafkaSingleBootstrapServers, serializers: stringSerializers })
   await producer.send({
-    messages: Array.from({ length: 10 }, (_, i) => ({ topic, partition: 0, key: `key-${i}`, value: `value-${i}` }))
+    messages: Array.from({ length: count }, (_, i) => ({ topic, partition: 0, key: `key-${i}`, value: `value-${i}` }))
   })
+
+  return { topic, first, createConsumer }
+}
+
+test('a share consumer should accept the records it reads and release the others on close', async t => {
+  const group = await joinBrokerShareGroup(t, 10)
+  if (!group) {
+    return
+  }
+
+  const { topic, first, createConsumer } = group
 
   // The ten records arrive in one batch, so they are all acquired by the first consumer
   const stream = await first.consume({ topics: [topic], highWaterMark: 1 })
@@ -2268,4 +2747,36 @@ test('a share consumer should accept the records it reads and release the others
     redelivered,
     Array.from({ length: 6 }, (_, i) => [`value-${i + 4}`, 2])
   )
+})
+
+test('a share consumer should acknowledge the records explicitly', async t => {
+  const group = await joinBrokerShareGroup(t, 3)
+  if (!group) {
+    return
+  }
+
+  const { topic, first, createConsumer } = group
+  const stream = await first.consume({ topics: [topic], acknowledgementMode: 'explicit' })
+  const types = ['accept', 'release', 'reject'] as const
+
+  for await (const message of stream) {
+    strictEqual(message.deliveryCount, 1)
+    message.acknowledge(types[Number(message.offset)])
+
+    if (message.offset === 2n) {
+      break
+    }
+  }
+
+  await first.close()
+
+  // Only the released record is delivered again
+  const second = createConsumer()
+  const secondStream = await second.consume({ topics: [topic] })
+  const redelivered: Array<[string, number]> = []
+  secondStream.on('data', message => redelivered.push([message.value, message.deliveryCount]))
+
+  await waitFor(() => ok(redelivered.length))
+  await sleep(1500)
+  deepStrictEqual(redelivered, [['value-1', 2]])
 })

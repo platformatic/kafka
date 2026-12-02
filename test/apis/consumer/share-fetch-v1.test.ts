@@ -97,6 +97,7 @@ test('createRequest serializes fetch limits, piggybacked acknowledgements and fo
     ],
     [{ topicId: otherTopicId, partitions: [4, 5] }]
   )
+  strictEqual(writer.context.brokerWait, 500)
   const reader = Reader.from(writer)
 
   strictEqual(reader.readNullableString(), 'group')

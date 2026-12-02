@@ -64,6 +64,7 @@ test('createRequest places the acquire mode and renew flag after the batch size'
     ],
     [{ topicId, partitions: [3] }]
   )
+  strictEqual(writer.context.brokerWait, 500)
   const reader = Reader.from(writer)
 
   strictEqual(reader.readNullableString(), 'group')

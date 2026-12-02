@@ -1442,6 +1442,105 @@ test('Connection.send should add the time the broker may hold a request to its t
   strictEqual(result, 'Success')
 })
 
+test('Connection.send should time out a held request after requestTimeout plus the time the broker may hold it', async t => {
+  const { server, port } = await createServer(t)
+  const requestTimeout = 500
+  const brokerWait = 1000
+  const connection = new Connection('test-client', { requestTimeout })
+  t.after(() => connection.close())
+
+  server.on('connection', socket => {
+    socket.on('data', () => {
+      setTimeout(() => socket.write(Buffer.from([0, 0, 0, 0, 0, 0, 0, 1])), 5000)
+    })
+  })
+
+  await connection.connect('localhost', port)
+
+  function payloadFn () {
+    const writer = Writer.create()
+    writer.appendInt32(42)
+    writer.context.brokerWait = brokerWait
+    return writer
+  }
+
+  const expected = requestTimeout + brokerWait
+  const startTime = performance.now()
+  try {
+    await new Promise<string>((resolve, reject) => {
+      connection.send(
+        0, // apiKey
+        0, // apiVersion
+        payloadFn,
+        function () {
+          return 'Success'
+        }, // Dummy parser
+        false, // hasRequestHeaderTaggedFields
+        false, // hasResponseHeaderTaggedFields
+        (err, returnValue) => {
+          if (err) {
+            reject(err)
+          } else {
+            resolve(returnValue!)
+          }
+        }
+      )
+    })
+    throw new Error('Expected request to time out')
+  } catch (error) {
+    deepStrictEqual((error as Error).message, 'Request timed out')
+    const elapsed = performance.now() - startTime
+    // Allow 50ms for differences between libuv's cached loop time and performance.now().
+    strictEqual(elapsed >= expected - 50, true, 'Should not time out before requestTimeout plus the broker wait')
+    // Allow 10% tolerance
+    strictEqual(elapsed < expected * 1.1, true, 'Should time out at requestTimeout plus the broker wait')
+  }
+})
+
+test('Connection.send should cap the request timeout to the largest delay a timer accepts', async t => {
+  const { server, port } = await createServer(t)
+  // Above 2^31 - 1 ms, Node fires a timer after 1 ms instead
+  const connection = new Connection('test-client', { requestTimeout: 2 ** 31 - 1 })
+  t.after(() => connection.close())
+
+  server.on('connection', socket => {
+    socket.on('data', () => {
+      setTimeout(() => socket.write(Buffer.from([0, 0, 0, 0, 0, 0, 0, 1])), 100)
+    })
+  })
+
+  await connection.connect('localhost', port)
+
+  function payloadFn () {
+    const writer = Writer.create()
+    writer.appendInt32(42)
+    writer.context.brokerWait = 1000
+    return writer
+  }
+
+  const result = await new Promise<string>((resolve, reject) => {
+    connection.send(
+      0, // apiKey
+      0, // apiVersion
+      payloadFn,
+      function () {
+        return 'Success'
+      }, // Dummy parser
+      false, // hasRequestHeaderTaggedFields
+      false, // hasResponseHeaderTaggedFields
+      (err, returnValue) => {
+        if (err) {
+          reject(err)
+        } else {
+          resolve(returnValue!)
+        }
+      }
+    )
+  })
+
+  strictEqual(result, 'Success')
+})
+
 test('Connection.send should destroy the socket and close the connection when a request times out', { timeout: 3000 }, async t => {
   const { server, port } = await createServer(t)
   const customTimeout = 500

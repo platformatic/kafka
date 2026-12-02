@@ -664,10 +664,11 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
               fastQueueCallback => {
                 request.callback = fastQueueCallback
                 if (!request.noResponse) {
-                  // Requests like Fetch and JoinGroup can be held by the broker before it answers
+                  // Requests like Fetch and JoinGroup can be held by the broker before it answers.
+                  // Node fires a timer after 1 ms when its delay is above 2^31 - 1 ms.
                   request.timeoutHandle = setTimeout(
                     this.#onRequestTimeout.bind(this, request),
-                    this.#options.requestTimeout! + (payload.context.brokerWait ?? 0)
+                    Math.min(this.#options.requestTimeout! + (payload.context.brokerWait ?? 0), 2 ** 31 - 1)
                   )
                 }
 

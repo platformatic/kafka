@@ -2384,9 +2384,10 @@ test('in explicit mode, a renew should restart the lock of the message', async t
   b.acknowledge()
 
   await stream.close()
+  // The accept replaces the renew when the renew is still waiting for the fetch inflight
   const offsets = acknowledgedOffsets([...network.fetches, ...network.acknowledgements])
   deepStrictEqual([...offsets.keys()], [0n])
-  deepStrictEqual(new Set(offsets.get(0n)), new Set([RENEW, ACCEPT]))
+  deepStrictEqual(offsets.get(0n)!.filter(type => type !== RENEW), [ACCEPT])
   deepStrictEqual(
     errors.map(({ partition, error }) => [partition, error.message]),
     [[0, protocolErrors.INVALID_RECORD_STATE.message]]

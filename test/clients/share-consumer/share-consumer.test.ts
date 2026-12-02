@@ -69,7 +69,7 @@ function createShareConsumer (t: TestContext, overrideOptions: Partial<ShareCons
     ...overrideOptions
   })
 
-  t.after(() => consumer.close())
+  t.after(() => consumer.close(true))
   return consumer
 }
 

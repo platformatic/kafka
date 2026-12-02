@@ -72,6 +72,14 @@ export class ProducerStream<Key = Buffer, Value = Buffer, HeaderKey = Buffer, He
     return callback[kCallbackPromise]
   }
 
+  toJSON () {
+    return {
+      instanceId: this.instance,
+      closed: this.closed,
+      producer: this.producer.toJSON()
+    }
+  }
+
   _write (
     message: MessageToProduce<Key, Value, HeaderKey, HeaderValue>,
     _: BufferEncoding,

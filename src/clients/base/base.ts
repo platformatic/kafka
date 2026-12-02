@@ -300,6 +300,26 @@ export class Base<
     return this._connections.isConnected()
   }
 
+  toJSON () {
+    const metadata = this.currentMetadata
+
+    // Expose public state without options or user context, and preserve Map contents.
+    return {
+      instanceId: this.instanceId,
+      clientId: this.clientId,
+      type: this.type,
+      closed: this.closed,
+      currentMetadata: metadata && {
+        id: metadata.id,
+        brokers: Object.fromEntries(metadata.brokers),
+        controllerId: metadata.controllerId,
+        topics: Object.fromEntries(metadata.topics),
+        lastUpdate: metadata.lastUpdate
+      },
+      connections: this.connections.toJSON()
+    }
+  }
+
   /** @internal */
   _createConnectionPool (context?: unknown): ConnectionPool {
     const pool = new ConnectionPool(this.#clientId, {

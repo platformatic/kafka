@@ -307,6 +307,21 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     return this.#streamContext
   }
 
+  toJSON () {
+    return {
+      ...super.toJSON(),
+      groupId: this.groupId,
+      groupInstanceId: this.groupInstanceId,
+      generationId: this.generationId,
+      memberId: this.memberId,
+      topics: this.topics.current,
+      assignments: this.assignments,
+      streamsCount: this.streamsCount,
+      lastHeartbeat: this.lastHeartbeat?.toISOString() ?? null,
+      coordinatorId: this.coordinatorId
+    }
+  }
+
   close (force?: boolean): Promise<void>
   close (force: boolean | CallbackWithPromise<void>, callback?: CallbackWithPromise<void>): void
   close (force?: boolean | CallbackWithPromise<void>, callback?: CallbackWithPromise<void>): void | Promise<void> {

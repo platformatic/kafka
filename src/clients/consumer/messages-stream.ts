@@ -726,6 +726,30 @@ export class MessagesStream<
     return super[Symbol.asyncIterator]()
   }
 
+  toJSON () {
+    // Preserve offset precision while making Map entries visible to JSON serializers.
+    return {
+      instanceId: this._instance,
+      closed: this.#closed || this.closed,
+      consumer: this.consumer.toJSON(),
+      topics: this.topics,
+      offsetsToFetch: Object.fromEntries(Array.from(this.offsetsToFetch, ([key, offset]) => [key, offset.toString()])),
+      offsetsToCommit: Object.fromEntries(
+        Array.from(this.offsetsToCommit, ([key, partition]) => [
+          key,
+          {
+            topic: partition.topic,
+            partition: partition.partition,
+            offset: partition.offset.toString(),
+            leaderEpoch: partition.leaderEpoch
+          }
+        ])
+      ),
+      offsetsCommitted: Object.fromEntries(Array.from(this.offsetsCommitted, ([key, offset]) => [key, offset.toString()])),
+      connections: this.connections.toJSON()
+    }
+  }
+
   _construct (callback: (error?: Error) => void) {
     this.#refreshOffsetsInflight = true
     this.#refreshOffsets(error => {

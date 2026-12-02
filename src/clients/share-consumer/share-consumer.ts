@@ -269,6 +269,17 @@ export class ShareConsumer extends Base<ShareConsumerOptions, ShareConsumerEvent
     return callback[kCallbackPromise]
   }
 
+  toJSON () {
+    return {
+      ...super.toJSON(),
+      groupId: this.groupId,
+      memberId: this.memberId,
+      assignments: this.assignments,
+      memberEpoch: this.memberEpoch,
+      coordinatorId: this.coordinatorId
+    }
+  }
+
   #heartbeat (generation: number, callback: CallbackWithPromise<void>): void {
     shareConsumerHeartbeatChannel.traceCallback(
       this.#performHeartbeat,

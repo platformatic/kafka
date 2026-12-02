@@ -365,6 +365,17 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     return callback[kCallbackPromise]
   }
 
+  toJSON () {
+    return {
+      ...super.toJSON(),
+      producerId: this.producerId?.toString(),
+      producerEpoch: this.producerEpoch,
+      transaction: this.transaction?.toJSON(),
+      coordinatorId: this.coordinatorId,
+      streamsCount: this.streamsCount
+    }
+  }
+
   #performClose (force: boolean, callback: CallbackWithPromise<void>): void {
     for (const stream of this.#streams) {
       /* c8 ignore next 3 - Hard to test */

@@ -34,6 +34,11 @@ Their visibility in JavaScript and TypeScript does not make them public APIs.
 Use the documented methods, options, events, and diagnostic channels instead.
 See the [version 3 migration guide](./docs/migration-v3.md) for the removal of symbol-based internals.
 
+Clients, streams, transactions, connection pools, and connections provide `toJSON()` methods that
+serialize public state, including safe getter values. Maps become objects and BigInt values become
+decimal strings. Options, credentials, user context, sockets, and internal objects are excluded.
+This protection applies to JSON serialization, not object spreading or inspection.
+
 ## Installation
 
 ```bash

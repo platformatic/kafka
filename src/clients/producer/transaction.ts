@@ -35,6 +35,14 @@ export class Transaction<Key = Buffer, Value = Buffer, HeaderKey = Buffer, Heade
     return this.#completed
   }
 
+  toJSON () {
+    return {
+      instanceId: this._instance,
+      id: this.id,
+      completed: this.completed
+    }
+  }
+
   /** @internal */
   _transactionPrepare (
     transactionalId: string | undefined,

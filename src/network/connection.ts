@@ -247,6 +247,17 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
     notifyCreation('connection', this)
   }
 
+  toJSON () {
+    return {
+      instanceId: this.instanceId,
+      clientId: this.#clientId,
+      host: this.host,
+      port: this.port,
+      ownerId: this.ownerId,
+      status: this.status
+    }
+  }
+
   /* c8 ignore next 3 - Simple getter */
   get host (): string | undefined {
     return this.#status === ConnectionStatuses.CONNECTING || ConnectionStatuses.CONNECTED ? this.#host : undefined

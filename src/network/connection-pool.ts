@@ -173,6 +173,15 @@ export class ConnectionPool extends TypedEventEmitter<ConnectionPoolEvents> {
     return this.#connections.has(`${broker.host}:${broker.port}`)
   }
 
+  toJSON () {
+    return {
+      instanceId: this.instanceId,
+      clientId: this.#clientId,
+      ownerId: this.ownerId,
+      closed: this.#closed
+    }
+  }
+
   #get (broker: Broker, callback: Callback<Connection>): void {
     if (this.#closed) {
       // A closed pool never reopens, so this must not be retried. It also has to be a library error:

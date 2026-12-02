@@ -1,6 +1,6 @@
 import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert'
 import { randomUUID } from 'node:crypto'
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import { scheduler } from 'node:timers/promises'
 import { type ListOffsetsResponse } from '../../../src/apis/consumer/list-offsets-v9.ts'
 import { type MetadataResponse } from '../../../src/apis/metadata/metadata-v12.ts'
@@ -22,7 +22,8 @@ import {
   type DescribeClientQuotasOptions,
   type GroupBase,
   type GroupMember,
-  type ListConsumerGroupOffsetsGroup
+  type ListConsumerGroupOffsetsGroup,
+  type ListShareGroupOffsetsGroup
 } from '../../../src/clients/admin/index.ts'
 import { kApis, kConnections, kGetApi, kGetBootstrapConnection } from '../../../src/clients/base/base.ts'
 import { type Connection } from '../../../src/network/connection.ts'
@@ -61,6 +62,7 @@ import {
   adminGroupsChannel,
   adminLogDirsChannel,
   adminOffsetsChannel,
+  adminShareGroupOffsetsChannel,
   adminTopicsChannel,
   type API,
   type Broker,
@@ -79,6 +81,7 @@ import {
   ResourceTypes,
   ResponseError,
   type ResponseParser,
+  ShareConsumer,
   sleep,
   stringSerializers,
   UnsupportedApiError,
@@ -95,6 +98,7 @@ import {
   createTopic,
   createTracingChannelVerifier,
   kafkaBootstrapServers,
+  kafkaSingleBootstrapServers,
   mockAPI,
   mockConnectionPoolGet,
   mockConnectionPoolGetFirstAvailable,
@@ -106,6 +110,7 @@ import {
   retry,
   waitFor
 } from '../../helpers.ts'
+import { isUnsupportedVersion, usableVersions } from '../../helpers/api-versions.ts'
 
 test('constructor should initialize properly', t => {
   const created = createCreationChannelVerifier(instancesChannel)
@@ -307,6 +312,11 @@ test('all operations should fail when admin is closed', async t => {
   } catch (error) {
     strictEqual(error.message, 'Client is closed.')
   }
+
+  // Attempt to call the share group offsets methods on closed admin
+  await rejects(admin.listShareGroupOffsets({ groups: ['test-group'] }), { message: 'Client is closed.' })
+  await rejects(admin.alterShareGroupOffsets({ groupId: 'test-group', topics: [] }), { message: 'Client is closed.' })
+  await rejects(admin.deleteShareGroupOffsets({ groupId: 'test-group', topics: [] }), { message: 'Client is closed.' })
 
   // Attempt to call describeConfigs on closed admin
   try {
@@ -5984,6 +5994,303 @@ test('deleteConsumerGroupOffsets should handle unavailable API errors (OffsetDel
     strictEqual(subError.message, 'Unsupported API OffsetDelete.')
   }
 })
+
+// Some brokers advertise the share group APIs but ship with share groups disabled
+async function createShareGroupsAdmin (t: TestContext): Promise<Admin | null> {
+  const admin = createAdmin(t, { bootstrapBrokers: kafkaSingleBootstrapServers })
+
+  if (!(await usableVersions(admin, 'DescribeShareGroupOffsets')).length) {
+    t.skip('the broker does not support share groups')
+    return null
+  }
+
+  try {
+    await admin.listShareGroupOffsets({ groups: [`test-share-group-${randomUUID()}`] })
+  } catch (error) {
+    if (isUnsupportedVersion(error)) {
+      t.skip('share groups are not enabled on the broker')
+      return null
+    }
+
+    throw error
+  }
+
+  return admin
+}
+
+// The broker computes the lag when it is asked, so it depends on the timing
+function withoutLag (groups: ListShareGroupOffsetsGroup[]) {
+  return groups.map(group => ({
+    groupId: group.groupId,
+    topics: group.topics.map(topic => ({
+      name: topic.name,
+      partitions: topic.partitions.map(({ lag, ...partition }) => {
+        strictEqual(typeof lag, 'bigint')
+        return partition
+      })
+    }))
+  }))
+}
+
+test('alterShareGroupOffsets should set the start offsets which listShareGroupOffsets lists', async t => {
+  const admin = await createShareGroupsAdmin(t)
+  if (!admin) {
+    return
+  }
+
+  const groupId = `test-share-group-${randomUUID()}`
+  const topic = await createTopic(t, true, 2, kafkaSingleBootstrapServers)
+
+  await admin.alterShareGroupOffsets({
+    groupId,
+    topics: [
+      {
+        name: topic,
+        partitionOffsets: [
+          { partition: 0, offset: 10n },
+          { partition: 1, offset: 20n }
+        ]
+      }
+    ]
+  })
+
+  deepStrictEqual(withoutLag(await admin.listShareGroupOffsets({ groups: [groupId] })), [
+    {
+      groupId,
+      topics: [
+        {
+          name: topic,
+          partitions: [
+            { partitionIndex: 0, startOffset: 10n, leaderEpoch: 0 },
+            { partitionIndex: 1, startOffset: 20n, leaderEpoch: 0 }
+          ]
+        }
+      ]
+    }
+  ])
+})
+
+test('listShareGroupOffsets should list the selected partitions of each group', async t => {
+  const admin = await createShareGroupsAdmin(t)
+  if (!admin) {
+    return
+  }
+
+  const groupId = `test-share-group-${randomUUID()}`
+  const missing = `test-share-group-${randomUUID()}`
+  const topic = await createTopic(t, true, 2, kafkaSingleBootstrapServers)
+
+  await admin.alterShareGroupOffsets({ groupId, topics: [{ name: topic, partitionOffsets: [{ partition: 1, offset: 20n }] }] })
+
+  const offsets = await admin.listShareGroupOffsets({
+    groups: [{ groupId, topics: [{ name: topic, partitionIndexes: [0, 1] }] }, missing]
+  })
+
+  // A partition without an offset has a start offset of -1, and a group without offsets has no topics
+  deepStrictEqual(withoutLag(offsets), [
+    {
+      groupId,
+      topics: [
+        {
+          name: topic,
+          partitions: [
+            { partitionIndex: 0, startOffset: -1n, leaderEpoch: 0 },
+            { partitionIndex: 1, startOffset: 20n, leaderEpoch: 0 }
+          ]
+        }
+      ]
+    },
+    { groupId: missing, topics: [] }
+  ])
+})
+
+test('deleteShareGroupOffsets should delete the offsets of the topics', async t => {
+  const admin = await createShareGroupsAdmin(t)
+  if (!admin) {
+    return
+  }
+
+  const groupId = `test-share-group-${randomUUID()}`
+  const topic = await createTopic(t, true, 2, kafkaSingleBootstrapServers)
+
+  await admin.alterShareGroupOffsets({ groupId, topics: [{ name: topic, partitionOffsets: [{ partition: 0, offset: 10n }] }] })
+  await admin.deleteShareGroupOffsets({ groupId, topics: [topic] })
+
+  deepStrictEqual(await admin.listShareGroupOffsets({ groups: [groupId] }), [{ groupId, topics: [] }])
+
+  await rejects(admin.deleteShareGroupOffsets({ groupId: `test-share-group-${randomUUID()}`, topics: [topic] }), (error: MultipleErrors) => {
+    strictEqual(error.message, 'Deleting share group offsets failed.')
+    ok(error.findBy('apiId', 'GROUP_ID_NOT_FOUND'))
+    return true
+  })
+})
+
+test('alterShareGroupOffsets and deleteShareGroupOffsets should fail while the share group has members', async t => {
+  const admin = await createShareGroupsAdmin(t)
+  if (!admin) {
+    return
+  }
+
+  const groupId = `test-share-group-${randomUUID()}`
+  const topic = await createTopic(t, true, 1, kafkaSingleBootstrapServers)
+  const consumer = new ShareConsumer({
+    clientId: `test-admin-share-consumer-${randomUUID()}`,
+    groupId,
+    bootstrapBrokers: kafkaSingleBootstrapServers
+  })
+  t.after(() => consumer.close(true))
+  await consumer.joinGroup({ topics: [topic] })
+
+  await rejects(
+    admin.alterShareGroupOffsets({ groupId, topics: [{ name: topic, partitionOffsets: [{ partition: 0, offset: 0n }] }] }),
+    (error: MultipleErrors) => {
+      strictEqual(error.message, 'Altering share group offsets failed.')
+      ok(error.findBy('apiId', 'NON_EMPTY_GROUP'))
+      return true
+    }
+  )
+
+  await rejects(admin.deleteShareGroupOffsets({ groupId, topics: [topic] }), (error: MultipleErrors) => {
+    strictEqual(error.message, 'Deleting share group offsets failed.')
+    ok(error.findBy('apiId', 'NON_EMPTY_GROUP'))
+    return true
+  })
+})
+
+test('deleteGroups should delete share groups', async t => {
+  const admin = await createShareGroupsAdmin(t)
+  if (!admin) {
+    return
+  }
+
+  const groupId = `test-share-group-${randomUUID()}`
+  const topic = await createTopic(t, true, 1, kafkaSingleBootstrapServers)
+
+  await admin.alterShareGroupOffsets({ groupId, topics: [{ name: topic, partitionOffsets: [{ partition: 0, offset: 0n }] }] })
+  await admin.deleteGroups({ groups: [groupId] })
+
+  deepStrictEqual(await admin.listShareGroupOffsets({ groups: [groupId] }), [{ groupId, topics: [] }])
+})
+
+test('share group offsets methods should support diagnostic channels', async t => {
+  const admin = await createShareGroupsAdmin(t)
+  if (!admin) {
+    return
+  }
+
+  const groupId = `test-share-group-${randomUUID()}`
+  const topic = await createTopic(t, true, 1, kafkaSingleBootstrapServers)
+  const alterOptions = { groupId, topics: [{ name: topic, partitionOffsets: [{ partition: 0, offset: 0n }] }] }
+  const listOptions = { groups: [groupId] }
+  const deleteOptions = { groupId, topics: [topic] }
+
+  for (const [operation, options, call] of [
+    ['alterShareGroupOffsets', alterOptions, () => admin.alterShareGroupOffsets(alterOptions)],
+    ['listShareGroupOffsets', listOptions, () => admin.listShareGroupOffsets(listOptions)],
+    ['deleteShareGroupOffsets', deleteOptions, () => admin.deleteShareGroupOffsets(deleteOptions)]
+  ] as const) {
+    const verifyTracingChannel = createTracingChannelVerifier(
+      adminShareGroupOffsetsChannel,
+      'client',
+      {
+        start (context: ClientDiagnosticEvent) {
+          deepStrictEqual(context, { client: admin, operation, options, operationId: mockedOperationId })
+        },
+        error (context: ClientDiagnosticEvent) {
+          ok(typeof context === 'undefined')
+        }
+      },
+      (_label: string, data: ClientDiagnosticEvent) => data.operation === operation
+    )
+
+    await call()
+    verifyTracingChannel()
+  }
+})
+
+test('share group offsets methods should validate options in strict mode', async t => {
+  const admin = createAdmin(t, { strict: true })
+
+  // @ts-expect-error - Intentionally passing invalid options
+  await rejects(admin.listShareGroupOffsets({}), (error: Error) => error.message.includes('groups'))
+  await rejects(
+    // @ts-expect-error - Intentionally passing invalid options
+    admin.listShareGroupOffsets({ groups: ['group'], requireStable: true }),
+    (error: Error) => error.message.includes('must NOT have additional properties')
+  )
+  await rejects(admin.alterShareGroupOffsets({ groupId: 'group', topics: [] }), (error: Error) =>
+    error.message.includes('topics'))
+  await rejects(admin.deleteShareGroupOffsets({ groupId: '', topics: ['topic'] }), (error: Error) =>
+    error.message.includes('groupId'))
+  await rejects(admin.deleteShareGroupOffsets({ groupId: 'group', topics: [] }), (error: Error) =>
+    error.message.includes('topics'))
+})
+
+for (const [method, api, message, call] of [
+  [
+    'listShareGroupOffsets',
+    'DescribeShareGroupOffsets',
+    'Listing share group offsets failed.',
+    (admin: Admin) => admin.listShareGroupOffsets({ groups: [{ groupId: 'test-group', topics: null }] })
+  ],
+  [
+    'alterShareGroupOffsets',
+    'AlterShareGroupOffsets',
+    'Altering share group offsets failed.',
+    (admin: Admin) =>
+      admin.alterShareGroupOffsets({
+        groupId: 'test-group',
+        topics: [{ name: 'test-topic', partitionOffsets: [{ partition: 0, offset: 0n }] }]
+      })
+  ],
+  [
+    'deleteShareGroupOffsets',
+    'DeleteShareGroupOffsets',
+    'Deleting share group offsets failed.',
+    (admin: Admin) => admin.deleteShareGroupOffsets({ groupId: 'test-group', topics: ['test-topic'] })
+  ]
+] as const) {
+  test(`${method} should handle errors from Connection.get`, async t => {
+    const admin = createAdmin(t)
+
+    mockConnectionPoolGet(admin[kConnections], () => true)
+
+    await rejects(call(admin), (error: MultipleErrors) => {
+      strictEqual(error instanceof MultipleErrors, true)
+      strictEqual(error.message, message)
+      return true
+    })
+  })
+
+  test(`${method} should handle errors from Connection.get on the coordinator`, async t => {
+    const admin = createAdmin(t)
+
+    // The third connection is the one to the coordinator
+    mockConnectionPoolGet(admin[kConnections], 3)
+
+    await rejects(call(admin), (error: MultipleErrors) => {
+      strictEqual(error.message, message)
+      ok(error.findBy('message', mockedErrorMessage))
+      return true
+    })
+  })
+
+  for (const unavailable of ['FindCoordinator', api]) {
+    test(`${method} should handle unavailable API errors (${unavailable})`, async t => {
+      const admin = createAdmin(t)
+
+      mockUnavailableAPI(admin, unavailable)
+
+      await rejects(call(admin), (error: MultipleErrors) => {
+        strictEqual(error.message, message)
+        const subError = error.errors[0]
+        ok(subError instanceof UnsupportedApiError)
+        strictEqual(subError.message, `Unsupported API ${unavailable}.`)
+        return true
+      })
+    })
+  }
+}
 
 test('describeConfigs should list configs (TOPIC resource type)', async t => {
   const admin = createAdmin(t)

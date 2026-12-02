@@ -28,6 +28,7 @@ import type * as $alterPartitionV3 from './admin/alter-partition-v3.ts'
 import type * as $alterReplicaLogDirsV0 from './admin/alter-replica-log-dirs-v0.ts'
 import type * as $alterReplicaLogDirsV1 from './admin/alter-replica-log-dirs-v1.ts'
 import type * as $alterReplicaLogDirsV2 from './admin/alter-replica-log-dirs-v2.ts'
+import type * as $alterShareGroupOffsetsV0 from './admin/alter-share-group-offsets-v0.ts'
 import type * as $alterUserScramCredentialsV0 from './admin/alter-user-scram-credentials-v0.ts'
 import type * as $apiVersionsV0 from './metadata/api-versions-v0.ts'
 import type * as $apiVersionsV1 from './metadata/api-versions-v1.ts'
@@ -67,6 +68,7 @@ import type * as $deleteGroupsV2 from './admin/delete-groups-v2.ts'
 import type * as $deleteRecordsV0 from './admin/delete-records-v0.ts'
 import type * as $deleteRecordsV1 from './admin/delete-records-v1.ts'
 import type * as $deleteRecordsV2 from './admin/delete-records-v2.ts'
+import type * as $deleteShareGroupOffsetsV0 from './admin/delete-share-group-offsets-v0.ts'
 import type * as $deleteTopicsV0 from './admin/delete-topics-v0.ts'
 import type * as $deleteTopicsV1 from './admin/delete-topics-v1.ts'
 import type * as $deleteTopicsV2 from './admin/delete-topics-v2.ts'
@@ -106,6 +108,8 @@ import type * as $describeProducersV0 from './admin/describe-producers-v0.ts'
 import type * as $describeQuorumV0 from './admin/describe-quorum-v0.ts'
 import type * as $describeQuorumV1 from './admin/describe-quorum-v1.ts'
 import type * as $describeQuorumV2 from './admin/describe-quorum-v2.ts'
+import type * as $describeShareGroupOffsetsV0 from './admin/describe-share-group-offsets-v0.ts'
+import type * as $describeShareGroupOffsetsV1 from './admin/describe-share-group-offsets-v1.ts'
 import type * as $describeTopicPartitionsV0 from './admin/describe-topic-partitions-v0.ts'
 import type * as $describeTransactionsV0 from './admin/describe-transactions-v0.ts'
 import type * as $describeUserScramCredentialsV0 from './admin/describe-user-scram-credentials-v0.ts'
@@ -564,6 +568,18 @@ export declare namespace alterReplicaLogDirsV2 {
 }
 
 /** @deprecated Import it from `@platformatic/kafka/apis` instead. */
+export const alterShareGroupOffsetsV0 = /* @__PURE__ */ lazy<typeof $alterShareGroupOffsetsV0>('./admin/alter-share-group-offsets-v0')
+/** @deprecated Import it from `@platformatic/kafka/apis` instead. */
+export declare namespace alterShareGroupOffsetsV0 {
+  export type AlterShareGroupOffsetsRequest = $alterShareGroupOffsetsV0.AlterShareGroupOffsetsRequest
+  export type AlterShareGroupOffsetsRequestPartition = $alterShareGroupOffsetsV0.AlterShareGroupOffsetsRequestPartition
+  export type AlterShareGroupOffsetsRequestTopic = $alterShareGroupOffsetsV0.AlterShareGroupOffsetsRequestTopic
+  export type AlterShareGroupOffsetsResponse = $alterShareGroupOffsetsV0.AlterShareGroupOffsetsResponse
+  export type AlterShareGroupOffsetsResponsePartition = $alterShareGroupOffsetsV0.AlterShareGroupOffsetsResponsePartition
+  export type AlterShareGroupOffsetsResponseTopic = $alterShareGroupOffsetsV0.AlterShareGroupOffsetsResponseTopic
+}
+
+/** @deprecated Import it from `@platformatic/kafka/apis` instead. */
 export const alterUserScramCredentialsV0 = /* @__PURE__ */ lazy<typeof $alterUserScramCredentialsV0>('./admin/alter-user-scram-credentials-v0')
 /** @deprecated Import it from `@platformatic/kafka/apis` instead. */
 export declare namespace alterUserScramCredentialsV0 {
@@ -974,6 +990,15 @@ export declare namespace deleteRecordsV2 {
   export type DeleteRecordsResponse = $deleteRecordsV2.DeleteRecordsResponse
   export type DeleteRecordsResponsePartition = $deleteRecordsV2.DeleteRecordsResponsePartition
   export type DeleteRecordsResponseTopic = $deleteRecordsV2.DeleteRecordsResponseTopic
+}
+
+/** @deprecated Import it from `@platformatic/kafka/apis` instead. */
+export const deleteShareGroupOffsetsV0 = /* @__PURE__ */ lazy<typeof $deleteShareGroupOffsetsV0>('./admin/delete-share-group-offsets-v0')
+/** @deprecated Import it from `@platformatic/kafka/apis` instead. */
+export declare namespace deleteShareGroupOffsetsV0 {
+  export type DeleteShareGroupOffsetsRequest = $deleteShareGroupOffsetsV0.DeleteShareGroupOffsetsRequest
+  export type DeleteShareGroupOffsetsResponse = $deleteShareGroupOffsetsV0.DeleteShareGroupOffsetsResponse
+  export type DeleteShareGroupOffsetsResponseTopic = $deleteShareGroupOffsetsV0.DeleteShareGroupOffsetsResponseTopic
 }
 
 /** @deprecated Import it from `@platformatic/kafka/apis` instead. */
@@ -1401,6 +1426,32 @@ export declare namespace describeQuorumV2 {
   export type DescribeQuorumResponsePartition = $describeQuorumV2.DescribeQuorumResponsePartition
   export type DescribeQuorumResponseTopic = $describeQuorumV2.DescribeQuorumResponseTopic
   export type DescribeQuorumResponseVoter = $describeQuorumV2.DescribeQuorumResponseVoter
+}
+
+/** @deprecated Import it from `@platformatic/kafka/apis` instead. */
+export const describeShareGroupOffsetsV0 = /* @__PURE__ */ lazy<typeof $describeShareGroupOffsetsV0>('./admin/describe-share-group-offsets-v0')
+/** @deprecated Import it from `@platformatic/kafka/apis` instead. */
+export declare namespace describeShareGroupOffsetsV0 {
+  export type DescribeShareGroupOffsetsRequest = $describeShareGroupOffsetsV0.DescribeShareGroupOffsetsRequest
+  export type DescribeShareGroupOffsetsRequestGroup = $describeShareGroupOffsetsV0.DescribeShareGroupOffsetsRequestGroup
+  export type DescribeShareGroupOffsetsRequestTopic = $describeShareGroupOffsetsV0.DescribeShareGroupOffsetsRequestTopic
+  export type DescribeShareGroupOffsetsResponse = $describeShareGroupOffsetsV0.DescribeShareGroupOffsetsResponse
+  export type DescribeShareGroupOffsetsResponseGroup = $describeShareGroupOffsetsV0.DescribeShareGroupOffsetsResponseGroup
+  export type DescribeShareGroupOffsetsResponsePartition = $describeShareGroupOffsetsV0.DescribeShareGroupOffsetsResponsePartition
+  export type DescribeShareGroupOffsetsResponseTopic = $describeShareGroupOffsetsV0.DescribeShareGroupOffsetsResponseTopic
+}
+
+/** @deprecated Import it from `@platformatic/kafka/apis` instead. */
+export const describeShareGroupOffsetsV1 = /* @__PURE__ */ lazy<typeof $describeShareGroupOffsetsV1>('./admin/describe-share-group-offsets-v1')
+/** @deprecated Import it from `@platformatic/kafka/apis` instead. */
+export declare namespace describeShareGroupOffsetsV1 {
+  export type DescribeShareGroupOffsetsRequest = $describeShareGroupOffsetsV1.DescribeShareGroupOffsetsRequest
+  export type DescribeShareGroupOffsetsRequestGroup = $describeShareGroupOffsetsV1.DescribeShareGroupOffsetsRequestGroup
+  export type DescribeShareGroupOffsetsRequestTopic = $describeShareGroupOffsetsV1.DescribeShareGroupOffsetsRequestTopic
+  export type DescribeShareGroupOffsetsResponse = $describeShareGroupOffsetsV1.DescribeShareGroupOffsetsResponse
+  export type DescribeShareGroupOffsetsResponseGroup = $describeShareGroupOffsetsV1.DescribeShareGroupOffsetsResponseGroup
+  export type DescribeShareGroupOffsetsResponsePartition = $describeShareGroupOffsetsV1.DescribeShareGroupOffsetsResponsePartition
+  export type DescribeShareGroupOffsetsResponseTopic = $describeShareGroupOffsetsV1.DescribeShareGroupOffsetsResponseTopic
 }
 
 /** @deprecated Import it from `@platformatic/kafka/apis` instead. */

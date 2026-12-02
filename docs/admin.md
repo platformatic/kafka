@@ -112,7 +112,7 @@ Options:
 
 ### `deleteGroups(options[, callback])`
 
-Deletes one or more consumer groups.
+Deletes one or more consumer groups. It deletes share groups too.
 
 The return value is `void`.
 
@@ -249,6 +249,44 @@ Options:
 | -------- | ------------------------------------------------ | ----------------------------------------------------------- |
 | groupId  | `string`                                         | The consumer group ID from which to delete offsets.         |
 | topics   | `{ name: string, partitionIndexes: number[] }[]` | Array of topics and partitions for which to delete offsets. |
+
+### `listShareGroupOffsets(options[, callback])`
+
+Lists the start offsets of share groups. Every record before the start offset of a partition has been acknowledged or archived. It needs Apache Kafka 4.1 or later.
+
+The return value is an array of groups, with their topics and, for each partition, its `partitionIndex`, `startOffset`, `leaderEpoch` and `lag`. The start offset is `-1` for a partition without one. The lag is `-1` when the broker does not know it, which is always the case before Apache Kafka 4.2. A group without offsets, including one which does not exist, has no topics.
+
+Options:
+
+| Property | Type                                                                                                 | Description                                                             |
+| -------- | ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| groups   | `(string \| { groupId: string, topics?: { name: string, partitionIndexes: number[] }[] \| null })[]` | Groups to list. Without topics, all the topics of the group are listed. |
+
+### `alterShareGroupOffsets(options[, callback])`
+
+Sets the start offsets of a share group, which then delivers the records from there. The group must have no members, and it is created when it does not exist. It needs Apache Kafka 4.1 or later.
+
+The return value is `void`.
+
+Options:
+
+| Property | Type                               | Description                                                  |
+| -------- | ---------------------------------- | ------------------------------------------------------------ |
+| groupId  | `string`                           | The share group ID for which to alter offsets.               |
+| topics   | `AlterConsumerGroupOffsetsTopic[]` | Array of topics with partitions and their new start offsets. |
+
+### `deleteShareGroupOffsets(options[, callback])`
+
+Deletes the start offsets of a share group for whole topics. The group must have no members. It needs Apache Kafka 4.1 or later.
+
+The return value is `void`.
+
+Options:
+
+| Property | Type       | Description                                      |
+| -------- | ---------- | ------------------------------------------------ |
+| groupId  | `string`   | The share group ID from which to delete offsets. |
+| topics   | `string[]` | Topics for which to delete offsets.              |
 
 ### `deleteRecords(options[, callback])`
 

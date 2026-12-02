@@ -2381,8 +2381,10 @@ test('in explicit mode, a message should not be acknowledged once its acquisitio
 
   const stream = await consumer.consume({ topics: ['topic'], acknowledgementMode: 'explicit' })
   const [first] = await read(stream, 1)
+  // The lock started before the record was read
+  const expired = performance.now() + 100
   await waitFor(() => ok(release))
-  await sleep(100)
+  await waitFor(() => ok(performance.now() > expired))
 
   // Accepting the first delivery would accept the second one
   first.acknowledge()
@@ -2480,8 +2482,9 @@ test('in explicit mode, close should not release the records whose lock expired'
 
   const stream = await consumer.consume({ topics: ['topic'], acknowledgementMode: 'explicit' })
   await read(stream, 1)
+  const expired = performance.now() + 100
   await waitFor(() => ok(release))
-  await sleep(100)
+  await waitFor(() => ok(performance.now() > expired))
 
   // Releasing the record could release a new delivery of it
   const closing = stream.close()

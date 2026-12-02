@@ -750,8 +750,8 @@ export class ShareMessagesStream<
       session.partitions.delete(partition.key)
     }
 
-    // The broker locks the records it acquired for this response
-    const expiresAt = Date.now() + response!.acquisitionLockTimeoutMs
+    // The broker starts the locks when it answers, even after holding the fetch for up to maxWaitTime
+    const expiresAt = performance.now() + response!.acquisitionLockTimeoutMs
     let canPush = true
     const partitionErrors: Error[] = []
 
@@ -1093,7 +1093,7 @@ export class ShareMessagesStream<
 
     let record = this.#unacknowledged.get(message)
 
-    if (record && record.expiresAt <= Date.now()) {
+    if (record && record.expiresAt <= performance.now()) {
       this.#expire(message, record)
       record = undefined
     }
@@ -1132,7 +1132,7 @@ export class ShareMessagesStream<
   }
 
   #forgetExpired (): void {
-    const now = Date.now()
+    const now = performance.now()
 
     // The records are in the order they were acquired, so the first one which is still locked ends the search
     for (const [message, record] of this.#unacknowledged) {

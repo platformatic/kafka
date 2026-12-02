@@ -31,7 +31,7 @@ export function createRequest (
   protocols: JoinGroupRequestProtocol[],
   _reason?: NullableString
 ): Writer {
-  return Writer.create()
+  const writer = Writer.create()
     .appendString(groupId, false)
     .appendInt32(sessionTimeoutMs)
     .appendInt32(rebalanceTimeoutMs)
@@ -43,6 +43,10 @@ export function createRequest (
       false,
       false
     )
+
+  writer.context.brokerWait = rebalanceTimeoutMs
+
+  return writer
 }
 /* JoinGroup Response (Version: 1) has the Version 0 response schema. */
 export function parseResponse (

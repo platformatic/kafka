@@ -125,7 +125,7 @@ for await (const message of stream) {
 }
 ```
 
-`acknowledge` returns nothing: the errors of the broker are emitted with `share-consumer:acknowledgement:error`. It throws with the implicit acknowledgement mode, with an unknown type, and when the message was already acknowledged. Once the stream is closed it does nothing, since the record was released. A record which is never acknowledged stays locked until its acquisition lock expires, and is then delivered again.
+`acknowledge` returns nothing: the errors of the broker are emitted with `share-consumer:acknowledgement:error`. It throws with the implicit acknowledgement mode, with an unknown type, and when the message was already acknowledged. Once the stream is closed it does nothing, since the record was released. A record which is never acknowledged stays locked until its acquisition lock expires, and is then delivered again, possibly to the same consumer. The stream then forgets the message: acknowledging it sends nothing, since that would acknowledge the new delivery, and emits a `share-consumer:acknowledgement:error` event with an `INVALID_RECORD_STATE` error instead.
 
 The acknowledgements are sent with the next fetch to the same broker, or when the stream is closed. A renew cannot be sent with a fetch: it is sent on its own right away, or as soon as the fetch inflight on the same broker returns, so call it at least `maxWaitTime` before the lock expires. A fetch can wait up to `maxWaitTime` on the broker, so an acknowledgement can wait as long, and so can `close()`. When the buffer is full and the stream stops fetching, the acknowledgements are sent with each heartbeat instead.
 

@@ -2466,6 +2466,148 @@ test('in explicit mode, a session should stay open while one of its records wait
   )
 })
 
+test('in explicit mode, a message should not be acknowledged once its acquisition lock expired', async t => {
+  const consumer = createShareConsumer(t)
+  let release: (() => void) | undefined
+  const network = mockShareNetwork(consumer, {
+    fetch (_, callback) {
+      if (network.fetches.length === 2) {
+        // The broker delivers the record again once its lock expired. The fetch waits until the test lets it return.
+        const response = fetchResponse('topic-id', [partitionResponse(0, [recordsBatch(0n, ['a'])], [[0n, 0n, 2]])])
+        release = () => callback(null, response)
+        return
+      }
+
+      const response =
+        network.fetches.length === 1
+          ? {
+              ...fetchResponse('topic-id', [partitionResponse(0, [recordsBatch(0n, ['a'])], [[0n, 0n, 1]])]),
+              acquisitionLockTimeoutMs: 100
+            }
+          : emptyFetch()
+
+      setTimeout(() => callback(null, response), 2)
+    }
+  })
+
+  const errors: ShareConsumerAcknowledgementErrorPayload[] = []
+  consumer.on('share-consumer:acknowledgement:error', payload => errors.push(payload))
+
+  const stream = await consumer.consume({ topics: ['topic'], acknowledgementMode: 'explicit' })
+  const [first] = await read(stream, 1)
+  // The lock started before the record was read
+  const expired = performance.now() + 100
+  await waitFor(() => ok(release))
+  await waitFor(() => ok(performance.now() > expired))
+
+  // Accepting the first delivery would accept the second one
+  first.acknowledge()
+  throws(() => first.acknowledge(), { message: 'The message has already been acknowledged.' })
+
+  const next = read(stream, 1)
+  stream.resume()
+  release!()
+  const [second] = await next
+  strictEqual(second.deliveryCount, 2)
+  second.acknowledge()
+
+  await stream.close()
+  deepStrictEqual(acknowledgedOffsets([...network.fetches, ...network.acknowledgements]), new Map([[0n, [ACCEPT]]]))
+
+  strictEqual(errors.length, 1)
+  const [{ error, topic, partition }] = errors
+  deepStrictEqual([topic, partition], ['topic', 0])
+  ok(error instanceof ProtocolError)
+  strictEqual(error.message, protocolErrors.INVALID_RECORD_STATE.message)
+  strictEqual(error.serverErrorMessage, 'The acquisition lock of the record expired.')
+})
+
+test('in explicit mode, a session should be closed once the locks of its unacknowledged records expired', async t => {
+  const consumer = createShareConsumer(t)
+  const network = mockShareNetwork(consumer, {
+    topics: { topic: { id: 'topic-id', leaders: [0, 1] } },
+    fetch (request, callback) {
+      const first = network.fetches.filter(fetch => fetch.broker.host === request.broker.host).length === 1
+      const response =
+        first && request.broker.host === 'broker-1'
+          ? {
+              ...fetchResponse('topic-id', [partitionResponse(1, [recordsBatch(0n, ['x'])], [[0n, 0n, 1]])]),
+              acquisitionLockTimeoutMs: 50
+            }
+          : emptyFetch()
+
+      setTimeout(() => callback(null, response), 2)
+    }
+  })
+
+  const errors: ShareConsumerAcknowledgementErrorPayload[] = []
+  consumer.on('share-consumer:acknowledgement:error', payload => errors.push(payload))
+
+  const stream = await consumer.consume({ topics: ['topic'], acknowledgementMode: 'explicit' })
+  const [message] = await read(stream, 1)
+
+  // Partition 1 is revoked while its record waits for the application, and the lock of the record expires
+  network.assignment = [{ topicId: 'topic-id', partitions: [0] }]
+  stream.resume()
+
+  // The session is closed without acknowledging the record
+  await waitFor(() => ok(network.acknowledgements.length === 1))
+  deepStrictEqual(
+    [
+      network.acknowledgements[0].broker.host,
+      network.acknowledgements[0].epoch,
+      acknowledgementsOf(network.acknowledgements[0])
+    ],
+    ['broker-1', -1, []]
+  )
+
+  message.acknowledge()
+  await sleep(20)
+  strictEqual(network.acknowledgements.length, 1)
+  deepStrictEqual(acknowledgedOffsets(network.fetches), new Map())
+  deepStrictEqual(
+    errors.map(({ topic, partition, error }) => [topic, partition, error.message]),
+    [['topic', 1, protocolErrors.INVALID_RECORD_STATE.message]]
+  )
+})
+
+test('in explicit mode, close should not release the records whose lock expired', async t => {
+  const consumer = createShareConsumer(t)
+  let release: (() => void) | undefined
+  const network = mockShareNetwork(consumer, {
+    fetch (_, callback) {
+      // The second fetch waits on the broker until the test lets it return
+      if (network.fetches.length === 2) {
+        release = () => callback(null, emptyFetch())
+        return
+      }
+
+      const response =
+        network.fetches.length === 1
+          ? {
+              ...fetchResponse('topic-id', [partitionResponse(0, [recordsBatch(0n, ['a'])], [[0n, 0n, 1]])]),
+              acquisitionLockTimeoutMs: 100
+            }
+          : emptyFetch()
+
+      setTimeout(() => callback(null, response), 2)
+    }
+  })
+
+  const stream = await consumer.consume({ topics: ['topic'], acknowledgementMode: 'explicit' })
+  await read(stream, 1)
+  const expired = performance.now() + 100
+  await waitFor(() => ok(release))
+  await waitFor(() => ok(performance.now() > expired))
+
+  // Releasing the record could release a new delivery of it
+  const closing = stream.close()
+  release!()
+  await closing
+
+  deepStrictEqual(acknowledgedOffsets([...network.fetches, ...network.acknowledgements]), new Map())
+})
+
 for (const [action, type] of [
   ['reject', REJECT],
   ['release', RELEASE]

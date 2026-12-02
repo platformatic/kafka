@@ -52,7 +52,7 @@ Creates a new base client.
 | `strict`                | `boolean`              | `false`   | Whether to validate all user-provided options on each request.<br/><br/>This will impact performance so we recommend disabling it in production.                   |
 | `metrics`               | object                 |           | A Prometheus configuration. See the [Metrics section](./metrics.md) for more information.                                                                          |
 | `connectTimeout`        | `number`               | `5000`    | Client connection timeout.                                                                                                                                         |
-| `requestTimeout`        | `number`               | `30000`   | Local timeout in milliseconds while waiting for a response to an in-flight request.                                                                                |
+| `requestTimeout`        | `number`               | `30000`   | Local timeout in milliseconds while waiting for a response to an in-flight request. Fetch and JoinGroup requests get it on top of the time the broker may hold them: `maxWaitTime` and `rebalanceTimeout`.                                                                                |
 | `maxInflights`          | `number`               | `5`       | Amount of request to send in parallel to Kafka without awaiting for responses, when allowed from the protocol.                                                     |
 | `keepAlive`             | `KeepAliveOptions`     |           | Enables TCP keep-alive on broker connections. See section below.                                                                                                   |
 | `connectionsMaxIdle`    | `number`               |           | Close a broker connection that has had no traffic and no pending requests for this many milliseconds. The next request reconnects. `0` or unset disables it.       |
@@ -181,6 +181,8 @@ Both options are valid and control different things:
 - `requestTimeout`: client-side timeout that limits how long this client waits for a response on an in-flight request.
 
 In practice, `requestTimeout` is the guard for `TimeoutError: Request timed out` coming from the connection layer.
+
+Some requests are held by the broker before it answers: a Fetch for up to `maxWaitTime` when there is no data, and a JoinGroup for up to the rebalance timeout while the group rebalances. For those, the client waits `requestTimeout` on top of that time, so a `requestTimeout` lower than `maxWaitTime` does not time out a fetch on an idle topic.
 
 ## TCP keep-alive
 

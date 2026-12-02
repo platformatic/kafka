@@ -228,6 +228,8 @@ export class ShareMessagesStream<
   // Renewing needs version 2 of ShareAcknowledge, which came with version 2 of ShareFetch. It is known once the stream
   // has fetched, which it has done before it delivers any message.
   #renewSupported: boolean
+  // The duration of the acquisition locks, from the last ShareFetch response
+  #lockDuration: number
   #messageAcknowledger: MessageAcknowledger<Key, Value, HeaderKey, HeaderValue>
   #sessions: Map<number, ShareSession>
   // In the implicit acknowledgement mode, the records pushed to the stream which may still be in its buffer, in the
@@ -277,6 +279,7 @@ export class ShareMessagesStream<
     this.#deserializationErrorHandler = options.onDeserializationError
     this.#explicit = options.acknowledgementMode === ShareAcknowledgementModes.EXPLICIT
     this.#renewSupported = false
+    this.#lockDuration = 0
     this.#messageAcknowledger = this.#acknowledgeMessage.bind(this)
     this.#sessions = new Map()
     this.#buffered = []
@@ -764,7 +767,8 @@ export class ShareMessagesStream<
     }
 
     // The broker starts the locks when it answers, even after holding the fetch for up to maxWaitTime
-    const expiresAt = performance.now() + response!.acquisitionLockTimeoutMs
+    this.#lockDuration = response!.acquisitionLockTimeoutMs
+    const expiresAt = performance.now() + this.#lockDuration
     let canPush = true
     const partitionErrors: Error[] = []
 
@@ -1138,6 +1142,11 @@ export class ShareMessagesStream<
         throw new UserError('The broker does not support renewing the acquisition locks.')
       }
 
+      // The broker restarts the lock when it gets the renew, which is not earlier. The record moves to the end, so that
+      // the records stay in the order their locks expire.
+      record.expiresAt = performance.now() + this.#lockDuration
+      this.#unacknowledged.delete(message)
+      this.#unacknowledged.set(message, record)
       this.#renew(record)
       return
     }

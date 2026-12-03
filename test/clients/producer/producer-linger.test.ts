@@ -85,8 +85,8 @@ test('linger and batchMaxBytes should be accepted', async t => {
   ok(producer instanceof Producer)
 })
 
-test('send should produce on its own when linger is not set', async t => {
-  const producer = createProducer(t, { serializers: stringSerializers })
+test('send should produce on its own when neither linger nor autoBatching is set', async t => {
+  const producer = createProducer(t, { serializers: stringSerializers, autoBatching: false })
   const topic = await createTopic(t, true)
   await producer.metadata({ topics: [topic] })
 

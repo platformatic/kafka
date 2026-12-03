@@ -240,7 +240,7 @@ test('issue-472: a late failure on another partition preserves the recovered epo
 })
 
 test('issue-309: concurrent idempotent sends claim distinct partition sequences', async t => {
-  const producer = createProducer(t, { idempotent: true })
+  const producer = createProducer(t, { idempotent: true, autoBatching: false })
   const topic = await createTopic(t)
   const firstSequences: number[] = []
   let initCalls = 0

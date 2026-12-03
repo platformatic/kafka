@@ -281,6 +281,7 @@ export class MessagesStream<
   #headerValueDeserializer: Deserializer<HeaderValue>
   #deserializersUseHeaders: boolean
   #autocommitEnabled: boolean
+  #keepPositionsOnRebalance: boolean
   #autocommitInterval: NodeJS.Timeout | null
   #autocommitInflight: boolean
   #closed: boolean
@@ -326,6 +327,7 @@ export class MessagesStream<
     const {
       autocommit,
       waitForPendingCommitsOnRebalance,
+      keepPositionsOnRebalance,
       mode,
       fallbackMode,
       maxFetches,
@@ -396,6 +398,7 @@ export class MessagesStream<
     this.#deserializersUseHeaders =
       !dataOnlyDeserializers.has(this.#keyDeserializer) || !dataOnlyDeserializers.has(this.#valueDeserializer)
     this.#autocommitEnabled = !!options.autocommit
+    this.#keepPositionsOnRebalance = !!keepPositionsOnRebalance
     this.#messageCommitter = this.#commit.bind(this)
     this.#autocommitInflight = false
     this.#closed = false
@@ -1991,6 +1994,19 @@ export class MessagesStream<
     // stream does not own would be kept when it is assigned back, instead of resolving its offset again.
     const assigned = this.#mode === MessagesStreamModes.COMMITTED ? this.#assignedPartitionKeys() : undefined
 
+    // A position survives only for the partitions kept through the rebalance, since #forgetRevokedPartitions
+    // drops the others. With keepPositionsOnRebalance they continue from it instead of their committed offset,
+    // so the records already delivered but not committed yet are not delivered again.
+    const kept = new Set<string>()
+    const keptCommits = new Map<string, bigint>()
+    if (assigned && this.#keepPositionsOnRebalance) {
+      for (const key of assigned) {
+        if (this.#offsetsToFetch.has(key)) {
+          kept.add(key)
+        }
+      }
+    }
+
     for (const [topic, partitions] of offsets) {
       for (let i = 0; i < partitions.length; i++) {
         const key = partitionKey(topic, i)
@@ -2010,6 +2026,14 @@ export class MessagesStream<
         const offset = partitions[i]
 
         if (assigned && !assigned.has(partitionKey(topic, i))) {
+          continue
+        }
+
+        if (kept.has(partitionKey(topic, i))) {
+          if (offset >= 0n) {
+            keptCommits.set(partitionKey(topic, i), offset)
+          }
+
           continue
         }
 
@@ -2042,6 +2066,12 @@ export class MessagesStream<
         const key = partitionKey(topic, partition)
         const committed = this.#offsetsToFetch.get(key)!
         this.#offsetsCommitted.set(key, committed)
+
+        // The position of a kept partition is past its committed offset
+        const keptCommit = keptCommits.get(key)
+        if (typeof keptCommit !== 'undefined') {
+          this.#offsetsCommitted.set(key, keptCommit)
+        }
       }
     }
 

@@ -1860,7 +1860,7 @@ test('orderedSends should be validated', () => {
 })
 
 test('send should keep the order of concurrent calls when a request is sent again', async t => {
-  const producer = createProducer(t, { orderedSends: true })
+  const producer = createProducer(t, { orderedSends: true, autoBatching: false })
   const testTopic = await createTopic(t, true)
 
   // Produce once so that the leader of the partition is settled and only the mocked failure happens
@@ -1959,7 +1959,7 @@ test('send should not wait for the calls which write to other partitions', async
 })
 
 test('send should produce the calls which wait for the same partition in a single request', async t => {
-  const producer = createProducer(t, { orderedSends: true })
+  const producer = createProducer(t, { orderedSends: true, autoBatching: false })
   const testTopic = await createTopic(t, true)
 
   await producer.send({ messages: [{ topic: testTopic, value: Buffer.from('warmup') }] })
@@ -2095,7 +2095,7 @@ test('send should not make two waiting requests wait for each other', async t =>
 })
 
 test('send should fail all the calls which shared a request', async t => {
-  const producer = createProducer(t, { orderedSends: true })
+  const producer = createProducer(t, { orderedSends: true, autoBatching: false })
   const testTopic = await createTopic(t, true)
 
   await producer.send({ messages: [{ topic: testTopic, value: Buffer.from('warmup') }] })
@@ -2305,7 +2305,7 @@ test('send should recover idempotent producer after OUT_OF_ORDER_SEQUENCE_NUMBER
 })
 
 test('send should serialize concurrent per-call idempotent sends to the same partition', async t => {
-  const producer = createProducer(t, { orderedSends: false })
+  const producer = createProducer(t, { orderedSends: false, autoBatching: false })
   const testTopic = await createTopic(t)
   const firstSequences: number[] = []
   const callbacks: (() => void)[] = []
@@ -2342,7 +2342,7 @@ test('send should serialize concurrent per-call idempotent sends to the same par
 })
 
 test('send should assign idempotent sequences in order for concurrent sends to the same partition', async t => {
-  const producer = createProducer(t, { idempotent: true, orderedSends: true })
+  const producer = createProducer(t, { idempotent: true, orderedSends: true, autoBatching: false })
   const testTopic = await createTopic(t)
   const firstSequences: number[] = []
   let inflight = 0
@@ -2382,7 +2382,7 @@ test('send should assign idempotent sequences in order for concurrent sends to t
 })
 
 test('send should use the new idempotent producer for the calls which waited for a failed request', async t => {
-  const producer = createProducer(t, { idempotent: true, orderedSends: true })
+  const producer = createProducer(t, { idempotent: true, orderedSends: true, autoBatching: false })
   const testTopic = await createTopic(t)
   const requests: [bigint, number, number][] = []
   let initCalls = 0
@@ -3206,6 +3206,74 @@ for (const orderedSends of [false, true]) {
     ])
   })
 }
+
+test('send should only fail the merged calls whose partitions were not appended', async t => {
+  const producer = createProducer(t, { idempotent: false, retries: 0 })
+  const testTopic = await createTopic(t)
+  const requests: string[] = []
+
+  mockLeaders(producer, testTopic, () => [0, 0, 0])
+  mockProducerApis(
+    producer,
+    () => 1n,
+    (connection, _acks, _timeout, messages, _produceOptions, apiCallback) => {
+      requests.push(describeRequest(connection, messages))
+
+      // Partition 1 never gets enough replicas
+      respond(apiCallback!, testTopic, [
+        { index: 0, offset: 10n },
+        { index: 1, errorCode: 19 },
+        { index: 2, offset: 30n }
+      ])
+    }
+  )
+
+  // Ten calls made in the same tick, one message each, on partitions 0, 1, 2, 0, 1, 2 and so on
+  const sends = Array.from({ length: 10 }, (_, i) => {
+    return producer.send({ messages: [{ topic: testTopic, partition: i % 3, value: Buffer.from(`message-${i}`) }] })
+  })
+
+  // A call with messages on a partition which is appended and on the one which is not
+  sends.push(
+    producer.send({
+      messages: [2, 1].map(partition => ({ topic: testTopic, partition, value: Buffer.from('message') }))
+    })
+  )
+
+  const results = await Promise.allSettled(sends)
+
+  strictEqual(requests.length, 1)
+
+  // Each call which succeeds gets the offset of its own message
+  deepStrictEqual(
+    results.map(result => (result.status === 'fulfilled' ? result.value.offsets : result.status)),
+    [
+      [{ topic: testTopic, partition: 0, offset: 10n }],
+      'rejected',
+      [{ topic: testTopic, partition: 2, offset: 30n }],
+      [{ topic: testTopic, partition: 0, offset: 11n }],
+      'rejected',
+      [{ topic: testTopic, partition: 2, offset: 31n }],
+      [{ topic: testTopic, partition: 0, offset: 12n }],
+      'rejected',
+      [{ topic: testTopic, partition: 2, offset: 32n }],
+      [{ topic: testTopic, partition: 0, offset: 13n }],
+      'rejected'
+    ]
+  )
+
+  // The calls which fail all get the error of the request, which tells what was appended
+  const errors = results.filter(result => result.status === 'rejected').map(result => result.reason)
+
+  strictEqual(new Set(errors).size, 1)
+  ok(findErrorBy(errors[0] as Error, 'apiId', 'NOT_ENOUGH_REPLICAS'))
+  deepStrictEqual((errors[0] as GenericError).produced, {
+    offsets: [
+      { topic: testTopic, partition: 0, offset: 10n },
+      { topic: testTopic, partition: 2, offset: 30n }
+    ]
+  })
+})
 
 test('send should report the partitions appended before it failed', async t => {
   const producer = createProducer(t, { idempotent: false, retries: 2, retryDelay: 0 })

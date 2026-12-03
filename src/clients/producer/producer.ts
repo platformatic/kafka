@@ -317,7 +317,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     this.#linger = options.linger ?? 0
     this.#partitionTails = new Map()
     this.#orderedSends = options.orderedSends ?? false
-    this.#autoBatching = options.autoBatching ?? false
+    this.#autoBatching = options.autoBatching ?? true
     this.#flushPendingSendsNow = () => this.#flushPendingSends()
     // process.nextTick() cannot be cancelled, so this does nothing when the calls have already been sent
     this.#flushPendingSendsTick = pending => {
@@ -1544,6 +1544,10 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     The broker returns the offset of the first message of each partition. Messages keep their order
     within a partition, so the offset of each message is that one plus the number of messages which
     precede it in the same partition. Each send() is given the offset of its own first message.
+
+    When the request fails, the partitions which were written anyway are known. A send() fails only if
+    one of its messages was for a partition which was not written, and the others succeed as they would
+    have done on their own.
   */
   #notifySends (
     messages: MessageRecord[],
@@ -1557,17 +1561,16 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       return
     }
 
-    if (error) {
-      for (const send of sends) {
-        send.callback(error)
-      }
+    // When the request has failed, the partitions which were written anyway are attached to the error
+    const written = error ? (error as GenericError).produced?.offsets : result!.offsets
 
-      return
-    }
-
-    if (!result!.offsets) {
+    if (!written) {
       for (const send of sends) {
-        send.callback(null, { unwritableNodes: result!.unwritableNodes?.slice() })
+        if (error) {
+          send.callback(error)
+        } else {
+          send.callback(null, { unwritableNodes: result!.unwritableNodes?.slice() })
+        }
       }
 
       return
@@ -1575,7 +1578,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
     const firstOffsets = new Map<string, Map<number, bigint>>()
 
-    for (const { topic, partition, offset } of result!.offsets) {
+    for (const { topic, partition, offset } of written as NonNullable<ProduceResult['offsets']>) {
       let topicOffsets = firstOffsets.get(topic)
       if (!topicOffsets) {
         topicOffsets = new Map()
@@ -1591,6 +1594,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     for (const send of sends) {
       const offsets: NonNullable<ProduceResult['offsets']> = []
       const seen = new Map<string, Set<number>>()
+      let failed = false
 
       for (const end = index + send.count; index < end; index++) {
         const topic = messages[index].topic
@@ -1616,8 +1620,9 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
           const firstOffset = firstOffsets.get(topic)?.get(partition)
 
-          /* c8 ignore next 3 - The broker always returns an offset for the partitions it was sent */
+          // Without an error the broker always returns an offset for the partitions it was sent
           if (typeof firstOffset === 'undefined') {
+            failed = true
             continue
           }
 
@@ -1626,7 +1631,11 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         }
       }
 
-      send.callback(null, { offsets })
+      if (error && failed) {
+        send.callback(error)
+      } else {
+        send.callback(null, { offsets })
+      }
     }
   }
 

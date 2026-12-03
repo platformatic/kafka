@@ -74,6 +74,7 @@ Each tracing channel publishes events with the following common properties:
 | `plt:kafka:admin:clientQuotas`         | `Admin`          | Traces a `Admin.describeClientQuotas` or `Admin.alterClientQuotas` request.                                                  |
 | `plt:kafka:admin:logDirs`              | `Admin`          | Traces a `Admin.describeLogDirs` request.                                                                                    |
 | `plt:kafka:admin:consumerGroupOffsets` | `Admin`          | Traces a `Admin.listConsumerGroupOffsets` or `Admin.deleteConsumerGroupOffsets` request.                                     |
+| `plt:kafka:admin:shareGroupOffsets`    | `Admin`          | Traces a `Admin.listShareGroupOffsets`, `Admin.alterShareGroupOffsets` or `Admin.deleteShareGroupOffsets` request.           |
 | `plt:kafka:admin:configs`              | `Admin`          | Traces a `Admin.describeConfigs`, `Admin.alterConfigs`, or `Admin.incrementalAlterConfigs` request.                          |
 | `plt:kafka:admin:acls`                 | `Admin`          | Traces a `Admin.createAcls`, `Admin.describeAcls` or `Admin.deleteAcls` request.                                             |
 | `plt:kafka:admin:offsets`              | `Admin`          | Traces a `Admin.listOffsets` request.                                                                                        |
@@ -86,3 +87,5 @@ Each tracing channel publishes events with the following common properties:
 | `plt:kafka:consumer:consumes`          | `Consumer`       | Traces a `Consumer.consume` request.                                                                                         |
 | `plt:kafka:consumer:commits`           | `Consumer`       | Traces a `Consumer.commit` request.                                                                                          |
 | `plt:kafka:consumer:offsets`           | `Consumer`       | Traces a `Consumer.listOffsets` or `Consumer.listCommittedOffsets` request.                                                  |
+| `plt:kafka:share-consumer:group`       | `ShareConsumer`  | Traces a `ShareConsumer.joinGroup` or `ShareConsumer.leaveGroup` request, or the search of the group coordinator.            |
+| `plt:kafka:share-consumer:heartbeat`   | `ShareConsumer`  | Traces the `ShareConsumer` heartbeat requests.                                                                               |

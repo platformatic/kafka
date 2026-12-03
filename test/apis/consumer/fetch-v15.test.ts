@@ -40,6 +40,7 @@ test('createRequest serializes basic parameters correctly', () => {
     [],
     rackId
   )
+  strictEqual(writer.context.brokerWait, maxWaitMs)
 
   // Verify it returns a Writer
   ok(writer instanceof Writer)

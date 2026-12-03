@@ -26,7 +26,14 @@ import {
   producerSendsChannel,
   producerTransactionsChannel
 } from '../../diagnostic.ts'
-import { findErrorBy, type GenericError, NetworkError, type ProtocolError, UserError } from '../../errors.ts'
+import {
+  findErrorBy,
+  type GenericError,
+  NetworkError,
+  type ProtocolError,
+  TimeoutError,
+  UserError
+} from '../../errors.ts'
 import { type Broker, type Connection } from '../../network/connection.ts'
 import {
   type CreateRecordsBatchOptions,
@@ -127,6 +134,32 @@ const dataOnlySerializers = new Set<unknown>([noopSerializer, stringSerializer, 
 interface SendCall {
   count: number
   callback: CallbackWithPromise<ProduceResult>
+}
+
+/*
+  The callback of a send() which has a sendTimeout tells whether the send has failed because of it, see
+  #sendWithTimeout. A request is not written, nor retried, once this is true for all the calls it is made for.
+*/
+const kTimedOut = Symbol('plt.kafka.producer.timedOut')
+
+type TimedOutCheck = () => boolean
+
+const abandonedMessage = 'The messages were not produced as all their sends timed out.'
+type TimedCallback = CallbackWithPromise<ProduceResult> & { [kTimedOut]?: TimedOutCheck }
+
+function timedOutCheckOf (callback: CallbackWithPromise<ProduceResult>): TimedOutCheck | undefined {
+  return (callback as TimedCallback)[kTimedOut]
+}
+
+// When some of the calls have a sendTimeout, what tells whether all of them have failed because of it
+function sendsTimedOutCheck (sends: SendCall[]): TimedOutCheck | undefined {
+  for (const { callback } of sends) {
+    if (timedOutCheckOf(callback)) {
+      return () => sends.every(send => timedOutCheckOf(send.callback)?.() === true)
+    }
+  }
+
+  return undefined
 }
 
 interface PendingSends {
@@ -509,10 +542,21 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       }
     }
 
-    options.acks ??= idempotent ? ProduceAcks.ALL : ProduceAcks.LEADER
+    /*
+      A transaction must only be committed or aborted once its requests have completed. A send which failed while
+      its request was still in flight would let them race, so the sends of a transaction are not bounded.
+    */
+    if (this.#transaction && typeof options.sendTimeout !== 'undefined') {
+      callback(new UserError('Cannot use sendTimeout within a transaction.'))
+      return callback[kCallbackPromise]
+    }
+
+    options.acks ??= idempotent ? ProduceAcks.ALL : (this[kOptions].acks ?? ProduceAcks.LEADER)
+
+    const sendTimeout = this.#transaction ? undefined : (options.sendTimeout ?? this[kOptions].sendTimeout)
 
     producerSendsChannel.traceCallback(
-      this.#sendOperation,
+      typeof sendTimeout === 'number' ? this.#sendWithTimeout.bind(this, sendTimeout) : this.#sendOperation,
       1,
       createDiagnosticContext({ client: this, operation: 'send', options }),
       this,
@@ -574,6 +618,12 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
     if (!this[kOptions].idempotent) {
       callback(new UserError('Cannot begin a transaction on a non-idempotent producer.'))
+      return callback[kCallbackPromise]
+    }
+
+    // See send()
+    if (typeof options.sendTimeout !== 'undefined') {
+      callback(new UserError('Cannot use sendTimeout within a transaction.'))
       return callback[kCallbackPromise]
     }
 
@@ -1080,8 +1130,8 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                   connection!,
                   transactionalId,
                   this[kOptions].timeout!,
-                  options.producerId ?? this[kOptions].producerId ?? 0n,
-                  options.producerEpoch ?? this[kOptions].producerEpoch ?? 0,
+                  api!.version >= 3 ? (options.producerId ?? this[kOptions].producerId ?? -1n) : undefined,
+                  api!.version >= 3 ? (options.producerEpoch ?? this[kOptions].producerEpoch ?? -1) : undefined,
                   (error, response) => {
                     retryCallback(this.#handleError(error), response)
                   }
@@ -1118,6 +1168,39 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       },
       callback
     )
+  }
+
+  /*
+    Fails the send() with a TimeoutError once sendTimeout milliseconds have passed, whatever is still going on.
+
+    This is best-effort: a request which is in flight is not cancelled, so the messages might still be produced.
+    A request stops retrying, and is not written again, only once all the calls it is made for have failed this
+    way, as with linger it can carry the messages of calls which have a longer sendTimeout, or none.
+  */
+  #sendWithTimeout (
+    sendTimeout: number,
+    options: SendOptions<Key, Value, HeaderKey, HeaderValue>,
+    callback: CallbackWithPromise<ProduceResult>
+  ): void {
+    let timedOut = false
+
+    const timer = setTimeout(() => {
+      timedOut = true
+      callback(new TimeoutError(`Producing messages timed out after ${sendTimeout} ms.`))
+    }, sendTimeout)
+
+    const timedCallback: TimedCallback = (error, result) => {
+      if (timedOut) {
+        return
+      }
+
+      clearTimeout(timer)
+      callback(error, result)
+    }
+
+    timedCallback[kTimedOut] = () => timedOut
+
+    this.#sendOperation(options, timedCallback)
   }
 
   #send (options: SendOptions<Key, Value, HeaderKey, HeaderValue>, callback: CallbackWithPromise<ProduceResult>): void {
@@ -1432,22 +1515,26 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
     this.#lingerInflight++
 
+    const callback: TimedCallback = (error, result) => {
+      this.#lingerInflight--
+
+      // What has been waiting for this request is sent before the calls are notified, as they might send more
+      if (this.#lingerInflight === 0 && this.#pendingSends && this.#pendingSends.bytes >= this.#batchMaxBytes) {
+        this.#flushPendingSends()
+      }
+
+      this.#notifySends(messages, sends, error, result)
+      onComplete?.()
+    }
+
+    callback[kTimedOut] = sendsTimedOutCheck(sends)
+
     this.#performSend(
       pending.topics ? Array.from(pending.topics) : pending.firstTopics,
       messages,
       pending.sendOptions as Required<SendOptions<Key, Value, HeaderKey, HeaderValue>>,
       pending.produceOptions,
-      (error, result) => {
-        this.#lingerInflight--
-
-        // What has been waiting for this request is sent before the calls are notified, as they might send more
-        if (this.#lingerInflight === 0 && this.#pendingSends && this.#pendingSends.bytes >= this.#batchMaxBytes) {
-          this.#flushPendingSends()
-        }
-
-        this.#notifySends(messages, sends, error, result)
-        onComplete?.()
-      }
+      callback
     )
   }
 
@@ -1550,7 +1637,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     produceOptions: Partial<CreateRecordsBatchOptions>,
     callback: CallbackWithPromise<ProduceResult>
   ): void {
-    if (this.#orderedSends) {
+    if (this.#orderedSends || sendOptions.idempotent) {
       this.#performOrderedSend(topics, messages, sendOptions, produceOptions, callback)
       return
     }
@@ -1616,6 +1703,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         sendOptions,
         produceOptions,
         sendOptions.repeatOnStaleMetadata,
+        timedOutCheckOf(callback),
         {},
         (error, results) => {
           this.#metricsProducedMessages?.inc(messages.length)
@@ -1637,7 +1725,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   }
 
   /*
-    What send() does when orderedSends is enabled.
+    Idempotent sends always use this queue, even when orderedSends is disabled.
 
     A request which fails can be sent again, and by then a later request for the same partition might
     have been written already: it was on the wire before the failure was known. To keep the messages of a
@@ -1833,6 +1921,15 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     // No other call can join from now on
     operation.started = true
 
+    /*
+      Nothing is reserved, such as sequences, for calls which have all failed with their sendTimeout.
+      The operation completes on the next tick, as a long queue of such operations would otherwise exhaust the stack.
+    */
+    if (sendsTimedOutCheck(operation.sends)?.()) {
+      process.nextTick(() => this.#completeOrderedSend(operation, new TimeoutError(abandonedMessage)))
+      return
+    }
+
     const { sendOptions, produceOptions } = operation
 
     if (!metadata) {
@@ -1947,14 +2044,14 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       sendOptions,
       produceOptions,
       sendOptions.repeatOnStaleMetadata,
+      sendsTimedOutCheck(operation.sends),
       {},
       (error, results) => {
         this.#metricsProducedMessages?.inc(messages.length)
 
         if (error) {
-          if (sendOptions.idempotent && !this.#transaction) {
-            this.#producerInfo = undefined
-            this.#sequences.clear()
+          if (sendOptions.idempotent) {
+            this.#invalidateProducer(produceOptions)
           }
 
           ;(error as GenericError).produced = results
@@ -2007,6 +2104,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     sendOptions: Required<SendOptions<Key, Value, HeaderKey, HeaderValue>>,
     produceOptions: Partial<CreateRecordsBatchOptions>,
     repeatOnStaleMetadata: boolean,
+    timedOut: TimedOutCheck | undefined,
     results: ProduceResult,
     callback: (error: Error | null, results: ProduceResult) => void
   ): void {
@@ -2028,6 +2126,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           repeatOnStaleMetadata,
           produceOptions,
           true,
+          timedOut,
           concurrentCallback
         )
       },
@@ -2100,6 +2199,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
             sendOptions,
             produceOptions,
             false,
+            timedOut,
             results,
             (error, results) => {
               // Report the partitions in the order they were first sent in, as when no leader moved
@@ -2136,6 +2236,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     repeatOnStaleMetadata: boolean,
     produceOptions: Partial<CreateRecordsBatchOptions>,
     recoverOnProducerStateLoss: boolean,
+    timedOut: TimedOutCheck | undefined,
     callback: CallbackWithPromise<boolean | ProduceResponse>
   ): void {
     let refreshMetadata = false
@@ -2143,6 +2244,12 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     this[kPerformWithRetry]<boolean | ProduceResponse>(
       'produce',
       retryCallback => {
+        // No attempt starts for calls which have all failed with their sendTimeout
+        if (timedOut?.()) {
+          retryCallback(new TimeoutError(abandonedMessage))
+          return
+        }
+
         this[kMetadata]({ topics, autocreateTopics, forceUpdate: refreshMetadata, retries: 0 }, (error, metadata) => {
           if (error) {
             refreshMetadata = NetworkError.isRetryable(error)
@@ -2168,6 +2275,12 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                 return
               }
 
+              // Nor is anything written when they have while the attempt was getting there
+              if (timedOut?.()) {
+                retryCallback(new TimeoutError(abandonedMessage))
+                return
+              }
+
               api!(connection!, acks, timeout, destination.messages, produceOptions, (error, response) => {
                 if (acks !== ProduceAcks.NO_RESPONSE) {
                   this.#acknowledge(destination, error, response as ProduceResponse)
@@ -2182,7 +2295,14 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       },
       (error, results) => {
         if (error) {
-          if (recoverOnProducerStateLoss && !this.#transaction && this.#isProducerStateLost(error)) {
+          // Only the head of a partition's queue can reach the broker, so a sequence refusal is a real gap.
+          if (
+            recoverOnProducerStateLoss &&
+            !timedOut?.() &&
+            produceOptions.sequences &&
+            !this.#transaction &&
+            this.#isProducerStateLost(error)
+          ) {
             this.#recoverIdempotentProducer(destination.messages, produceOptions, (error, recoveredProduceOptions) => {
               if (error) {
                 callback(error)
@@ -2198,7 +2318,14 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                 repeatOnStaleMetadata,
                 recoveredProduceOptions!,
                 false,
-                callback
+                timedOut,
+                (error, results) => {
+                  if (error) {
+                    this.#invalidateProducer(recoveredProduceOptions!)
+                  }
+
+                  callback(error, results)
+                }
               )
             })
             return
@@ -2213,6 +2340,11 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       0,
       [],
       error => {
+        // There is nobody left to retry for
+        if (timedOut?.()) {
+          return true
+        }
+
         /* c8 ignore next 3 - Hard to test */
         if (!repeatOnStaleMetadata) {
           return false
@@ -2266,15 +2398,26 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     )
   }
 
+  #invalidateProducer (options: Partial<CreateRecordsBatchOptions>): void {
+    // A late failure from another partition must not invalidate the recovered session.
+    const current = this.#producerInfo
+    if (
+      !this.#transaction &&
+      current &&
+      current.producerId === options.producerId &&
+      current.producerEpoch === options.producerEpoch
+    ) {
+      this.#producerInfo = undefined
+      this.#sequences.clear()
+    }
+  }
+
   #recoverIdempotentProducer (
     messages: MessageRecord[],
     produceOptions: Partial<CreateRecordsBatchOptions>,
     callback: CallbackWithPromise<Partial<CreateRecordsBatchOptions>>
   ): void {
-    this.#producerInfo = undefined
-    this.#sequences.clear()
-
-    this.initIdempotentProducer({}, (error, producerInfo) => {
+    const resend: CallbackWithPromise<ProducerInfo> = (error, producerInfo) => {
       if (error) {
         callback(error)
         return
@@ -2297,7 +2440,23 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         producerEpoch: producerInfo!.producerEpoch,
         sequences
       })
-    })
+    }
+
+    // Another partition may already have recovered from the same loss of producer state.
+    const current = this.#producerInfo
+    if (
+      current &&
+      (current.producerId !== produceOptions.producerId || current.producerEpoch !== produceOptions.producerEpoch)
+    ) {
+      resend(null, current)
+      return
+    }
+
+    this.#producerInfo = undefined
+    this.initIdempotentProducer(
+      { producerId: produceOptions.producerId, producerEpoch: produceOptions.producerEpoch },
+      resend
+    )
   }
 
   #getCoordinatorConnection (callback: CallbackWithPromise<Connection>): void {

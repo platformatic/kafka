@@ -3,7 +3,7 @@ import type { Type } from 'avsc'
 import { createRequire } from 'node:module'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { type ConnectionOptions as TLSConnectionOptions } from 'node:tls'
-import type { parse, Root } from 'protobufjs'
+import type { Namespace, parse, ReflectionObject, Root, Type as ProtobufType } from 'protobufjs'
 import { type Callback } from '../apis/definitions.ts'
 import {
   type BeforeDeserializationHook,
@@ -30,6 +30,7 @@ import { type CredentialProvider } from '../network/connection.ts'
 import { EMPTY_BUFFER } from '../protocol/definitions.ts'
 import { type MessageToConsume, type MessageToProduce } from '../protocol/records.ts'
 import { getCredential } from '../protocol/sasl/utils.ts'
+import { Writer } from '../protocol/writer.ts'
 import { AbstractSchemaRegistry } from './abstract.ts'
 
 const require = createRequire(import.meta.url)
@@ -132,6 +133,7 @@ export interface ConfluentSchemaRegistryOptions {
   tls?: TLSConnectionOptions
   ssl?: TLSConnectionOptions // Alias for tls
   protobufTypeMapper?: ConfluentSchemaRegistryProtobufTypeMapper
+  protobufLegacyFallback?: boolean
   jsonValidateSend?: boolean
   jsonAjvOptions?: Options
 }
@@ -210,6 +212,80 @@ export function trackConsumedPayloadLength (
   metadata.lengths[type] = data.length
 }
 
+function isProtobufMessageType (object: ReflectionObject): object is ProtobufType {
+  return 'fields' in object
+}
+
+// The message indexes of the first message type of a schema, [0], which are written as a single 0 byte
+export const protobufFirstMessageIndexes = Buffer.from([0])
+
+const protobufMessageIndexesCache = new WeakMap<ProtobufType, Buffer>()
+
+/*
+  In the Confluent wire format a Protobuf payload is preceded, right after the schema ID, by the position
+  of its message type inside the schema: a zigzag varint count followed by one zigzag varint index per
+  nesting level. The most common position, [0], is written as a single 0 byte.
+
+  The result is cached per type and shared, so it must not be modified.
+*/
+export function encodeProtobufMessageIndexes (type: ProtobufType): Buffer {
+  let encoded = protobufMessageIndexesCache.get(type)
+
+  if (encoded) {
+    return encoded
+  }
+
+  const indexes: number[] = []
+  let current = type
+
+  // Walk up through the messages the type is nested in, until the package (or the root) is reached
+  while (current.parent) {
+    const parent: Namespace = current.parent
+    indexes.unshift(parent.nestedArray.filter(isProtobufMessageType).indexOf(current))
+
+    if (!isProtobufMessageType(parent)) {
+      break
+    }
+
+    current = parent
+  }
+
+  if (indexes.length === 1 && indexes[0] === 0) {
+    encoded = protobufFirstMessageIndexes
+  } else {
+    const writer = Writer.create().appendVarInt(indexes.length)
+    for (const index of indexes) {
+      writer.appendVarInt(index)
+    }
+
+    encoded = writer.buffer
+  }
+
+  protobufMessageIndexesCache.set(type, encoded)
+  return encoded
+}
+
+/*
+  Checks that the message indexes at the given offset are the ones of the given type. Since the indexes of a type
+  are unique within its schema, this checks both that they point to an existing message type and that it is the
+  expected one. It returns the offset of the Protobuf message, or -1 when the indexes do not match.
+*/
+export function readProtobufMessageIndexes (data: Buffer, offset: number, type: ProtobufType): number {
+  const expected = encodeProtobufMessageIndexes(type)
+  const end = offset + expected.length
+
+  if (end <= data.length && expected.equals(data.subarray(offset, end))) {
+    return end
+  }
+
+  // [0] can also be written in its long form, a count of 1 followed by 0
+  if (expected === protobufFirstMessageIndexes && data[offset] === 2 && data[offset + 1] === 0) {
+    return offset + 2
+  }
+
+  return -1
+}
+
 /* c8 ignore next 8 */
 export function defaultProtobufTypeMapper (
   _: number,
@@ -230,6 +306,7 @@ export class ConfluentSchemaRegistry<
   #schemas: Map<number, Schema>
   #protobufParse: typeof parse | undefined
   #protobufTypeMapper: ConfluentSchemaRegistryProtobufTypeMapper
+  #protobufLegacyFallback: boolean
   #jsonValidateSend: boolean
   #jsonAjvOptions: Options
   #jsonAjv: Promise<JsonSchemaValidators> | undefined
@@ -248,6 +325,7 @@ export class ConfluentSchemaRegistry<
     this.#url = options.url
     this.#schemas = new Map()
     this.#protobufTypeMapper = options.protobufTypeMapper ?? defaultProtobufTypeMapper
+    this.#protobufLegacyFallback = options.protobufLegacyFallback ?? true
     this.#jsonValidateSend = options.jsonValidateSend ?? false
     this.#jsonAjvOptions = { allErrors: true, coerceTypes: false, strict: true, ...options.jsonAjvOptions }
     this.#auth = options.auth
@@ -579,7 +657,10 @@ export class ConfluentSchemaRegistry<
         {
           const typeName = this.#protobufTypeMapper(schemaId, type, message as ConfluentSchemaRegistryMessageToProduce)
           const Type = (schema.schema as Root).lookupType(typeName)
-          encodedMessage = Buffer.from(Type.encode(Type.create(data as any)).finish())
+          encodedMessage = Buffer.concat([
+            encodeProtobufMessageIndexes(Type),
+            Type.encode(Type.create(data as any)).finish()
+          ])
         }
 
         break
@@ -665,6 +746,25 @@ export class ConfluentSchemaRegistry<
       case 'protobuf': {
         const typeName = this.#protobufTypeMapper(schemaId, type, message as MessageToConsume)
         const Type = (schema.schema as Root).lookupType(typeName)
+        const offset = readProtobufMessageIndexes(data, 5, Type)
+
+        if (!this.#protobufLegacyFallback) {
+          if (offset === -1) {
+            throw new UserError(`The Protobuf message indexes do not match the type ${typeName}.`, { schemaId })
+          }
+
+          return Type.decode(data.subarray(offset))
+        }
+
+        if (offset !== -1) {
+          try {
+            return Type.decode(data.subarray(offset))
+          } catch {
+            // Retry below with the legacy format
+          }
+        }
+
+        // Payloads written by previous versions of this library have no message indexes after the schema ID
         return Type.decode(data.subarray(5))
       }
 

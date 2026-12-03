@@ -1,9 +1,10 @@
-import { deepStrictEqual, strictEqual } from 'node:assert'
+import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import { EventEmitter, once } from 'node:events'
 import { test, type TestContext } from 'node:test'
 import type { CallbackWithPromise } from '../../../src/apis/callbacks.ts'
 import type { FetchRequestTopic, FetchResponse } from '../../../src/apis/consumer/fetch-v17.ts'
-import { IS_CONTROL, IS_TRANSACTIONAL, type RecordsBatch } from '../../../src/protocol/records.ts'
+import { IS_CONTROL, IS_TRANSACTIONAL, type Message, type RecordsBatch } from '../../../src/protocol/records.ts'
+import type { ConsumeOptions } from '../../../src/clients/consumer/types.ts'
 import { kConnections, kCreateConnectionPool, kGetApi, kOptions, kPrometheus } from '../../../src/clients/base/base.ts'
 import {
   type Connection,
@@ -166,14 +167,18 @@ function createConsumerMock (
   return consumer
 }
 
-function createStream (consumer: Consumer): MessagesStream<Buffer, Buffer, Buffer, Buffer> {
+function createStream (
+  consumer: Consumer,
+  options: Partial<ConsumeOptions<Buffer, Buffer, Buffer, Buffer>> = {}
+): MessagesStream<Buffer, Buffer, Buffer, Buffer> {
   const stream = new MessagesStream(consumer, {
     topics: [topic],
     mode: MessagesStreamModes.EARLIEST,
     fallbackMode: MessagesStreamFallbackModes.EARLIEST,
     maxWaitTime: 1000,
     maxBytes: 1024,
-    autocommit: false
+    autocommit: false,
+    ...options
   })
 
   mockConnectionPoolGet(stream[kConnections], () => true, null, null, (_original, broker, callback) => {
@@ -1406,6 +1411,109 @@ async function refresh (stream: MessagesStream<unknown, unknown, unknown, unknow
   await restored
 }
 
+test('should resume a large sparse batch without rescanning delivered records', { timeout: 5_000 }, async t => {
+  const consumer = createOffsetRefreshConsumerMock()
+  const total = 256
+  const batch = createRecordsBatch(
+    0n,
+    Array.from({ length: total }, (_, i) => String(i))
+  )
+  let inspected = 0
+  batch.lastOffsetDelta = (total - 1) * 2
+
+  for (const [index, record] of batch.records.entries()) {
+    Object.defineProperty(record, 'offsetDelta', {
+      get () {
+        inspected++
+        return index * 2
+      }
+    })
+  }
+
+  consumer.fetch = (_: object, callback: CallbackWithPromise<FetchResponse>) => {
+    const response = createFetchResponse(-1)
+    response.responses[0].partitions[0].records = [batch]
+    callback(null, response)
+  }
+  const stream = new MessagesStream(consumer, {
+    ...committedStreamOptions,
+    mode: MessagesStreamModes.EARLIEST,
+    highWaterMark: 1,
+    maxFetches: 1
+  })
+  t.after(() => stream.destroy())
+
+  const offsets: bigint[] = []
+  for await (const message of stream) {
+    offsets.push(message.offset)
+  }
+
+  deepStrictEqual(
+    offsets,
+    Array.from({ length: total }, (_, i) => BigInt(i * 2))
+  )
+  ok(inspected < total * 16, `${inspected} record offsets were inspected`)
+})
+
+for (const mode of [MessagesStreamModes.EARLIEST, MessagesStreamModes.LATEST, MessagesStreamModes.COMMITTED]) {
+  test(`should invalidate a suspended response on revocation in ${mode} mode`, { timeout: 5_000 }, async t => {
+    const consumer = createTwoPartitionUncommittedConsumerMock(() => 0n)
+    const commits: number[] = []
+    consumer.commit = (options: { offsets: Array<{ partition: number }> }, callback: CallbackWithPromise<void>) => {
+      commits.push(...options.offsets.map(offset => offset.partition))
+      callback(null)
+    }
+    let first = true
+    consumer.fetch = (_: object, callback: CallbackWithPromise<FetchResponse>) => {
+      const response = createFetchResponse(-1)
+      const partition = response.responses[0].partitions[0]
+      partition.records = [createRecordsBatch(0n, ['0', '1', '2', '3', '4'])]
+      if (first) {
+        first = false
+        response.responses[0].partitions.push({ ...partition, partitionIndex: 1 })
+      } else {
+        partition.partitionIndex = 1
+      }
+      callback(null, response)
+    }
+    const stream = new MessagesStream(consumer, {
+      ...committedStreamOptions,
+      mode,
+      highWaterMark: 1,
+      autocommit: 60_000
+    })
+    t.after(() => stream.destroy())
+
+    const readable = once(stream, 'readable')
+    stream.read(0)
+    await readable
+    strictEqual(stream.readableLength, 1)
+    await new Promise<void>((resolve, reject) => {
+      stream[kAutocommit](error => (error ? reject(error) : resolve()))
+    })
+    deepStrictEqual(commits, [0])
+    commits.length = 0
+
+    // Revocation must discard the retained response, not the already buffered message.
+    assign(consumer, stream, [1])
+    const offsets: bigint[][] = [[], []]
+    for await (const message of stream) {
+      offsets[message.partition].push(message.offset)
+      if (message.partition === 1 && message.offset === 4n) {
+        await new Promise<void>((resolve, reject) => {
+          stream[kAutocommit](error => (error ? reject(error) : resolve()))
+        })
+        break
+      }
+    }
+
+    deepStrictEqual(offsets, [[0n], [0n, 1n, 2n, 3n, 4n]])
+    ok(commits.length > 0)
+    ok(commits.every(partition => partition === 1))
+    strictEqual(stream.offsetsToFetch.get(`${topic}:0`), mode === MessagesStreamModes.COMMITTED ? undefined : 1n)
+  })
+}
+
 test(
   'should resolve the fallback offset again for a partition assigned back after a refresh while it was revoked',
   { timeout: 5_000 },
@@ -1464,3 +1572,117 @@ test(
     stream.destroy()
   }
 )
+
+test('should not commit queued offsets for revoked partitions during rebalance autocommit', { timeout: 5_000 }, async t => {
+  const committedPartitions: number[] = []
+  let releaseFetch!: () => void
+  let resolveFetchStarted!: () => void
+  const fetchStarted = new Promise<void>(resolve => {
+    resolveFetchStarted = resolve
+  })
+
+  const consumer = createConsumerMock(t, (_options, callback) => {
+    releaseFetch = () => {
+      const response = createFetchResponse(-1)
+      response.responses[0].partitions[0].records = [
+        createRecordsBatch(0n, ['msg-0', 'msg-1', 'msg-2', 'msg-3', 'msg-4'])
+      ]
+      callback(null, response)
+    }
+    resolveFetchStarted()
+  })
+  t.mock.method(consumer, 'isActive', () => true)
+  mockMethod(consumer, 'listCommittedOffsets', () => true, null, null, (_original, _options, callback: CallbackWithPromise<any>) => {
+    callback(null, new Map())
+    return true
+  })
+  mockMethod(consumer, 'commit', () => true, null, null, (
+    _original,
+    options: { offsets: Array<{ partition: number }> },
+    callback: CallbackWithPromise<void>
+  ) => {
+    committedPartitions.push(...options.offsets.map(offset => offset.partition))
+    callback(null)
+    return true
+  })
+
+  // Interval autocommit leaves the fetched offset queued until the rebalance flush.
+  const stream = createStream(consumer, { mode: MessagesStreamModes.COMMITTED, autocommit: 100_000 })
+  t.after(() => stream.destroy())
+  stream.on('data', () => {})
+
+  await fetchStarted
+  stream.pause()
+  releaseFetch()
+  await new Promise<void>(resolve => setImmediate(resolve))
+
+  strictEqual(stream.offsetsToCommit.get(`${topic}:0`)?.offset, 5n)
+  strictEqual(committedPartitions.length, 0)
+
+  const skipped: unknown[] = []
+  consumer.on('consumer:group:commit:skipped', payload => skipped.push(payload))
+
+  consumer.assignments = []
+  consumer.generationId = 2
+  const offsetsRestored = new Promise<void>(resolve => stream.once('offsets', resolve))
+  consumer.emit('consumer:group:join')
+  await offsetsRestored
+
+  strictEqual(committedPartitions.includes(0), false)
+  deepStrictEqual(skipped, [{ groupId: consumer.groupId, generationId: 2, topic, partition: 0, offset: 5n }])
+})
+
+test('manual message.commit() on a stale buffered message from a revoked partition should not advance the committed offset', { timeout: 5_000 }, async t => {
+  const committedPartitions: number[] = []
+  let fetchCount = 0
+  const consumer = createConsumerMock(t, (_options, callback) => {
+    if (++fetchCount === 1) {
+      const response = createFetchResponse(-1)
+      response.responses[0].partitions[0].records = [
+        createRecordsBatch(0n, ['msg-0', 'msg-1', 'msg-2', 'msg-3', 'msg-4'])
+      ]
+      callback(null, response)
+    }
+  })
+  t.mock.method(consumer, 'isActive', () => true)
+  mockMethod(consumer, 'listCommittedOffsets', () => true, null, null, (_original, _options, callback: CallbackWithPromise<any>) => {
+    callback(null, new Map())
+    return true
+  })
+  mockMethod(consumer, 'commit', () => true, null, null, (
+    _original,
+    options: { offsets: Array<{ partition: number }> },
+    callback: CallbackWithPromise<void>
+  ) => {
+    committedPartitions.push(...options.offsets.map(offset => offset.partition))
+    callback(null)
+    return true
+  })
+
+  const stream = createStream(consumer, { mode: MessagesStreamModes.COMMITTED })
+  t.after(() => stream.destroy())
+  const received: Array<Message<Buffer, Buffer, Buffer, Buffer>> = []
+  const fiveMessages = new Promise<void>(resolve => {
+    stream.on('data', message => {
+      received.push(message)
+      if (received.length === 5) resolve()
+    })
+  })
+
+  await fiveMessages
+  stream.pause()
+  strictEqual(committedPartitions.length, 0)
+
+  consumer.assignments = []
+  consumer.generationId = 2
+  const offsetsRestored = new Promise<void>(resolve => stream.once('offsets', resolve))
+  consumer.emit('consumer:group:join')
+  await offsetsRestored
+
+  const skipped: unknown[] = []
+  consumer.on('consumer:group:commit:skipped', payload => skipped.push(payload))
+
+  await received[4].commit()
+  strictEqual(committedPartitions.includes(0), false)
+  deepStrictEqual(skipped, [{ groupId: consumer.groupId, generationId: 2, topic, partition: 0, offset: 5n }])
+})

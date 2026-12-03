@@ -176,6 +176,7 @@ export interface ConsumerGroupOptions {
 
 export interface ConsumeBaseOptions<Key, Value, HeaderKey, HeaderValue> {
   autocommit?: boolean | number
+  waitForPendingCommitsOnRebalance?: boolean
   minBytes?: number
   maxBytes?: number
   maxBytesPerPartition?: number
@@ -275,6 +276,14 @@ export interface ConsumerGroupRebalancePayload {
 export interface ConsumerGroupAutocommitErrorPayload {
   groupId: string
   error: Error
+}
+
+export interface ConsumerGroupCommitSkippedPayload {
+  groupId: string
+  generationId: number
+  topic: string
+  partition: number
+  offset: bigint
 }
 
 export interface ConsumerGroupLostPayload {

@@ -1,10 +1,11 @@
-import { deepStrictEqual } from 'node:assert'
+import { deepStrictEqual, strictEqual } from 'node:assert'
 import test from 'node:test'
 import * as codec from '../../../src/apis/consumer/join-group-v0.ts'
 import { Reader } from '../../../src/protocol/reader.ts'
 import { Writer } from '../../../src/protocol/writer.ts'
 test('JoinGroup v0 omits rebalance timeout and normalizes absent protocol type', () => {
   const request = Reader.from(codec.createRequest('group', 1, 2, 'member', null, 'consumer', []))
+  strictEqual(codec.createRequest('group', 1, 2, 'member', null, 'consumer', []).context.brokerWait, 1)
   deepStrictEqual([request.readString(false), request.readInt32(), request.readString(false)], ['group', 1, 'member'])
   const response = codec.parseResponse(
     1,

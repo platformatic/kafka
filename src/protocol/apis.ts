@@ -393,9 +393,9 @@ export const supportedApis: Record<number, SupportedAPI> = Object.freeze({
   87: { name: 'ReadShareGroupStateSummary', id: 87, supported: false, minVersion: -1, maxVersion: -1 },
   88: { name: 'StreamsGroupHeartbeat', id: 88, supported: false, minVersion: -1, maxVersion: -1 },
   89: { name: 'StreamsGroupDescribe', id: 89, supported: false, minVersion: -1, maxVersion: -1 },
-  90: { name: 'DescribeShareGroupOffsets', id: 90, supported: false, minVersion: -1, maxVersion: -1 },
-  91: { name: 'AlterShareGroupOffsets', id: 91, supported: false, minVersion: -1, maxVersion: -1 },
-  92: { name: 'DeleteShareGroupOffsets', id: 92, supported: false, minVersion: -1, maxVersion: -1 },
+  90: { name: 'DescribeShareGroupOffsets', id: 90, supported: true, minVersion: 0, maxVersion: 1 },
+  91: { name: 'AlterShareGroupOffsets', id: 91, supported: true, minVersion: 0, maxVersion: 0 },
+  92: { name: 'DeleteShareGroupOffsets', id: 92, supported: true, minVersion: 0, maxVersion: 0 },
   93: { name: 'StreamsGroupTopologyDescriptionUpdate', id: 93, supported: false, minVersion: -1, maxVersion: -1 },
   94: { name: 'UnregisterController', id: 94, supported: false, minVersion: -1, maxVersion: -1 }
 })

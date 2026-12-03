@@ -89,6 +89,8 @@ Options:
 | states   | `ConsumerGroupState[]` | States of the groups to return.<br/><br/>The valid values are defined in the `ConsumerGroupStates` enumeration. The constant names of Kafka's Java `ConsumerGroupState` enumeration, listed in `KafkaConsumerGroupStates`, are also accepted and translated. |
 | types    | `string[]`             | Types of the groups to return.<br/><br/>Default is `['consumer']`.                                              |
 
+Share groups are listed with `types: ['share']`.
+
 ### `describeGroups(options[, callback])`
 
 Gets detailed information about consumer groups.
@@ -110,9 +112,24 @@ Options:
 | groups                        | `string[]` | Groups to describe.                                                                         |
 | `includeAuthorizedOperations` | `boolean`  | Whether to include authorisation information in the response.<br/><br/> Default is `false`. |
 
+### `describeShareGroups(options[, callback])`
+
+Gets detailed information about share groups ([KIP-932](https://cwiki.apache.org/confluence/display/KAFKA/KIP-932%3A+Queues+for+Kafka)), which need Apache Kafka 4.2 or later.
+
+The return value is a map where keys are group names and values contain the `id`, `state`, `groupEpoch`, `assignmentEpoch`, `assignor`, `members` and `authorizedOperations` properties. Each member has its `id`, `rackId`, `memberEpoch`, `clientId`, `clientHost`, `subscribedTopics` and `assignments`, a map where keys are topic names and values contain the `topic` and its `partitions`.
+
+If one of the groups does not exist or is not a share group, the operation fails. The `ResponseError` of the broker still has the description of the other groups in its `response`.
+
+Options:
+
+| Property                      | Type       | Description                                                                                 |
+| ----------------------------- | ---------- | ------------------------------------------------------------------------------------------- |
+| groups                        | `string[]` | Groups to describe.                                                                         |
+| `includeAuthorizedOperations` | `boolean`  | Whether to include authorisation information in the response.<br/><br/> Default is `false`. |
+
 ### `deleteGroups(options[, callback])`
 
-Deletes one or more consumer groups.
+Deletes one or more consumer groups. It deletes share groups too.
 
 The return value is `void`.
 
@@ -249,6 +266,44 @@ Options:
 | -------- | ------------------------------------------------ | ----------------------------------------------------------- |
 | groupId  | `string`                                         | The consumer group ID from which to delete offsets.         |
 | topics   | `{ name: string, partitionIndexes: number[] }[]` | Array of topics and partitions for which to delete offsets. |
+
+### `listShareGroupOffsets(options[, callback])`
+
+Lists the start offsets of share groups. Every record before the start offset of a partition has been acknowledged or archived. It needs Apache Kafka 4.1 or later.
+
+The return value is an array of groups, with their topics and, for each partition, its `partitionIndex`, `startOffset`, `leaderEpoch` and `lag`. The start offset is `-1` for a partition without one. The lag is `-1` when the broker does not know it, which is always the case before Apache Kafka 4.2. A group without offsets, including one which does not exist, has no topics.
+
+Options:
+
+| Property | Type                                                                                                 | Description                                                             |
+| -------- | ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| groups   | `(string \| { groupId: string, topics?: { name: string, partitionIndexes: number[] }[] \| null })[]` | Groups to list. Without topics, all the topics of the group are listed. |
+
+### `alterShareGroupOffsets(options[, callback])`
+
+Sets the start offsets of a share group, which then delivers the records from there. The group must have no members, and it is created when it does not exist. It needs Apache Kafka 4.1 or later.
+
+The return value is `void`.
+
+Options:
+
+| Property | Type                               | Description                                                  |
+| -------- | ---------------------------------- | ------------------------------------------------------------ |
+| groupId  | `string`                           | The share group ID for which to alter offsets.               |
+| topics   | `AlterConsumerGroupOffsetsTopic[]` | Array of topics with partitions and their new start offsets. |
+
+### `deleteShareGroupOffsets(options[, callback])`
+
+Deletes the start offsets of a share group for whole topics. The group must have no members. It needs Apache Kafka 4.1 or later.
+
+The return value is `void`.
+
+Options:
+
+| Property | Type       | Description                                      |
+| -------- | ---------- | ------------------------------------------------ |
+| groupId  | `string`   | The share group ID from which to delete offsets. |
+| topics   | `string[]` | Topics for which to delete offsets.              |
 
 ### `deleteRecords(options[, callback])`
 

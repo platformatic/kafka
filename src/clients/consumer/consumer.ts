@@ -73,6 +73,9 @@ import { IS_CONTROL, IS_TRANSACTIONAL } from '../../protocol/records.ts'
 import { Writer } from '../../protocol/writer.ts'
 import {
   kAutocommit,
+  kPendingCommitTargets,
+  kRevokingPartitions,
+  kResumeFetch,
   kForgetRevokedPartitions,
   kGetFetchNode,
   kRefreshOffsetsAndFetch,
@@ -117,6 +120,7 @@ import {
   type ConsumeBatchOptions,
   type ConsumeOptions,
   type ConsumerGroupAutocommitErrorPayload,
+  type ConsumerGroupCommitSkippedPayload,
   type ConsumerGroupJoinPayload,
   type ConsumerGroupLeavePayload,
   type ConsumerGroupLostPayload,
@@ -161,6 +165,8 @@ interface TopicPartition {
   partitions: number[]
 }
 
+type MembershipSnapshot = Pick<Consumer, 'memberId' | 'generationId'>
+
 interface FetchSession {
   id: number
   epoch: number
@@ -177,6 +183,7 @@ export interface ConsumerEvents extends BaseEvents {
   'consumer:group:rejoin': () => void
   'consumer:group:rebalance': (payload: ConsumerGroupRebalancePayload) => void
   'consumer:group:autocommit:error': (payload: ConsumerGroupAutocommitErrorPayload) => void
+  'consumer:group:commit:skipped': (payload: ConsumerGroupCommitSkippedPayload) => void
   'consumer:heartbeat:start': (payload?: ConsumerHeartbeatPayload) => void
   'consumer:heartbeat:cancel': (payload: ConsumerHeartbeatPayload) => void
   'consumer:heartbeat:end': (payload?: ConsumerHeartbeatPayload) => void
@@ -190,6 +197,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   ConsumerOptions<Key, Value, HeaderKey, HeaderValue>,
   ConsumerEvents
 > {
+  [kRevokingPartitions]?: Set<string>
   groupId: string
   groupInstanceId: string | null
   generationId: number
@@ -197,6 +205,9 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   topics: TopicsMap
   assignments: GroupAssignment[] | null
   #assignments: TopicPartition[]
+  #drain?: Promise<void>
+  #finishDrain?: () => void
+  #pendingAssignment?: TopicPartition[]
 
   #members: Map<string, ExtendedGroupProtocolSubscription>
   #groupOptions: GroupOptions
@@ -453,6 +464,9 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     }
 
     options.autocommit ??= this[kOptions].autocommit! ?? true
+    if (this[kOptions].waitForPendingCommitsOnRebalance) {
+      options.waitForPendingCommitsOnRebalance ??= true
+    }
     options.maxBytes ??= this[kOptions].maxBytes!
     // A partition can never be granted more than the limit of the whole response
     options.maxBytesPerPartition ??=
@@ -1247,6 +1261,8 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   }
 
   #commit (options: CommitOptions, callback: CallbackWithPromise<void>, rejoinAttempts: number = 0): void {
+    let sent: MembershipSnapshot | undefined
+
     this.#performGroupOperation<OffsetCommitResponse>(
       'commit',
       (connection, groupCallback) => {
@@ -1273,11 +1289,12 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
             return
           }
 
+          sent = { memberId: this.memberId, generationId: this.generationId }
           api!(
             connection,
             this.groupId,
-            this.#useConsumerGroupProtocol ? this.#memberEpoch : this.generationId,
-            this.memberId!,
+            this.#useConsumerGroupProtocol ? this.#memberEpoch : sent.generationId,
+            sent.memberId!,
             null,
             Array.from(topics.values()),
             groupCallback
@@ -1285,7 +1302,13 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         })
       },
       error => {
-        if (error && rejoinAttempts < (this[kOptions].retries as number) && this.#getRejoinError(error)) {
+        if (error && this[kRevokingPartitions] && findErrorBy(error, 'needsRejoin', true)) {
+          this.#finishDrain?.()
+          callback(error)
+          return
+        }
+
+        if (error && rejoinAttempts < (this[kOptions].retries as number) && this.#getRejoinError(error, sent)) {
           this.joinGroup({ ...this.#groupOptions }, joinError => {
             if (joinError) {
               callback(joinError)
@@ -1312,11 +1335,17 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           for (const { topic, partition, offset } of options.offsets) {
             const key = partitionKey(topic, partition)
             for (const stream of this.#streams) {
+              const target = stream[kPendingCommitTargets]?.get(key)
+              if (target !== undefined && offset >= target) {
+                stream[kPendingCommitTargets]!.delete(key)
+              }
+
               if (stream.offsetsCommitted.has(key)) {
                 stream[kUpdateCommittedOffset](topic, partition, offset)
               }
             }
           }
+          this.#checkDrain()
         }
 
         callback(error)
@@ -1486,6 +1515,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     callback: CallbackWithPromise<Offsets>,
     membershipRetries = 0
   ): void {
+    let sent: MembershipSnapshot | undefined
     const topics: OffsetFetchRequestTopic[] = []
 
     for (const { topic: name, partitions } of options.topics) {
@@ -1501,12 +1531,13 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
             return
           }
 
+          sent = { memberId: this.memberId, generationId: this.generationId }
           api!(
             connection,
             [
               {
                 groupId: this.groupId,
-                memberId: this.memberId!,
+                memberId: sent.memberId!,
                 memberEpoch: this.#useConsumerGroupProtocol ? this.#memberEpoch : -1,
                 topics
               }
@@ -1532,7 +1563,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           if (
             !this.#useConsumerGroupProtocol &&
             membershipRetries < (this[kOptions].retries as number) &&
-            this.#getRejoinError(error)
+            this.#getRejoinError(error, sent)
           ) {
             this.joinGroup({ ...this.#groupOptions }, joinError => {
               if (joinError) {
@@ -1638,7 +1669,8 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     )
   }
 
-  #heartbeat (options: Required<GroupOptions>): void {
+  #heartbeat (options: Required<GroupOptions>, drain?: Promise<void>): void {
+    let sent: MembershipSnapshot | undefined
     const eventPayload = { groupId: this.groupId, memberId: this.memberId, generationId: this.generationId }
 
     consumerHeartbeatChannel.traceCallback(
@@ -1663,12 +1695,13 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
             return
           }
 
-          api!(connection, this.groupId, this.generationId, this.memberId!, this.groupInstanceId, groupCallback)
+          sent = { memberId: this.memberId, generationId: this.generationId }
+          api!(connection, this.groupId, sent.generationId, sent.memberId!, this.groupInstanceId, groupCallback)
         })
       },
       error => {
         // The heartbeat has been aborted elsewhere, ignore the response
-        if (this.#heartbeatInterval === null || !this.#membershipActive) {
+        if (this.#heartbeatInterval === null || !this.#membershipActive || (drain && drain !== this.#drain)) {
           this.emitWithDebug('consumer:heartbeat', 'cancel', eventPayload)
           return
         }
@@ -1676,7 +1709,13 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         if (error) {
           this.#cancelHeartbeat()
 
-          if (this.#getRejoinError(error)) {
+          if (this.#getRejoinError(error, sent)) {
+            if (drain) {
+              // The cooperative sync already owns the next rejoin.
+              this.#finishDrain?.()
+              return
+            }
+
             // A rejoin can legitimately block up to rebalanceTimeout:
             // - extend the stall window by that bound rather than pausing it
             // - a rejoin that never completes still surfaces as a stall
@@ -1716,7 +1755,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           // The error was not group related, so we schedule another heartbeat.
           // Do this before notifying listeners so they can still cancel it.
           this.#heartbeatInterval = setTimeout(() => {
-            this.#heartbeat(options)
+            this.#heartbeat(options, drain)
           }, options.heartbeatInterval)
 
           this.emitWithDebug('consumer:heartbeat', 'error', { ...eventPayload, error })
@@ -1897,13 +1936,102 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
         const newAssignments = response!.assignment?.topicPartitions
         if (newAssignments) {
-          this.#revokePartitions(newAssignments)
-          this.#assignPartitions(newAssignments)
+          this.#reconcileAssignment(newAssignments, options.rebalanceTimeout)
         }
         this.emitWithDebug('consumer:heartbeat', 'end')
         callback(null)
       }
     )
+  }
+
+  #reconcileAssignment (assignment: TopicPartition[], timeout: number): void {
+    const current = this.#assignments
+    if (this.#hasCommitTargets()) {
+      // The wire and public assignments are installed together in the same topic order.
+      const revoked = this.#diffAssignments(current, assignment).map(({ topicId, partitions }) => ({
+        topic: this.assignments![current.findIndex(entry => entry.topicId === topicId)].topic,
+        partitions
+      }))
+      const drain = this.#drainCommits(revoked, timeout, true)
+      if (this.#pendingAssignment) {
+        this.#pendingAssignment = assignment
+        return
+      }
+      if (drain) {
+        this.#pendingAssignment = assignment
+        drain.then(() => {
+          const latest = this.#pendingAssignment
+          this.#pendingAssignment = undefined
+          if (latest && this.#assignments === current && this.#membershipActive && !this[kClosed]) {
+            this.#revokePartitions(latest)
+            this.#assignPartitions(latest)
+          }
+        })
+        return
+      }
+    }
+
+    this.#revokePartitions(assignment)
+    this.#assignPartitions(assignment)
+  }
+
+  #hasCommitTargets (): boolean {
+    return this.#streams.values().some(stream => !!stream[kPendingCommitTargets])
+  }
+
+  #checkDrain (): void {
+    if (this.#finishDrain && !this.#hasPendingRevokedOffsets()) {
+      this.#finishDrain()
+    }
+  }
+
+  #hasPendingRevokedOffsets (): boolean {
+    return this.#streams
+      .values()
+      .some(stream => stream[kPendingCommitTargets]?.keys().some(key => this[kRevokingPartitions]?.has(key)))
+  }
+
+  #drainCommits (assignments: GroupAssignment[], timeout: number, replace: boolean = false): Promise<void> | undefined {
+    const previous = this[kRevokingPartitions]
+    if ((!assignments.length && !(replace && previous)) || !this.#hasCommitTargets()) {
+      return
+    }
+
+    // Freeze ingress for the whole revocation, including fetch responses already in flight.
+    const revoked = new Set(replace ? undefined : previous)
+    for (const { topic, partitions } of assignments) {
+      for (const partition of partitions) {
+        revoked.add(partitionKey(topic, partition))
+      }
+    }
+    this[kRevokingPartitions] = revoked.size ? revoked : undefined
+    if (previous && !previous.isSubsetOf(revoked)) {
+      // A newer heartbeat retained a blocked partition. Resume at its existing fetch position.
+      for (const stream of this.#streams) {
+        stream[kResumeFetch]()
+      }
+      this.#checkDrain()
+    }
+    if (this.#drain || (previous && revoked.isSubsetOf(previous)) || !this.#hasPendingRevokedOffsets()) {
+      return this.#drain
+    }
+
+    const { promise, resolve } = Promise.withResolvers<void>()
+    const finish = () => {
+      clearTimeout(timer)
+      this.#finishDrain = undefined
+      this.#drain = undefined
+      resolve()
+    }
+    const timer = setTimeout(finish, timeout)
+    this.#drain = promise
+    this.#finishDrain = finish
+    for (const stream of this.#streams) {
+      if (stream[kPendingCommitTargets]) {
+        stream[kAutocommit]()
+      }
+    }
+    return this.#drain
   }
 
   #diffAssignments (A: TopicPartition[], B: TopicPartition[]): TopicPartition[] {
@@ -1948,14 +2076,34 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
     this.emitWithDebug('consumer', 'group:rebalance', { groupId: this.groupId })
 
-    for (const stream of this.#streams) {
+    // The revoked partitions are identified by topic id. #updateAssignments keeps the named assignments
+    // in the same order as the ones by id, so the names come from the same position.
+    const revokedTopicIds = new Set(toRevoke.map(({ topicId }) => topicId))
+    const revokedTopics = new Set<string>()
+    for (let i = 0; i < this.#assignments.length; i++) {
+      if (revokedTopicIds.has(this.#assignments[i].topicId)) {
+        revokedTopics.add(this.assignments![i].topic)
+      }
+    }
+
+    const affectedStreams = this.#streamsConsuming(revokedTopics)
+    for (const stream of affectedStreams) {
+      if (stream[kPendingCommitTargets]) {
+        continue
+      }
       stream.pause()
+    }
+
+    // Flush pending offsets even for streams that keep fetching during the rebalance.
+    for (const stream of this.#streams) {
       stream[kAutocommit]()
     }
 
     this.#updateAssignments(newAssignment, error => {
-      for (const stream of this.#streams) {
-        stream.resume()
+      for (const stream of affectedStreams) {
+        if (!stream[kPendingCommitTargets]) {
+          stream.resume()
+        }
       }
       /* c8 ignore next 3 - Hard to test */
       if (error) {
@@ -1964,6 +2112,13 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       this.#cancelHeartbeat()
       this.#consumerGroupHeartbeat(this[kOptions] as Required<GroupOptions>, () => {})
     })
+  }
+
+  // Only the streams consuming a revoked topic are paused, the others keep fetching during the rebalance
+  #streamsConsuming (
+    topics: Set<string>
+  ): MessagesStream<Key, Value, HeaderKey, HeaderValue, MessagesStreamItem<Key, Value, HeaderKey, HeaderValue>>[] {
+    return [...this.#streams].filter(stream => stream.topics.some(topic => topics.has(topic)))
   }
 
   #assignPartitions (newAssignment: TopicPartition[]): void {
@@ -2068,16 +2223,17 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       return
     }
 
+    // A static member closing temporarily releases its instance ID but keeps its assignment.
+    const leaveEpoch = this[kClosed] && this.groupInstanceId !== null ? -2 : -1
     const finish = () => {
       this.emitWithDebug('consumer', 'group:leave', { groupId: this.groupId, memberId: this.memberId })
       this.memberId = null
-      this.#memberEpoch = -1
+      this.#memberEpoch = leaveEpoch
       this.#assignments = []
       this.#setAssignments([])
       callback(null)
     }
 
-    // Leave by sending a heartbeat with memberEpoch = -1
     this.#cancelHeartbeat()
     const operation = (connection: Connection, groupCallback: CallbackWithPromise<ConsumerGroupHeartbeatResponse>) => {
       this[kGetApi]<ConsumerGroupHeartbeatRequest, ConsumerGroupHeartbeatResponse>('ConsumerGroupHeartbeat', (
@@ -2095,7 +2251,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           connection,
           this.groupId,
           memberId,
-          -1, // memberEpoch = -1 signals leave
+          leaveEpoch,
           this.groupInstanceId,
           this.#clientRack || null,
           0, // rebalanceTimeout
@@ -2191,6 +2347,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       this.#metricActiveStreams?.dec()
       this.topics.untrackAll(...options.topics)
       this.#streams.delete(stream)
+      this.#checkDrain()
     })
 
     callback(null, stream)
@@ -2248,6 +2405,13 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       return
     }
 
+    if (this.memberId && !this.#isCooperativeProtocol() && this.assignments) {
+      const drain = this.#drainCommits(this.assignments, options.rebalanceTimeout)
+      if (drain) {
+        drain.then(() => this.#performJoinGroupAttempt(options, callback, 0, []))
+        return
+      }
+    }
     this.#performJoinGroupAttempt(options, callback, 0, [])
   }
 
@@ -2398,6 +2562,8 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
     // A failed recovery ends this membership episode. Only a successful sync re-arms it.
     this.#membershipEstablished = false
+    this.#finishDrain?.()
+    this[kRevokingPartitions] = undefined
     this.emitWithDebug('consumer', 'group:lost', {
       groupId: this.groupId,
       memberId: this.memberId,
@@ -2418,8 +2584,29 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       const addedOnRevokeRound = this.#diffGroupAssignments(assignments, previousAssignments)
 
       if (revoked.length > 0) {
-        for (const stream of this.#streams) {
-          stream.pause()
+        const drain = this.#drainCommits(revoked, options.rebalanceTimeout)
+        if (drain) {
+          this.#heartbeatInterval = setTimeout(() => this.#heartbeat(options, drain), options.heartbeatInterval)
+          drain.then(() => {
+            this.#cancelHeartbeat()
+            if (!this.#membershipActive || this[kClosed]) {
+              callback(null)
+              return
+            }
+            if (this.assignments !== previousAssignments) {
+              this.#performJoinGroup(options, callback)
+              return
+            }
+            this.#completeClassicSyncGroup(options, assignments, callback)
+          })
+          return
+        }
+
+        const affectedStreams = this.#streamsConsuming(new Set(revoked.map(a => a.topic)))
+        for (const stream of affectedStreams) {
+          if (!stream[kPendingCommitTargets]) {
+            stream.pause()
+          }
         }
 
         // Snapshot the set: a failing autocommit destroys its stream, which removes it from
@@ -2429,7 +2616,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           [...this.#streams],
           (stream, concurrentCallback) => {
             // A destroyed stream never settles an autocommit, so do not wait on one.
-            if (stream.destroyed || stream.closed) {
+            if (stream.destroyed || stream.closed || stream[kPendingCommitTargets]) {
               concurrentCallback(null)
               return
             }
@@ -2450,8 +2637,10 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
             this.#setAssignments(assignments)
 
-            for (const stream of this.#streams) {
-              stream.resume()
+            for (const stream of affectedStreams) {
+              if (!stream[kPendingCommitTargets]) {
+                stream.resume()
+              }
             }
 
             if (addedOnRevokeRound.length > 0) {
@@ -2546,6 +2735,12 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     }
 
     this.#cancelHeartbeat()
+    // Classic static members keep their assignment until the session expires.
+    if (this[kClosed] && this.groupInstanceId !== null) {
+      finish()
+      return
+    }
+
     const operation = (connection: Connection, groupCallback: CallbackWithPromise<LeaveGroupResponse>) => {
       this[kGetApi]<LeaveGroupRequest, LeaveGroupResponse>('LeaveGroup', (error, api) => {
         if (error) {
@@ -3017,11 +3212,17 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     }
   }
 
-  #getRejoinError (error: Error): ProtocolError | null {
+  #getRejoinError (error: Error, sent?: MembershipSnapshot): ProtocolError | null {
     const protocolError = findErrorBy<ProtocolError>(error, 'needsRejoin', true)
 
     if (!protocolError) {
       return null
+    }
+
+    // A late response belongs to the previous membership, including its cooperative assignments.
+    if (sent && (this.memberId !== sent.memberId || this.generationId !== sent.generationId)) {
+      this.emitWithDebug('consumer', 'group:rebalance', { groupId: this.groupId })
+      return protocolError
     }
 
     if (protocolError.rebalanceInProgress) {
@@ -3031,12 +3232,18 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     // A cooperative member which lost its membership or generation no longer owns anything:
     // clear the assignments so the next JoinGroup advertises an empty ownedPartitions set
     // instead of re-claiming partitions the group has already reassigned elsewhere.
-    if (this.#isCooperativeProtocol() && ['UNKNOWN_MEMBER_ID', 'ILLEGAL_GENERATION'].includes(protocolError.apiId)) {
+    if (
+      (this.#isCooperativeProtocol() || this.#hasCommitTargets()) &&
+      ['UNKNOWN_MEMBER_ID', 'ILLEGAL_GENERATION'].includes(protocolError.apiId)
+    ) {
       this.#setAssignments([])
     }
 
     if (protocolError.unknownMemberId || protocolError.fencedInstanceId) {
-      this.memberId = null
+      // KIP-848 uses a client-generated member ID managed by ConsumerGroupHeartbeat.
+      if (!this.#useConsumerGroupProtocol) {
+        this.memberId = null
+      }
     } else if (protocolError.memberId! && !this.memberId) {
       this.memberId = protocolError.memberId!
     }
@@ -3115,6 +3322,8 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   // partitions as soon as they are revoked, even when no new partition is assigned and
   // therefore their offsets are not refreshed.
   #setAssignments (assignments: GroupAssignment[] | null): void {
+    this.#finishDrain?.()
+    this[kRevokingPartitions] = undefined
     this.assignments = assignments
     this.#syncPreferredReadReplicas()
 

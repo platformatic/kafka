@@ -63,6 +63,8 @@ export const sources: Record<string, Record<string, string>> = {
     deleteConsumerGroupOffsetsOptionsValidator: 'deleteConsumerGroupOffsetsOptionsSchema',
     deleteRecordsOptionsValidator: 'deleteRecordsOptionsSchema',
     listConsumerGroupOffsetsOptionsValidator: 'listConsumerGroupOffsetsOptionsSchema',
+    listShareGroupOffsetsOptionsValidator: 'listShareGroupOffsetsOptionsSchema',
+    deleteShareGroupOffsetsOptionsValidator: 'deleteShareGroupOffsetsOptionsSchema',
     describeConfigsOptionsValidator: 'describeConfigsOptionsSchema',
     alterConfigsOptionsValidator: 'alterConfigsOptionsSchema',
     incrementalAlterConfigsOptionsValidator: 'incrementalAlterConfigsOptionsSchema',
@@ -71,6 +73,11 @@ export const sources: Record<string, Record<string, string>> = {
     deleteAclsOptionsValidator: 'deleteAclsOptionsSchema',
     adminListOffsetsOptionsValidator: 'adminListOffsetsOptionsSchema',
     findCoordinatorOptionsValidator: 'findCoordinatorOptionsSchema'
+  },
+  'share-consumer': {
+    shareConsumerOptionsValidator: 'shareConsumerOptionsSchema',
+    shareGroupOptionsValidator: 'shareGroupOptionsSchema',
+    shareConsumeOptionsValidator: 'shareConsumeOptionsSchema'
   }
 }
 

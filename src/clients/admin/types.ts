@@ -62,6 +62,26 @@ export interface Group extends Omit<GroupBase, 'groupType'> {
   error?: Error
 }
 
+export interface ShareGroupMember {
+  id: string
+  rackId: NullableString
+  memberEpoch: number
+  clientId: string
+  clientHost: string
+  subscribedTopics: string[]
+  assignments: Map<string, GroupAssignment>
+}
+
+export interface ShareGroup {
+  id: string
+  state: ConsumerGroupStateValue
+  groupEpoch: number
+  assignmentEpoch: number
+  assignor: string
+  members: Map<string, ShareGroupMember>
+  authorizedOperations: number
+}
+
 // Currently empty but reserved for future use
 export interface AdminOptions extends BaseOptions {}
 
@@ -194,6 +214,34 @@ export interface AlterConsumerGroupOffsetsOptions {
 export interface DeleteConsumerGroupOffsetsOptions {
   groupId: string
   topics: { name: string; partitionIndexes: number[] }[]
+}
+
+export type ListShareGroupOffsetsOptions = Omit<ListConsumerGroupOffsetsOptions, 'requireStable'>
+
+export interface ListShareGroupOffsetsPartition {
+  partitionIndex: number
+  // -1 when the group has no offset for the partition
+  startOffset: bigint
+  leaderEpoch: number
+  // -1 when the lag is not known
+  lag: bigint
+}
+
+export interface ListShareGroupOffsetsTopic {
+  name: string
+  partitions: ListShareGroupOffsetsPartition[]
+}
+
+export interface ListShareGroupOffsetsGroup {
+  groupId: string
+  topics: ListShareGroupOffsetsTopic[]
+}
+
+export type AlterShareGroupOffsetsOptions = AlterConsumerGroupOffsetsOptions
+
+export interface DeleteShareGroupOffsetsOptions {
+  groupId: string
+  topics: string[]
 }
 
 export interface DeleteRecordsPartitionOffset {

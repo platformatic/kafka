@@ -25,10 +25,11 @@ Options:
 | `partitioner`           | `(message: MessageToProduce<Key, Value, HeaderKey, HeaderValue>, key: Buffer \| undefined, context?: PartitionerContext) => number` | Partitioner to use to assign a partition to messages that lack it.<br/><br/>It is a function that receives a message and an optional serialized key and should return the partition number.                                                                                                                                                        |
 | `autocreateTopics`      | `boolean`                                                                                                                           | Whether to ask brokers to auto-create missing topics during produce requests.                                                                                                                                                                                                                                                                      |
 | `repeatOnStaleMetadata` | `boolean`                                                                                                                           | Whether to retry a produce operation when the system detects outdated topic or broker information.<br/><br/>Default is `true`.                                                                                                                                                                                                                     |
+| `sendTimeout`           | `number`                                                                                                                            | Time in milliseconds after which a `send()` fails with a `TimeoutError`, whatever it is waiting for: serialization, `linger`, an earlier request or a retry. It can be set per `send()`, up to `2147483647`. Default is unset: no timeout.<br/><br/>It is best-effort: a request already in flight is not cancelled, so the messages might still be produced, and sending them again might produce them twice. Once a call has timed out, its messages are neither retried nor written, unless they are produced together with the ones of calls which have not. Unlike `delivery.timeout.ms` in the Java client, it is not checked against `linger` and `requestTimeout`.<br/><br/>It does not apply within a transaction, which can only be committed or aborted once its requests have completed: setting it on `beginTransaction()` or on a `send()` of a transaction fails with a `UserError`. |
 | `linger`                | `number`                                                                                                                            | Time in milliseconds to wait for other `send()` calls so that their messages are produced in the same request. Default is `0`, which disables it. See [Batching messages across calls](#batching-messages-across-calls).                                                                                                                           |
-| `batchMaxBytes`         | `number`                                                                                                                            | When `linger` or `autoBatching` is set, how many bytes of keys, values and headers can be waiting before they are sent without waiting further. Default is `16384`.                                                                                                                                                                                                  |
-| `orderedSends`          | `boolean`                                                                                                                           | When `true`, the requests which write to the same partition are sent one at a time, so that concurrent `send()` calls keep their order when a request is sent again. Default is `false`. See [Keeping the order of concurrent calls](#keeping-the-order-of-concurrent-calls). |
-| `autoBatching` | `boolean` | When `true`, the `send()` calls made in the same tick are produced in the same request, without waiting for any time. While a request is in flight, the same applies to the calls made in the same iteration of the event loop. Default is `false`. See [Batching the calls made in the same tick](#batching-the-calls-made-in-the-same-tick). |
+| `batchMaxBytes`         | `number`                                                                                                                            | With `linger` or `autoBatching`, how many bytes of keys, values and headers can be waiting before they are sent without waiting further. Default is `16384`.                                                                                                                                                                                                  |
+| `orderedSends`          | `boolean`                                                                                                                           | Send requests to the same partition one at a time, including retries. Always enabled for idempotent sends; otherwise defaults to `false`. See [Keeping the order of concurrent calls](#keeping-the-order-of-concurrent-calls). |
+| `autoBatching` | `boolean` | Whether the `send()` calls made in the same tick are produced in the same request, without waiting for any time. While a request is in flight, the same applies to the calls made in the same iteration of the event loop. Default is `true`. See [Batching the calls made in the same tick](#batching-the-calls-made-in-the-same-tick). |
 | `serializers`           | `Serializers<Key, Value, HeaderKey, HeaderValue>`                                                                                   | Object that specifies which serialisers to use.<br/><br/>The object should only contain one or more of the `key`, `value`, `headerKey` and `headerValue` properties.<br/><br/>**Note:** Should not be provided when using a `registry`.                                                                                                            |
 | `beforeSerialization`   | `BeforeSerializationHook<Key, Value, HeaderKey, HeaderValue>`                                                                       | Hook function called before serialization of each message component (key, value, headers).<br/><br/>**Experimental:** Does not follow semver and may change in minor/patch releases.<br/><br/>**Note:** Should not be provided when using a `registry`.                                                                                            |
 | `registry`              | `AbstractSchemaRegistry<Key, Value, HeaderKey, HeaderValue>`                                                                        | Schema registry instance for automatic serialization with schema management. See the [Confluent Schema Registry](./confluent-schema-registry.md) guide for details.<br/><br/>**Experimental:** Does not follow semver and may change in minor/patch releases.<br/><br/>**Note:** When provided, do not use `serializers` or `beforeSerialization`. |
@@ -78,7 +79,9 @@ It also accepts all options of the constructor except `serializers`.
 
 #### Keeping the order of concurrent calls
 
-By default the requests of concurrent `send()` calls are in flight at the same time, even when they write to the same partition. When one of them fails with an error which can be retried, for instance because the leader of the partition has changed, it is sent again. By then a later request might have been written already, so the messages of the two calls end up in the partition in a different order than the calls were made, while both calls succeed.
+Idempotent sends always use one in-flight request per partition. If an acknowledgement is lost, the batch retries with its original sequence before later batches can advance the broker's deduplication window. A sequence refusal at the head of the queue, or an unknown producer ID, triggers recovery: the client requests an epoch bump with its existing ID and epoch on `InitProducerId` v3 or newer, and requests a fresh ID on older versions. It uses the ID and epoch returned by the broker.
+
+For non-idempotent sends, concurrent requests can be in flight for the same partition by default. If one retries after a disconnect or leader change, a later request can be appended first.
 
 When the producer is created with `orderedSends: true`, the requests which write to the same partition are sent one at a time, in the order of the `send()` calls. Requests for different partitions are still sent concurrently.
 
@@ -103,7 +106,7 @@ Things to know:
 
 #### Batching messages across calls
 
-By default each `send()` call is produced on its own: a hundred concurrent calls which send one message each result in a hundred requests.
+By default the `send()` calls made in the same tick share a request, see [Batching the calls made in the same tick](#batching-the-calls-made-in-the-same-tick). Calls made at different times, for instance from different timers, are produced on their own.
 
 When the producer is created with `linger` greater than zero, the messages of a `send()` call wait for up to that many milliseconds, and are produced in the same request as the messages of the other calls made in the meantime. They are sent before that time once `batchMaxBytes` bytes are waiting, counting the keys, values and headers of all the messages regardless of their partition.
 
@@ -128,13 +131,14 @@ Things to know:
 
 - Each call still resolves with the offsets of its own messages: for each partition, the offset of the first message it sent there.
 - Only calls made with the same `acks`, `compression`, `idempotent`, `autocreateTopics` and `repeatOnStaleMetadata` share a request. When a call uses different settings, what is waiting is sent first, so that messages are produced in the order they were sent.
-- If the request fails, all the calls which were part of it fail with the same error.
+- If the request fails, the calls with a message for a partition which was not written fail with the same error, whose `produced` property covers the whole request. The calls whose partitions were all written succeed. When no response is requested from the brokers (`acks` is `0`), all the calls fail.
+- A call with a `sendTimeout` fails when its own time is up. The request goes on for the other calls which were part of it.
 - Calls made within a transaction, or which specify `producerId` or `producerEpoch`, are never delayed.
 - `close()` sends what is waiting before closing the producer.
 
 #### Batching the calls made in the same tick
 
-When the producer is created with `autoBatching: true`, the messages of the `send()` calls made in the same tick are produced in the same request. These are the calls made one after the other without returning to the event loop, including the ones made from promise callbacks which are already due. The request is scheduled with `process.nextTick()`, so no time is spent waiting for other calls.
+Unless the producer is created with `autoBatching: false`, the messages of the `send()` calls made in the same tick are produced in the same request. These are the calls made one after the other without returning to the event loop, including the ones made from promise callbacks which are already due. The request is scheduled with `process.nextTick()`, so no time is spent waiting for other calls.
 
 While a request made this way is in flight, the calls wait for the end of the current iteration of the event loop instead, using `setImmediate()`. A busy producer therefore also merges the calls made from different I/O callbacks or timers, for instance one for each incoming HTTP request.
 
@@ -142,8 +146,7 @@ While a request made this way is in flight, the calls wait for the end of the cu
 const producer = new Producer({
   clientId: 'my-producer',
   bootstrapBrokers: ['localhost:9092'],
-  serializers: stringSerializers,
-  autoBatching: true
+  serializers: stringSerializers
 })
 
 // These are produced with a single request
@@ -158,6 +161,7 @@ Things to know:
 - When no request is in flight, calls made from different I/O callbacks or timers are not in the same tick and do not share a request. Use `linger` to merge those as well.
 - The messages are sent without waiting once `batchMaxBytes` bytes are waiting.
 - When `linger` is also set, the calls wait for the `linger` time instead.
+- With `autoBatching: false` and no `linger`, each `send()` call is produced on its own: a hundred concurrent calls which send one message each result in a hundred requests.
 
 ### `getSendTopicPartitions<Key, Value, HeaderKey, HeaderValue>(options)`
 

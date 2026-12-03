@@ -403,6 +403,29 @@ export const deleteConsumerGroupOffsetsOptionsSchema = {
   additionalProperties: false
 }
 
+export const listShareGroupOffsetsOptionsSchema = {
+  type: 'object',
+  properties: {
+    groups: listConsumerGroupOffsetsOptionsSchema.properties.groups
+  },
+  required: ['groups'],
+  additionalProperties: false
+}
+
+export const deleteShareGroupOffsetsOptionsSchema = {
+  type: 'object',
+  properties: {
+    groupId: { type: 'string', minLength: 1 },
+    topics: {
+      type: 'array',
+      items: { type: 'string', minLength: 1 },
+      minItems: 1
+    }
+  },
+  required: ['groupId', 'topics'],
+  additionalProperties: false
+}
+
 export const deleteRecordsOptionsSchema = {
   type: 'object',
   properties: {

@@ -881,6 +881,90 @@ test('initIdempotentProducer fails over to a healthy broker when the bootstrap b
   strictEqual(triedHeads[1], 'broker-b')
 })
 
+for (const { name, producerOptions, sendOptions, expectedAcks } of [
+  { name: 'default', producerOptions: {}, sendOptions: {}, expectedAcks: ProduceAcks.LEADER },
+  {
+    name: 'constructor ALL',
+    producerOptions: { acks: ProduceAcks.ALL },
+    sendOptions: {},
+    expectedAcks: ProduceAcks.ALL
+  },
+  {
+    name: 'constructor NO_RESPONSE',
+    producerOptions: { acks: ProduceAcks.NO_RESPONSE },
+    sendOptions: {},
+    expectedAcks: ProduceAcks.NO_RESPONSE
+  },
+  {
+    name: 'send override',
+    producerOptions: { acks: ProduceAcks.ALL },
+    sendOptions: { acks: ProduceAcks.LEADER },
+    expectedAcks: ProduceAcks.LEADER
+  },
+  {
+    name: 'send NO_RESPONSE override',
+    producerOptions: { acks: ProduceAcks.ALL },
+    sendOptions: { acks: ProduceAcks.NO_RESPONSE },
+    expectedAcks: ProduceAcks.NO_RESPONSE
+  },
+  {
+    name: 'send ALL override',
+    producerOptions: { acks: ProduceAcks.NO_RESPONSE },
+    sendOptions: { acks: ProduceAcks.ALL },
+    expectedAcks: ProduceAcks.ALL
+  },
+  {
+    name: 'idempotent constructor',
+    producerOptions: { idempotent: true },
+    sendOptions: {},
+    expectedAcks: ProduceAcks.ALL
+  },
+  {
+    name: 'idempotent send with non-idempotent constructor',
+    producerOptions: { acks: ProduceAcks.NO_RESPONSE },
+    sendOptions: { idempotent: true },
+    expectedAcks: ProduceAcks.ALL
+  },
+  {
+    name: 'non-idempotent send with idempotent constructor',
+    producerOptions: { idempotent: true },
+    sendOptions: { idempotent: false },
+    expectedAcks: ProduceAcks.ALL
+  }
+]) {
+  test(`send should use the correct acks for ${name}`, async t => {
+    const producer = createProducer(t, producerOptions)
+    const topic = 'test-topic'
+    const requests: Array<number | undefined> = []
+
+    mockProducerNetwork(producer, topic)
+    mockProducerApis(
+      producer,
+      () => 1n,
+      (_connection, acks, _timeout, messages, _produceOptions, callback) => {
+        requests.push(acks)
+        callback!(null, acks === ProduceAcks.NO_RESPONSE ? true : createProduceResponse(topic, messages[0].partition!))
+      }
+    )
+
+    const result = await producer.send({ ...sendOptions, messages: [{ topic, value: Buffer.from('test-message') }] })
+
+    deepStrictEqual(requests, [expectedAcks])
+    if (expectedAcks === ProduceAcks.NO_RESPONSE) {
+      deepStrictEqual(result, { unwritableNodes: [] })
+    }
+  })
+}
+
+test('send should reject an explicit non-ALL acks for an idempotent send', async t => {
+  const producer = createProducer(t, { acks: ProduceAcks.NO_RESPONSE })
+
+  await rejects(
+    producer.send({ idempotent: true, acks: ProduceAcks.LEADER, messages: [{ topic: 'test-topic' }] }),
+    /Idempotent producer requires acks to be ALL/
+  )
+})
+
 test('send should return ProduceResult with offsets and support diagnostic channels', async t => {
   const producer = createProducer(t)
   const testTopic = await createTopic(t)
@@ -2220,8 +2304,8 @@ test('send should recover idempotent producer after OUT_OF_ORDER_SEQUENCE_NUMBER
   strictEqual(initCalls, 2)
 })
 
-test('send should eagerly assign idempotent sequences for concurrent sends to the same partition', async t => {
-  const producer = createProducer(t, { idempotent: true })
+test('send should serialize concurrent per-call idempotent sends to the same partition', async t => {
+  const producer = createProducer(t, { orderedSends: false })
   const testTopic = await createTopic(t)
   const firstSequences: number[] = []
   const callbacks: (() => void)[] = []
@@ -2241,20 +2325,19 @@ test('send should eagerly assign idempotent sequences for concurrent sends to th
       callbacks.push(() => {
         apiCallback!(null, createProduceResponse(topic, partition!, BigInt(callbacks.length)))
       })
-
-      if (callbacks.length === 2) {
-        callbacks[1]()
-        callbacks[0]()
-      }
     }
   )
 
-  await Promise.all([
-    producer.send({ messages: [{ topic: testTopic, value: Buffer.from('message-1'), partition: 0 }] }),
-    producer.send({ messages: [{ topic: testTopic, value: Buffer.from('message-2'), partition: 0 }] })
+  const sends = Promise.all([
+    producer.send({ idempotent: true, messages: [{ topic: testTopic, value: Buffer.from('message-1'), partition: 0 }] }),
+    producer.send({ idempotent: true, messages: [{ topic: testTopic, value: Buffer.from('message-2'), partition: 0 }] })
   ])
 
+  deepStrictEqual(firstSequences, [0])
+  callbacks[0]()
   deepStrictEqual(firstSequences, [0, 1])
+  callbacks[1]()
+  await sends
   strictEqual(initCalls, 1)
 })
 

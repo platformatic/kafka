@@ -85,7 +85,7 @@ export function createRequest (
   forgottenTopicsData: FetchRequestForgottenTopicsData[],
   rackId: string
 ): Writer {
-  return Writer.create()
+  const writer = Writer.create()
     .appendInt32(-1)
     .appendInt32(maxWaitMs)
     .appendInt32(minBytes)
@@ -128,6 +128,10 @@ export function createRequest (
       false
     )
     .appendString(rackId, false)
+
+  writer.context.brokerWait = maxWaitMs
+
+  return writer
 }
 
 /*

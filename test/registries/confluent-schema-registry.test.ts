@@ -6,6 +6,7 @@ import { createServer, type IncomingHttpHeaders, type IncomingMessage, type Serv
 import { createServer as createHttpsServer, type ServerOptions as HttpsServerOptions } from 'node:https'
 import { type AddressInfo } from 'node:net'
 import test, { type TestContext } from 'node:test'
+import type { Root } from 'protobufjs'
 import { MultipleErrors, NetworkError, TimeoutError, UserError } from '../../src/errors.ts'
 import {
   type DeserializationErrorContext,
@@ -16,7 +17,12 @@ import {
   stringDeserializer,
   stringSerializer
 } from '../../src/index.ts'
-import { ConfluentSchemaRegistry, createUndiciAgent } from '../../src/registries/confluent-schema-registry.ts'
+import {
+  ConfluentSchemaRegistry,
+  createUndiciAgent,
+  encodeProtobufMessageIndexes,
+  protobufFirstMessageIndexes
+} from '../../src/registries/confluent-schema-registry.ts'
 import {
   confluentSchemaRegistryAuthBasicUrl,
   confluentSchemaRegistryBearerUrl,
@@ -247,6 +253,144 @@ test('supports producing and consuming messages using Confluent Schema Registry 
     deepStrictEqual(structuredClone(messages[0].value), { id: 1, name: 'Alice' })
     deepStrictEqual(structuredClone(messages[1].value), { id: 2, name: 'Bob' })
   }
+})
+
+async function createProtobufIndexesRegistry (t: TestContext, options: { protobufLegacyFallback?: boolean } = {}) {
+  const schema = `
+    syntax = "proto3";
+    package test.v1;
+    enum Color { RED = 0; }
+    message Other { string x = 1; }
+    message Datum {
+      int32 id = 1;
+      string name = 2;
+      message Inner { int32 count = 1; }
+    }
+  `
+
+  const fetchMock = t.mock.method(globalThis, 'fetch', async () => {
+    return new Response(JSON.stringify({ schemaType: 'PROTOBUF', schema }))
+  })
+
+  const mapper = { typeName: '' }
+  const registry = new ConfluentSchemaRegistry<string, object, string, string>({
+    url: confluentSchemaRegistryUrl,
+    protobufTypeMapper: () => mapper.typeName,
+    ...options
+  })
+
+  await new Promise<void>((resolve, reject) => {
+    registry.fetchSchema(1, error => (error ? reject(error) : resolve()))
+  })
+
+  // Restore fetch right away, as the helper can be called more than once in the same test
+  fetchMock.mock.restore()
+
+  return {
+    registry,
+    mapper,
+    serialize: registry.getSerializers().value!,
+    deserialize: registry.getDeserializers().value!
+  }
+}
+
+test('writes and reads the Confluent message indexes of ProtocolBuffers payloads', async t => {
+  // Magic byte and schema ID, then the message indexes ([0] is a single 0 byte), then the Protobuf message
+  const cases = [
+    { type: 'test.v1.Other', value: { x: 'a' }, hex: '00' + '00000001' + '00' + '0a0161' },
+    { type: 'test.v1.Datum', value: { id: 1, name: 'Alice' }, hex: '00' + '00000001' + '0202' + '08011205416c696365' },
+    { type: 'test.v1.Datum.Inner', value: { count: 5 }, hex: '00' + '00000001' + '040200' + '0805' }
+  ]
+
+  // The indexes are always written, and read whether or not the legacy fallback is enabled
+  for (const protobufLegacyFallback of [true, false]) {
+    const { mapper, serialize, deserialize } = await createProtobufIndexesRegistry(t, { protobufLegacyFallback })
+
+    for (const { type, value, hex } of cases) {
+      mapper.typeName = type
+      const message = { topic: 'topic', metadata: { schemas: { value: 1 } } }
+
+      strictEqual(serialize(value, undefined, message as any)!.toString('hex'), hex)
+      deepStrictEqual(structuredClone(deserialize(Buffer.from(hex, 'hex'), undefined, message as any)), value)
+    }
+
+    // [0] can also be written in its long form, a count of 1 followed by 0
+    mapper.typeName = 'test.v1.Other'
+    deepStrictEqual(
+      structuredClone(deserialize(Buffer.from('00' + '00000001' + '0200' + '0a0161', 'hex'), undefined, {} as any)),
+      { x: 'a' }
+    )
+  }
+})
+
+test('reads ProtocolBuffers payloads without message indexes, as written by previous versions, by default', async t => {
+  const { mapper, deserialize } = await createProtobufIndexesRegistry(t)
+
+  // Magic byte and schema ID, then directly the Protobuf message
+  const cases = [
+    { type: 'test.v1.Other', value: { x: 'a' }, hex: '00' + '00000001' + '0a0161' },
+    { type: 'test.v1.Datum', value: { id: 42, name: 'a' }, hex: '00' + '00000001' + '082a120161' },
+    { type: 'test.v1.Datum', value: { id: 1, name: 'Alice' }, hex: '00' + '00000001' + '08011205416c696365' },
+    { type: 'test.v1.Datum.Inner', value: { count: 5 }, hex: '00' + '00000001' + '0805' },
+    { type: 'test.v1.Datum', value: {}, hex: '00' + '00000001' }
+  ]
+
+  for (const { type, value, hex } of cases) {
+    mapper.typeName = type
+    deepStrictEqual(structuredClone(deserialize(Buffer.from(hex, 'hex'), undefined, {} as any)), value)
+  }
+})
+
+test('retries ProtocolBuffers payloads which cannot be decoded after the message indexes with the legacy format', async t => {
+  const { mapper, deserialize } = await createProtobufIndexesRegistry(t)
+  mapper.typeName = 'test.v1.Other'
+
+  /*
+    The indexes match but the message is truncated. The legacy retry reads the 0 byte of the indexes as a field tag,
+    which is the error thrown.
+  */
+  throws(
+    () => deserialize(Buffer.from('00' + '00000001' + '00' + '0a0561', 'hex'), undefined, {} as any),
+    /illegal tag: field number 0/
+  )
+})
+
+test('rejects ProtocolBuffers payloads without message indexes when protobufLegacyFallback is false', async t => {
+  const { mapper, deserialize } = await createProtobufIndexesRegistry(t, { protobufLegacyFallback: false })
+
+  // Without the check of the indexes, the first of these payloads used to be decoded as an empty object
+  const cases = [
+    { type: 'test.v1.Datum', hex: '00' + '00000001' + '082a120161' },
+    { type: 'test.v1.Other', hex: '00' + '00000001' + '0a0161' },
+    { type: 'test.v1.Datum.Inner', hex: '00' + '00000001' + '0805' },
+    { type: 'test.v1.Datum', hex: '00' + '00000001' }
+  ]
+
+  for (const { type, hex } of cases) {
+    mapper.typeName = type
+
+    throws(
+      () => deserialize(Buffer.from(hex, 'hex'), undefined, {} as any),
+      (error: UserError) => {
+        strictEqual(error instanceof UserError, true)
+        strictEqual(error.message, `The Protobuf message indexes do not match the type ${type}.`)
+        return true
+      }
+    )
+  }
+})
+
+test('caches the Confluent message indexes of ProtocolBuffers types', async t => {
+  const { registry } = await createProtobufIndexesRegistry(t)
+  const root = registry.get(1)!.schema as Root
+
+  strictEqual(protobufFirstMessageIndexes.toString('hex'), '00')
+  strictEqual(encodeProtobufMessageIndexes(root.lookupType('test.v1.Other')), protobufFirstMessageIndexes)
+
+  const inner = root.lookupType('test.v1.Datum.Inner')
+  const encoded = encodeProtobufMessageIndexes(inner)
+  strictEqual(encoded.toString('hex'), '040200')
+  strictEqual(encodeProtobufMessageIndexes(inner), encoded)
 })
 
 test('supports producing and consuming messages using Confluent Schema Registry and JSON Schema', async t => {

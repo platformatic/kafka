@@ -2,6 +2,10 @@ import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import { randomUUID } from 'node:crypto'
 import test, { type TestContext } from 'node:test'
 import {
+  alterShareGroupOffsetsV0,
+  deleteShareGroupOffsetsV0,
+  describeShareGroupOffsetsV0,
+  describeShareGroupOffsetsV1,
   findCoordinatorV6,
   incrementalAlterConfigsV1,
   shareAcknowledgeV1,
@@ -213,6 +217,41 @@ test('the share group protocol round trips at every broker-supported version', a
 
     const left = await shareGroupHeartbeatV1.api.async(connection, groupId, memberId, -1, null, null)
     strictEqual(left.memberEpoch, -1)
+  })
+})
+
+test('the share group offsets round trip at every broker-supported version', async t => {
+  await forEachVersion(t, createAdmin(t), 'DescribeShareGroupOffsets', async version => {
+    const topic = await createTopic(t, 1)
+    const groupId = `share-group-${randomUUID()}`
+    const connection = await connect(t)
+    const describe = version === 0 ? describeShareGroupOffsetsV0 : describeShareGroupOffsetsV1
+
+    await waitFor(() => findCoordinatorV6.api.async(connection, FindCoordinatorKeyTypes.GROUP, [groupId]), {
+      interval: 200,
+      timeout: 30000
+    })
+
+    // Setting the start offset of a group which does not exist yet creates it. The topic is just created, so the broker
+    // might not know it yet.
+    await waitFor(
+      () =>
+        alterShareGroupOffsetsV0.api.async(connection, groupId, [
+          { topicName: topic, partitions: [{ partitionIndex: 0, startOffset: 3n }] }
+        ]),
+      { interval: 200, timeout: 30000 }
+    )
+
+    const described = await describe.api.async(connection, [{ groupId, topics: null }])
+    const [partition] = described.groups[0].topics[0].partitions
+    deepStrictEqual([described.groups[0].topics[0].topicName, partition.partitionIndex, partition.startOffset], [
+      topic,
+      0,
+      3n
+    ])
+
+    await deleteShareGroupOffsetsV0.api.async(connection, groupId, [topic])
+    deepStrictEqual((await describe.api.async(connection, [{ groupId, topics: null }])).groups[0].topics, [])
   })
 })
 

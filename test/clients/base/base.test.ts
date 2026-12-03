@@ -2,6 +2,7 @@ import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
+import { createConnection } from 'node:net'
 import { test } from 'node:test'
 import * as apis from '../../../src/apis/index.ts'
 import { createPromisifiedCallback } from '../../../src/apis/callbacks.ts'
@@ -13,7 +14,8 @@ import {
   kGetBootstrapConnection,
   kMetadata,
   kOptions,
-  kPerformWithRetry
+  kPerformWithRetry,
+  type BaseEvents
 } from '../../../src/clients/base/base.ts'
 import { defaultBaseOptions } from '../../../src/clients/base/options.ts'
 import {
@@ -47,6 +49,7 @@ import {
   type ClientDiagnosticEvent,
   type ClusterMetadata,
   type KeepAliveOptions,
+  type SocketFactory,
   VoteId,
   Writer
 } from '../../../src/index.ts'
@@ -249,6 +252,20 @@ test('constructor validates keep-alive and idle connection options', t => {
   new Base({ ...options, keepAlive: { initialDelay: 0 } }).close()
 
   const client = new Base({ ...options, keepAlive: { initialDelay: 1000 }, connectionsMaxIdle: 60000 })
+  t.after(() => client.close())
+})
+
+test('constructor validates socketFactory', t => {
+  const options = {
+    clientId: 'test-client',
+    bootstrapBrokers: ['localhost:9092'],
+    strict: true
+  }
+
+  throws(() => new Base({ ...options, socketFactory: 'socket' as unknown as SocketFactory }), { code: 'PLT_KFK_USER' })
+  throws(() => new Base({ ...options, socketFactory: 1 as unknown as SocketFactory }), { code: 'PLT_KFK_USER' })
+
+  const client = new Base({ ...options, socketFactory: ({ host, port }) => createConnection({ host, port }) })
   t.after(() => client.close())
 })
 
@@ -1174,6 +1191,30 @@ test('kPerformWithRetry should accept a custom function', async t => {
 
   deepStrictEqual(first, 1000)
   deepStrictEqual(second, 2000)
+})
+
+test('kPerformWithRetry should report the broker only from the direct error', async t => {
+  const client = createBase(t, { retries: 3, retryDelay: 0 })
+  const first = { host: 'broker-a', port: 9092 }
+  const second = { host: 'broker-b', port: 9093 }
+  const networkError = new NetworkError('Connection closed.', { broker: { ...first, rack: 'rack-a' } })
+  const responseError = new ResponseError(18, 1, { '/': [7, null] }, {}, { broker: second })
+  const aggregateError = new MultipleErrors('Cannot connect to any broker.', [networkError, responseError])
+  const errors = [networkError, responseError, aggregateError, new Error('Operation failed.')]
+  const callback = createPromisifiedCallback<void>()
+  const retries: Parameters<BaseEvents['client:performWithRetry:retry']>[] = []
+
+  client.on('client:performWithRetry:retry', (...args) => retries.push(args))
+  const failed = once(client, 'client:performWithRetry:failed')
+  const result = client[kPerformWithRetry]('testOperation', (done, attempt) => done(errors[attempt]), callback)
+
+  await rejects(result!, MultipleErrors)
+  deepStrictEqual(retries, [
+    ['testOperation', 0, 3, 0, first],
+    ['testOperation', 1, 3, 0, second],
+    ['testOperation', 2, 3, 0]
+  ])
+  deepStrictEqual(await failed, ['testOperation', 3, errors])
 })
 
 test('kPerformWithRetry should route synchronous exceptions thrown on retry to callback', async t => {

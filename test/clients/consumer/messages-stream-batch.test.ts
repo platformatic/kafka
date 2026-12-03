@@ -1,4 +1,4 @@
-import { deepStrictEqual, rejects, strictEqual } from 'node:assert'
+import { deepStrictEqual, notStrictEqual, rejects, strictEqual } from 'node:assert'
 import { EventEmitter, once } from 'node:events'
 import { test, type TestContext } from 'node:test'
 import { setImmediate, setTimeout } from 'node:timers/promises'
@@ -12,6 +12,7 @@ import {
   defaultBatchSize,
   DeserializationErrorActions,
   IS_CONTROL,
+  IS_LOG_APPEND_TIME,
   MessagesStream,
   MessagesStreamFallbackModes,
   MessagesStreamModes,
@@ -24,8 +25,10 @@ import {
   type FetchOptions,
   type GroupAssignment,
   type KafkaRecord,
+  type Message,
   type MessagesBatch,
-  type RecordsBatch
+  type RecordsBatch,
+  TimestampTypes
 } from '../../../src/index.ts'
 import { kGetFetchNode } from '../../../src/symbols.ts'
 import { createConsumer, createProducer, createTopic } from '../../helpers.ts'
@@ -308,6 +311,79 @@ for (const action of [DeserializationErrorActions.SKIP, DeserializationErrorActi
   })
 }
 
+// Consumes a stream in either mode and returns its messages
+async function consumeMessages (stream: BatchStream): Promise<Message[]> {
+  const items: Array<Message | MessagesBatch> = await Array.fromAsync(stream as AsyncIterable<Message | MessagesBatch>)
+  return items.flatMap(item => ('messages' in item ? item.messages : [item]))
+}
+
+// A batch whose records were produced at 10, 11 and 12 and appended by the broker at 99
+function timestampedBatch (attributes: number): RecordsBatch {
+  const batch = recordBatch(0, 3, attributes)
+  batch.maxTimestamp = 99n
+  batch.records.forEach((record, i) => {
+    record.timestampDelta = BigInt(i)
+  })
+  return batch
+}
+
+for (const batch of [false, 3] as const) {
+  test(`batch: ${batch} uses MaxTimestamp for every record of a LogAppendTime batch`, async t => {
+    const fake = new FakeConsumer()
+    fake.responses.push([partitionResponse(0, timestampedBatch(IS_LOG_APPEND_TIME))])
+    const messages = await consumeMessages(createStream(t, fake, { batch, maxFetches: 1 }))
+    deepStrictEqual(
+      messages.map(m => [m.timestamp, m.timestampType]),
+      [
+        [99n, TimestampTypes.LOG_APPEND_TIME],
+        [99n, TimestampTypes.LOG_APPEND_TIME],
+        [99n, TimestampTypes.LOG_APPEND_TIME]
+      ]
+    )
+    const json = messages[0].toJSON()
+    strictEqual(json.timestamp, '99')
+    strictEqual(json.timestampType, 'LogAppendTime')
+  })
+
+  test(`batch: ${batch} keeps the producer timestamps of a CreateTime batch`, async t => {
+    const fake = new FakeConsumer()
+    fake.responses.push([partitionResponse(0, timestampedBatch(0))])
+    const messages = await consumeMessages(createStream(t, fake, { batch, maxFetches: 1 }))
+    deepStrictEqual(
+      messages.map(m => [m.timestamp, m.timestampType]),
+      [
+        [10n, TimestampTypes.CREATE_TIME],
+        [11n, TimestampTypes.CREATE_TIME],
+        [12n, TimestampTypes.CREATE_TIME]
+      ]
+    )
+    strictEqual(messages[0].toJSON().timestampType, 'CreateTime')
+  })
+}
+
+test('the deserialization error context reports the LogAppendTime timestamp', async t => {
+  const fake = new FakeConsumer()
+  fake.responses.push([partitionResponse(0, timestampedBatch(IS_LOG_APPEND_TIME))])
+  const timestamps: bigint[] = []
+  const stream = createStream(t, fake, {
+    maxFetches: 1,
+    deserializers: {
+      value (value) {
+        if (value?.toString() === '1') {
+          throw Error('Invalid test record')
+        }
+        return value
+      }
+    },
+    onDeserializationError (context) {
+      timestamps.push(context.timestamp)
+      return DeserializationErrorActions.SKIP
+    }
+  })
+  await Array.fromAsync(stream)
+  deepStrictEqual(timestamps, [99n])
+})
+
 test('diagnostics wrap the batch push and the metrics count individual records', async t => {
   const fake = new FakeConsumer()
   const registry = new Prometheus.Registry()
@@ -345,17 +421,46 @@ test('diagnostics wrap the batch push and the metrics count individual records',
   strictEqual((await metric.get()).values[0].value, 3)
 })
 
+test('messages share partition watermarks only within one Fetch response', async t => {
+  const fake = new FakeConsumer()
+  const first = { highWatermark: 9007199254740993n, lastStableOffset: 12n, logStartOffset: 0n }
+  const other = { highWatermark: 7n, lastStableOffset: 5n, logStartOffset: -1n }
+  const next = { ...first, lastStableOffset: 20n }
+  fake.responses.push(
+    [
+      { ...partitionResponse(0, recordBatch(0, 1), recordBatch(1, 1)), ...first },
+      { ...partitionResponse(1, recordBatch(0, 1)), ...other }
+    ],
+    [{ ...partitionResponse(0, recordBatch(2, 1)), ...next }]
+  )
+
+  const stream = createStream(t, fake, { maxFetches: 2 })
+  const [a, b, c, d] = (await Array.fromAsync(stream)).flatMap(batch => batch.messages)
+  deepStrictEqual(a.metadata.partition, first)
+  strictEqual(a.metadata, b.metadata)
+  notStrictEqual(a.metadata.partition, c.metadata.partition)
+  notStrictEqual(a.metadata.partition, d.metadata.partition)
+  deepStrictEqual(c.metadata.partition, other)
+  deepStrictEqual(d.metadata.partition, next)
+  deepStrictEqual(a.toJSON().metadata.partition, {
+    highWatermark: '9007199254740993',
+    lastStableOffset: '12',
+    logStartOffset: '0'
+  })
+})
+
 test('the before-deserialization hook enriches batch messages and toJSON converts offsets', async t => {
   const fake = new FakeConsumer()
   fake.responses.push([partitionResponse(0, recordBatch(0, 1))])
   const stream = createStream(t, fake, {
     maxFetches: 1,
     async beforeDeserialization (_data, _type, message) {
-      message.metadata = { fromHook: true }
+      message.metadata = { fromHook: true, partition: 'from hook' }
     }
   })
   const [batch] = await Array.fromAsync(stream)
   strictEqual(batch.messages[0].metadata.fromHook, true)
+  deepStrictEqual(batch.messages[0].metadata.partition, { highWatermark: 0n, lastStableOffset: 0n, logStartOffset: 0n })
   deepStrictEqual(batch.toJSON(), {
     topic,
     partition: 0,

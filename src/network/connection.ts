@@ -1,7 +1,7 @@
 import { DynamicBuffer } from '@platformatic/dynamic-buffer'
 import fastq from 'fastq'
 import { createConnection, isIP, Socket, type NetConnectOpts } from 'node:net'
-import { connect as createTLSConnection, type ConnectionOptions as TLSConnectionOptions } from 'node:tls'
+import { connect as createTLSConnection, type ConnectionOptions as TLSConnectionOptions, TLSSocket } from 'node:tls'
 import {
   type CallbackWithPromise,
   createPromisifiedCallback,
@@ -29,6 +29,7 @@ import {
   type MultipleErrors,
   NetworkError,
   type ProtocolError,
+  ResponseError,
   TimeoutError,
   UnexpectedCorrelationIdError,
   UserError
@@ -96,7 +97,20 @@ export interface KeepAliveOptions {
   count?: number
 }
 
+export interface SocketFactoryOptions {
+  host: string
+  port: number
+  // The connection's connectTimeout, in milliseconds
+  timeout: number
+  // Aborted when the attempt times out or the connection is closed before the socket is returned
+  signal: AbortSignal
+}
+
+// Returns a plain socket to the broker, connected or still connecting. TLS, when configured, is negotiated on it.
+export type SocketFactory = (options: SocketFactoryOptions) => Socket | Promise<Socket>
+
 export interface ConnectionOptions {
+  socketFactory?: SocketFactory
   connectTimeout?: number
   requestTimeout?: number
   maxInflights?: number
@@ -160,6 +174,20 @@ export function validateKeepAliveOptions (keepAlive: KeepAliveOptions | undefine
   }
 }
 
+// A connection attempt opened with a socketFactory, from the call until the connection is up
+interface SocketFactoryAttempt {
+  // Whether the factory has returned the socket
+  attached: boolean
+  // The connection is up or failed: the attempt is over
+  end: () => void
+  // The attempt ran out of time: every waiter gets the timeout
+  expire: () => void
+  // The attempt timed out: it is over and its signal is aborted
+  giveUp: () => void
+  // The connection was closed before the factory returned the socket
+  abandon: () => void
+}
+
 export class Connection extends TypedEventEmitter<ConnectionEvents> {
   #host: string | undefined
   #port: number | undefined
@@ -179,6 +207,7 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
   #responseBuffer: DynamicBuffer
   #responseReader: Reader
   #socket!: Socket
+  #factoryAttempt: SocketFactoryAttempt | undefined
   #socketMustBeDrained: boolean
   #detectMissingTLS: boolean
   #reauthenticationTimeout!: NodeJS.Timeout
@@ -226,6 +255,14 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
   /* c8 ignore next 3 - Simple getter */
   get port (): number | undefined {
     return this.#status === ConnectionStatuses.CONNECTING || ConnectionStatuses.CONNECTED ? this.#port : undefined
+  }
+
+  get #brokerProperties (): Pick<NetworkError, 'broker'> {
+    if (this.#host === undefined || this.#port === undefined) {
+      return {}
+    }
+
+    return { broker: { host: this.#host, port: this.#port } }
   }
 
   get instanceId (): number {
@@ -288,13 +325,21 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
         connectionOptions.servername = host
       }
 
-      /* c8 ignore next 13 - Hard to test */
       const connectingSocketTimeoutHandler = () => {
-        const error = new TimeoutError(`Connection to ${host}:${port} timed out.`, { canRetry: true })
+        const error = new TimeoutError(`Connection to ${host}:${port} timed out.`, {
+          canRetry: true,
+          broker: { host, port }
+        })
         diagnosticContext.error = error
-        this.#socket.destroy()
+
+        // The attempt is over: an error the socket emits from now on, such as the one of an aborted signal, must be
+        // neither reported again nor left unhandled
+        this.#socket?.removeListener('error', connectingSocketErrorHandler)
+        this.#socket?.once('error', noopCallback)
+        this.#socket?.destroy()
 
         this.#status = ConnectionStatuses.ERROR
+        this.#factoryAttempt?.giveUp()
 
         connectionsConnectsChannel.error.publish(diagnosticContext)
         connectionsConnectsChannel.asyncStart.publish(diagnosticContext)
@@ -322,18 +367,9 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
 
       this.#host = host
       this.#port = port
-      /* c8 ignore next 3 - TLS connection is not tested but we rely on Node.js tests */
-      this.#socket = this.#options.tls
-        ? createTLSConnection(port, host, { ...this.#options.tls, ...connectionOptions })
-        : createConnection({ ...connectionOptions, port, host })
-      this.#socket.setNoDelay(true)
 
-      if (this.#options.keepAlive) {
-        const { initialDelay, interval, count } = this.#options.keepAlive
-        ;(this.#socket.setKeepAlive as SetKeepAlive).call(this.#socket, true, initialDelay ?? 0, interval, count)
-      }
-
-      this.#socket.once(this.#options.tls ? 'secureConnect' : 'connect', () => {
+      const onSocketConnected = () => {
+        this.#endFactoryAttempt()
         this.#socket.removeListener('timeout', connectingSocketTimeoutHandler)
         this.#socket.removeListener('error', connectingSocketErrorHandler)
 
@@ -351,10 +387,44 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
         } else {
           this.#onConnectionSucceed(diagnosticContext)
         }
-      })
+      }
 
-      this.#socket.once('timeout', connectingSocketTimeoutHandler)
-      this.#socket.once('error', connectingSocketErrorHandler)
+      // connectedEvent is undefined for a socket that is already connected
+      const attachSocket = (socket: Socket, connectedEvent: 'connect' | 'secureConnect' | undefined) => {
+        this.#socket = socket
+        this.#socket.setNoDelay(true)
+
+        if (this.#options.keepAlive) {
+          const { initialDelay, interval, count } = this.#options.keepAlive
+          ;(this.#socket.setKeepAlive as SetKeepAlive).call(this.#socket, true, initialDelay ?? 0, interval, count)
+        }
+
+        if (connectedEvent) {
+          this.#socket.once(connectedEvent, onSocketConnected)
+        }
+
+        this.#socket.once('timeout', connectingSocketTimeoutHandler)
+        this.#socket.once('error', connectingSocketErrorHandler)
+
+        if (!connectedEvent) {
+          onSocketConnected()
+        }
+      }
+
+      if (typeof this.#options.socketFactory === 'function') {
+        this.#openWithSocketFactory(host, port, connectionOptions, diagnosticContext, {
+          attach: attachSocket,
+          onTimeout: connectingSocketTimeoutHandler,
+          onError: connectingSocketErrorHandler
+        })
+      } else {
+        /* c8 ignore next 3 - TLS connection is not tested but we rely on Node.js tests */
+        const socket = this.#options.tls
+          ? createTLSConnection(port, host, { ...this.#options.tls, ...connectionOptions })
+          : createConnection({ ...connectionOptions, port, host })
+
+        attachSocket(socket, this.#options.tls ? 'secureConnect' : 'connect')
+      }
     } catch (error) {
       this.#status = ConnectionStatuses.ERROR
 
@@ -395,10 +465,16 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
 
     const onClose = () => {
       cleanup()
-      callback!(new NetworkError('Connection closed while waiting for ready.'))
+      callback!(new NetworkError('Connection closed while waiting for ready.', this.#brokerProperties))
     }
 
     const timeout = setTimeout(() => {
+      // A socketFactory attempt fails for every waiter, this one included, through the 'error' event
+      if (this.#factoryAttempt) {
+        this.#factoryAttempt.expire()
+        return
+      }
+
       cleanup()
 
       // If the connection already failed (e.g. invalid port), don't double-invoke the callback
@@ -406,13 +482,14 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
         return
       }
 
+      const brokerProperties = this.#brokerProperties
       this.#socket?.destroy()
       callback!(
         new TimeoutError(
           this.#host
             ? `Connection to ${this.#host}:${this.#port} timed out.`
             : `Connection ready timed out after ${this.#options.connectTimeout}ms.`,
-          { canRetry: true }
+          { canRetry: true, ...brokerProperties }
         )
       )
     }, this.#options.connectTimeout)
@@ -448,6 +525,20 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
 
       return callback[kCallbackPromise]
     }
+
+    // A socketFactory has not returned the socket yet: there is nothing to tear down
+    if (this.#factoryAttempt && !this.#factoryAttempt.attached) {
+      this.#factoryAttempt.abandon()
+
+      this.#status = ConnectionStatuses.CLOSING
+      this.emit('closing')
+      this.#status = ConnectionStatuses.CLOSED
+      this.emit('close')
+      callback(null)
+      return callback[kCallbackPromise]
+    }
+
+    this.#endFactoryAttempt()
 
     // Ignore all disconnection errors
     this.#socket.removeAllListeners('error')
@@ -573,9 +664,11 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
               fastQueueCallback => {
                 request.callback = fastQueueCallback
                 if (!request.noResponse) {
+                  // Requests like Fetch and JoinGroup can be held by the broker before it answers.
+                  // Node fires a timer after 1 ms when its delay is above 2^31 - 1 ms.
                   request.timeoutHandle = setTimeout(
                     this.#onRequestTimeout.bind(this, request),
-                    this.#options.requestTimeout
+                    Math.min(this.#options.requestTimeout! + (payload.context.brokerWait ?? 0), 2 ** 31 - 1)
                   )
                 }
 
@@ -637,10 +730,16 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
     this.#inflightRequests.delete(request.correlationId)
     this.#afterDrainRequests = this.#afterDrainRequests.filter(r => r !== request)
 
+    const error = new TimeoutError('Request timed out', {
+      canRetry: true,
+      correlationId: request.correlationId,
+      ...this.#brokerProperties
+    })
+
     this.#status = ConnectionStatuses.CLOSING
     this.emit('closing')
 
-    request.callback(new TimeoutError('Request timed out', { canRetry: true }), null)
+    request.callback(error, null)
 
     this.#socket?.destroy()
   }
@@ -766,7 +865,7 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
         this.#status !== ConnectionStatuses.AUTHENTICATING &&
         this.#status !== ConnectionStatuses.REAUTHENTICATING
       ) {
-        request.callback(new NetworkError('Connection closed'), undefined)
+        request.callback(new NetworkError('Connection closed', this.#brokerProperties), undefined)
         return false
       }
 
@@ -819,7 +918,8 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
   }
 
   #onConnectionError (host: string, port: number, diagnosticContext: DiagnosticContext, cause: Error): void {
-    const error = new NetworkError(`Connection to ${host}:${port} failed.`, { cause })
+    this.#endFactoryAttempt()
+    const error = new NetworkError(`Connection to ${host}:${port} failed.`, { cause, broker: { host, port } })
     this.#status = ConnectionStatuses.ERROR
     clearTimeout(this.#reauthenticationTimeout)
 
@@ -829,7 +929,122 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
     this.emit('error', error)
     connectionsConnectsChannel.asyncEnd.publish(diagnosticContext)
 
-    this.#socket.end()
+    this.#socket?.end()
+  }
+
+  #endFactoryAttempt (): void {
+    this.#factoryAttempt?.end()
+  }
+
+  #openWithSocketFactory (
+    host: string,
+    port: number,
+    connectionOptions: Partial<NetConnectOpts & TLSConnectionOptions>,
+    diagnosticContext: DiagnosticContext,
+    handlers: {
+      attach: (socket: Socket, connectedEvent: 'connect' | 'secureConnect' | undefined) => void
+      onTimeout: () => void
+      onError: (error: Error) => void
+    }
+  ): void {
+    const controller = new AbortController()
+    const timeout = this.#options.connectTimeout!
+
+    // Only the current attempt is ever ended: every caller reads it from #factoryAttempt, and ending it clears
+    // the timer. The signal is aborted only for an attempt given up: aborting it after a success would destroy a
+    // socket created with it.
+    const finish = (abort: boolean): void => {
+      this.#factoryAttempt = undefined
+      clearTimeout(timer)
+
+      if (abort) {
+        controller.abort()
+      }
+    }
+
+    // A socket that is not used has no other listener, and the aborted signal may be about to destroy it with an error
+    const discard = (socket: Partial<Socket> | undefined): void => {
+      socket?.on?.('error', noopCallback)
+      socket?.destroy?.()
+    }
+
+    const attempt: SocketFactoryAttempt = {
+      attached: false,
+      end: () => {
+        finish(false)
+      },
+      // Bounds the factory, the TCP connect of a socket it returns still connecting and the TLS handshake
+      expire: handlers.onTimeout,
+      giveUp: () => {
+        finish(true)
+      },
+      // Only called before the factory returned the socket
+      abandon: () => {
+        finish(true)
+
+        diagnosticContext.error = new NetworkError('Connection closed while connecting.', {
+          broker: { host, port }
+        })
+        connectionsConnectsChannel.error.publish(diagnosticContext)
+        connectionsConnectsChannel.asyncStart.publish(diagnosticContext)
+        connectionsConnectsChannel.asyncEnd.publish(diagnosticContext)
+      }
+    }
+
+    const timer = setTimeout(attempt.expire, timeout)
+    this.#factoryAttempt = attempt
+
+    Promise.resolve()
+      .then(() => this.#options.socketFactory!({ host, port, timeout, signal: controller.signal }))
+      .then(
+        socket => {
+          // A socket that arrives after the attempt timed out or was closed is not used
+          if (this.#factoryAttempt !== attempt || this.#status !== ConnectionStatuses.CONNECTING) {
+            discard(socket)
+            return
+          }
+
+          const problem = this.#socketFactoryProblem(socket)
+
+          if (problem) {
+            discard(socket)
+            handlers.onError(new UserError(problem))
+            return
+          }
+
+          attempt.attached = true
+
+          if (this.#options.tls) {
+            handlers.attach(
+              createTLSConnection({ ...this.#options.tls, ...connectionOptions, socket, host }),
+              'secureConnect'
+            )
+          } else {
+            handlers.attach(socket, socket.connecting ? 'connect' : undefined)
+          }
+        },
+        error => {
+          if (this.#factoryAttempt === attempt) {
+            handlers.onError(error)
+          }
+        }
+      )
+  }
+
+  #socketFactoryProblem (socket: unknown): string | undefined {
+    if (!(socket instanceof Socket)) {
+      return 'socketFactory must return a net.Socket.'
+    }
+
+    if (socket.destroyed || (socket.pending && !socket.connecting)) {
+      return 'socketFactory must return a socket that is connected or connecting.'
+    }
+
+    if (this.#options.tls && socket instanceof TLSSocket) {
+      return 'socketFactory must return a plain socket when tls is set: the client negotiates TLS.'
+    }
+
+    return undefined
   }
 
   #onSaslAuthenticate (
@@ -1012,6 +1227,13 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
       loggers.protocol('Received response.', { apiKey: protocolAPIsById[apiKey], correlationId, request, deserialized })
 
       if (responseError) {
+        if (responseError instanceof ResponseError) {
+          const { broker } = this.#brokerProperties
+          if (broker) {
+            Reflect.defineProperty(responseError, 'broker', { value: broker, enumerable: true })
+          }
+        }
+
         request.diagnostic.error = responseError
         connectionsApiChannel.error.publish(request.diagnostic)
       } else {
@@ -1067,12 +1289,13 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
   }
 
   #onClose (): void {
+    const brokerProperties = this.#brokerProperties
     this.#status = ConnectionStatuses.CLOSED
     // A socket closed by the broker never goes through close(), so the reauthentication timer must be cleared here
     clearTimeout(this.#reauthenticationTimeout)
     this.emit('close')
 
-    this.#failPendingRequests(new NetworkError('Connection closed'))
+    this.#failPendingRequests(new NetworkError('Connection closed', brokerProperties))
   }
 
   #failPendingRequests (error: Error): void {
@@ -1105,6 +1328,6 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
 
   #onError (error: Error): void {
     clearTimeout(this.#reauthenticationTimeout)
-    this.emit('error', new NetworkError('Connection error', { cause: error }))
+    this.emit('error', new NetworkError('Connection error', { cause: error, ...this.#brokerProperties }))
   }
 }

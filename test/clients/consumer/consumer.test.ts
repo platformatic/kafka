@@ -81,7 +81,7 @@ import {
   UserError,
   type Writer
 } from '../../../src/index.ts'
-import { kGetFetchNode } from '../../../src/symbols.ts'
+import { kAutocommit, kGetFetchNode, kRevokingPartitions } from '../../../src/symbols.ts'
 import {
   createConsumer,
   createCreationChannelVerifier,
@@ -1126,6 +1126,49 @@ test('constructor should validate leaveGroupTimeout', async t => {
 
 for (const groupProtocol of ['classic', 'consumer'] as const) {
   const options = groupProtocol === 'consumer' ? skipConsumerGroupProtocol : {}
+
+  for (const membership of ['static', 'dynamic'] as const) {
+    test(`close should preserve ${groupProtocol} ${membership} membership semantics`, { ...options, timeout: 30_000 }, async t => {
+      const topic = await createTopic(t, true, 2)
+      const groupId = createGroupId()
+      const start = async (id: string) => {
+        const consumer = createConsumer(t, {
+          groupId,
+          groupProtocol,
+          groupInstanceId: membership === 'static' ? id : undefined,
+          sessionTimeout: 30_000,
+          rebalanceTimeout: 30_000,
+          heartbeatInterval: 300
+        })
+        await consumer.consume({ topics: [topic] })
+        return consumer
+      }
+
+      const peer = await start('peer')
+      const member = await start('member')
+      await waitFor(() => {
+        strictEqual(peer.assignments?.[0]?.partitions.length, 1)
+        strictEqual(member.assignments?.[0]?.partitions.length, 1)
+      }, { timeout: 10_000 })
+
+      const peerAssignment = peer.assignments
+      const memberAssignment = member.assignments
+      await member.close(true)
+
+      if (membership === 'dynamic') {
+        // The peer takes over before the session could expire.
+        await waitFor(() => strictEqual(peer.assignments?.[0]?.partitions.length, 2), { timeout: 10_000 })
+        return
+      }
+
+      // Let the peer heartbeat while the static member is offline and again after it rejoins.
+      await once(peer, 'consumer:heartbeat:end')
+      const restarted = await start('member')
+      await waitFor(() => deepStrictEqual(restarted.assignments, memberAssignment), { timeout: 10_000 })
+      await once(peer, 'consumer:heartbeat:end')
+      strictEqual(peer.assignments, peerAssignment)
+    })
+  }
 
   test(`close should bound a hung ${groupProtocol} group leave`, options, async t => {
     for (const leaveGroupTimeout of [0, 20]) {
@@ -6087,6 +6130,46 @@ test('cooperative sticky rebalance should keep consuming after a second member j
   await stream2.close()
 })
 
+for (const cooperative of [false, true]) {
+  test(`manual commits during ${cooperative ? 'cooperative' : 'eager'} revocation`, async t => {
+    const topic = await createTopic(t, true, 2)
+    const options = {
+      groupId: createGroupId(),
+      heartbeatInterval: 200,
+      rebalanceTimeout: 20000,
+      ...(cooperative && { protocols: [{ name: COOPERATIVE_STICKY_ASSIGNOR, version: 3 }] })
+    }
+    const first = createConsumer(t, options)
+    const second = createConsumer(t, options)
+    await produceTestMessages({ t, messages: [0, 1].map(partition => ({ topic, partition, value: 'value' })) })
+    const stream = await first.consume({
+      topics: [topic],
+      mode: MessagesStreamModes.EARLIEST,
+      batch: true,
+      autocommit: false,
+      waitForPendingCommitsOnRebalance: true
+    })
+    const commits: (() => Promise<void> | void)[] = []
+    stream.on('data', batch => commits.push(() => batch.commit()))
+    await waitFor(() => strictEqual(commits.length, 2))
+
+    await second.topics.trackAll(topic)
+    const join = second.joinGroup()
+    await waitFor(() => strictEqual(first[kRevokingPartitions]?.size, cooperative ? 1 : 2))
+    const generation = first.generationId
+    if (cooperative) {
+      // Hold the commit beyond the 6s session timeout, but within the rebalance deadline.
+      await sleep(7000)
+      strictEqual(first.generationId, generation)
+      strictEqual(first[kRevokingPartitions]?.size, 1)
+    }
+    await Promise.all(commits.map(commit => commit()))
+    await join
+    await waitFor(() => strictEqual(second.assignments?.[0]?.partitions.length, 1))
+    await stream.close()
+  })
+}
+
 test('cooperative sticky rebalance should autocommit revoked partition offsets before rejoin', async t => {
   const topic = await createTopic(t, true, 4)
   const groupId = createGroupId()
@@ -7529,6 +7612,34 @@ test('group loss should not report an initial join failure or voluntary leave', 
   strictEqual(losses.length, 0)
 })
 
+test('a late UNKNOWN_MEMBER_ID from OffsetCommit should preserve the rejoined membership', async t => {
+  const topic = await createTopic(t, true)
+  const consumer = createConsumer(t, { protocols: [{ name: COOPERATIVE_STICKY_ASSIGNOR, version: 3 }] })
+  consumer.topics.track(topic)
+  const firstMember = await consumer.joinGroup()
+
+  const request = Promise.withResolvers<() => void>()
+  mockAPI(consumer[kConnections], offsetCommitV9.api.key, null, null, (_original, ...args) => {
+    request.resolve(() => args.at(-1)(new ProtocolError('UNKNOWN_MEMBER_ID')))
+  })
+  const commit = consumer.commit({ offsets: [{ topic, partition: 0, offset: 1n, leaderEpoch: -1 }] })
+  const reply = await request.promise
+
+  await consumer.leaveGroup()
+  const rejoinedMember = await consumer.joinGroup()
+  ok(rejoinedMember && rejoinedMember !== firstMember)
+
+  // Inspect the membership before the recovery JoinGroup can replace it or restore assignments.
+  mockAPI(consumer[kConnections], joinGroupV9.api.key, null, null, (original, ...args) => {
+    strictEqual(consumer.memberId, rejoinedMember)
+    deepStrictEqual(consumer.assignments, [{ topic, partitions: [0] }])
+    original(...args)
+  })
+  reply()
+  await commit
+  strictEqual(consumer.memberId, rejoinedMember)
+})
+
 test('group loss should report a failed commit-triggered rejoin', async t => {
   const consumer = createConsumer(t, { autocommit: false, retries: 1 })
   const topic = await createTopic(t, true)
@@ -8138,3 +8249,163 @@ test('metrics should track the consumer lag', async t => {
     deepStrictEqual(count, 3)
   }
 })
+
+test('cooperative sticky rebalance should only pause streams subscribed to revoked topics', async t => {
+  const topicA = await createTopic(t, true, 4)
+  const topicB = await createTopic(t, true, 4)
+  const groupId = createGroupId()
+  const protocols = [{ name: COOPERATIVE_STICKY_ASSIGNOR, version: 3 }]
+
+  await produceTestMessages({
+    t,
+    messages: Array.from({ length: 16 }, (_, i) => ({
+      topic: topicB,
+      key: `key-${i}`,
+      value: `value-${i}`,
+      partition: i % 4
+    }))
+  })
+
+  const consumer1 = createConsumer(t, { groupId, protocols })
+  await consumer1.topics.trackAll(topicA)
+  await consumer1.topics.trackAll(topicB)
+  await consumer1.joinGroup()
+
+  const streamA = await consumer1.consume({
+    topics: [topicA],
+    mode: MessagesStreamModes.EARLIEST,
+    autocommit: true,
+    maxWaitTime: 2000
+  })
+  const streamB = await consumer1.consume({
+    topics: [topicB],
+    mode: MessagesStreamModes.EARLIEST,
+    autocommit: true,
+    maxWaitTime: 2000
+  })
+
+  const streamBMessages: string[] = []
+  streamB.on('data', message => {
+    streamBMessages.push(message.value.toString())
+  })
+
+  await waitFor(() => strictEqual(streamBMessages.length >= 4, true), { timeout: 15_000 })
+
+  // Count the pauses and the flushes of streamB before triggering the cooperative rebalance
+  let streamBPauses = 0
+  let streamBFlushes = 0
+  mockMethod(streamB, 'pause', () => true, null, null, original => {
+    streamBPauses++
+    original()
+    return true
+  })
+  mockMethod(streamB, kAutocommit, () => true, null, null, (original, ...args) => {
+    streamBFlushes++
+    original(...args)
+    return true
+  })
+
+  // consumer2 joins for topicA only — triggers a cooperative revoke of topicA partitions on consumer1.
+  // topicB partitions are not revoked, so streamB must not be paused.
+  const consumer2 = createConsumer(t, { groupId, protocols })
+  await consumer2.topics.trackAll(topicA)
+
+  const rejoinPromise = once(consumer1, 'consumer:group:join')
+  await consumer2.joinGroup()
+  const streamC = await consumer2.consume({
+    topics: [topicA],
+    mode: MessagesStreamModes.EARLIEST,
+    autocommit: true,
+    maxWaitTime: 2000
+  })
+
+  await rejoinPromise
+
+  await waitFor(() => {
+    const a1 = consumer1.assignments?.find(a => a.topic === topicA)?.partitions.length ?? 0
+    const b1 = consumer1.assignments?.find(a => a.topic === topicB)?.partitions.length ?? 0
+    const a2 = consumer2.assignments?.find(a => a.topic === topicA)?.partitions.length ?? 0
+    strictEqual(a1, 0)
+    strictEqual(b1, 4)
+    strictEqual(a2, 4)
+  }, { timeout: 15_000 })
+
+  // streamB was never paused — only streamA's topic was revoked
+  strictEqual(streamBPauses, 0)
+  // streamB's offsets were still flushed — generationId changes on rejoin and pending offsets
+  // for non-revoked partitions must be committed before that happens to avoid ILLEGAL_GENERATION
+  strictEqual(streamBFlushes >= 1, true)
+
+  await streamA.close()
+  await streamB.close()
+  await streamC.close()
+})
+
+test(
+  'consumer group protocol rebalance should only pause streams subscribed to revoked topics',
+  skipConsumerGroupProtocol,
+  async t => {
+    const topicA = await createTopic(t, true, 4)
+    const topicB = await createTopic(t, true, 4)
+    const groupId = createGroupId()
+
+    await produceTestMessages({
+      t,
+      messages: Array.from({ length: 16 }, (_, i) => ({
+        topic: topicB,
+        key: `key-${i}`,
+        value: `value-${i}`,
+        partition: i % 4
+      }))
+    })
+
+    const consumer1 = createConsumer(t, { groupId, groupProtocol: 'consumer' })
+    await consumer1.topics.trackAll(topicA)
+    await consumer1.topics.trackAll(topicB)
+    await consumer1.joinGroup()
+
+    const streamA = await consumer1.consume({ topics: [topicA], mode: MessagesStreamModes.EARLIEST, maxWaitTime: 2000 })
+    const streamB = await consumer1.consume({ topics: [topicB], mode: MessagesStreamModes.EARLIEST, maxWaitTime: 2000 })
+
+    let streamBMessages = 0
+    streamB.on('data', () => {
+      streamBMessages++
+    })
+
+    await waitFor(() => strictEqual(streamBMessages >= 4, true), { timeout: 15_000 })
+
+    let streamBPauses = 0
+    let streamBFlushes = 0
+    mockMethod(streamB, 'pause', () => true, null, null, original => {
+      streamBPauses++
+      original()
+      return true
+    })
+    mockMethod(streamB, kAutocommit, () => true, null, null, (original, ...args) => {
+      streamBFlushes++
+      original(...args)
+      return true
+    })
+
+    // The coordinator moves partitions of topicA to consumer2, while topicB stays with consumer1
+    const consumer2 = createConsumer(t, { groupId, groupProtocol: 'consumer' })
+    await consumer2.topics.trackAll(topicA)
+    await consumer2.joinGroup()
+    const streamC = await consumer2.consume({ topics: [topicA], mode: MessagesStreamModes.EARLIEST, maxWaitTime: 2000 })
+
+    await waitFor(
+      () => {
+        ok((consumer2.assignments?.find(a => a.topic === topicA)?.partitions.length ?? 0) > 0)
+        strictEqual(consumer1.assignments?.find(a => a.topic === topicB)?.partitions.length, 4)
+      },
+      { timeout: 15_000 }
+    )
+
+    strictEqual(streamBPauses, 0)
+    ok(streamBFlushes >= 1)
+
+    await streamA.close()
+    await streamB.close()
+    await streamC.close()
+  }
+)

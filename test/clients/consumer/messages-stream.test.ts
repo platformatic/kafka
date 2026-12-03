@@ -37,6 +37,7 @@ import {
   type StreamOptions,
   stringDeserializers,
   stringSerializers,
+  TimestampTypes,
   UserError
 } from '../../../src/index.ts'
 import {
@@ -344,6 +345,7 @@ test('should support diagnostic channels', async t => {
         topic,
         partition: 0,
         timestamp: 0n,
+        timestampType: TimestampTypes.CREATE_TIME,
         offset: 0n,
         leaderEpoch: 0,
         metadata: message.metadata,
@@ -867,6 +869,35 @@ test('should consume messages with LATEST mode', async t => {
     strictEqual(typeof messages[i].timestamp, 'bigint', `Message ${j} should have bigint timestamp`)
     strictEqual(typeof messages[i].commit, 'function', `Message ${j} should have commit function`)
   }
+})
+
+test('should keep fetching from an idle topic when requestTimeout is lower than maxWaitTime', async t => {
+  const topic = await createTopic(t, true)
+  const consumer = createConsumer(t, undefined, { requestTimeout: 1000 })
+
+  let disconnects = 0
+  consumer.on('client:broker:disconnect', () => {
+    disconnects++
+  })
+
+  const stream = await consumer.consume({ topics: [topic], mode: MessagesStreamModes.LATEST, maxWaitTime: 2000 })
+  const errors: Error[] = []
+  stream.on('error', error => {
+    errors.push(error)
+  })
+
+  // Reading before the wait, so that the stream keeps fetching from the idle topic
+  const { promise, resolve } = Promise.withResolvers<Message<string, string, string, string>>()
+  stream.on('data', resolve)
+
+  // With nothing to fetch, the broker holds each fetch for maxWaitTime, which is longer than requestTimeout
+  await sleep(4500)
+
+  deepStrictEqual(errors, [])
+  strictEqual(disconnects, 0)
+
+  await produceTestMessages(t, topic, 1)
+  strictEqual((await promise).key, 'key-0')
 })
 
 test('should consume messages with EARLIEST mode', async t => {

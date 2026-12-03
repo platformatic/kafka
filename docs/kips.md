@@ -40,3 +40,5 @@ Other KIPs up to Kafka 4.1.0 are likely supported, or at least have protocol/API
 | [KIP-651](https://cwiki.apache.org/confluence/display/KAFKA/KIP-651%3A+Support+PEM+format+for+SSL+certificates+and+private+key)                                      | Supported |
 | [KIP-714](https://cwiki.apache.org/confluence/display/KAFKA/KIP-714%3A+Client+Metrics+and+Observability)                                                             | Supported |
 | [KIP-848](https://cwiki.apache.org/confluence/display/KAFKA/KIP-848%3A+The+Next+Generation+of+the+Consumer+Rebalance+Protocol)                                       | Supported |
+| [KIP-932](https://cwiki.apache.org/confluence/display/KAFKA/KIP-932%3A+Queues+for+Kafka)                                                                             | Supported |
+| [KIP-1222](https://cwiki.apache.org/confluence/display/KAFKA/KIP-1222%3A+Acquisition+lock+timeout+renewal+in+share+consumer+explicit+mode)                           | Supported |

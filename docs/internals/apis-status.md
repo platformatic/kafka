@@ -80,6 +80,9 @@ The version ranges below are implemented message codec versions, not supported b
 | ConsumerGroupDescribe        | 69  | 0       |
 | DescribeTopicPartitions      | 75  | 0       |
 | ShareGroupDescribe           | 77  | 1       |
+| DescribeShareGroupOffsets    | 90  | 0-1     |
+| AlterShareGroupOffsets       | 91  | 0       |
+| DeleteShareGroupOffsets      | 92  | 0       |
 
 ## Miscellaneous
 

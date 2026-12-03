@@ -2,7 +2,7 @@
 // @ts-nocheck
 /* eslint-disable */
 import { defineValidator, type OptionsValidator } from '../../ajv.ts'
-import { createTopicOptionsSchema, createPartitionsOptionsSchema, listTopicOptionsSchema, deleteTopicOptionsSchema, listGroupsOptionsSchema, describeGroupsOptionsSchema, deleteGroupsOptionsSchema, removeMembersFromConsumerGroupOptionsSchema, describeClientQuotasOptionsSchema, alterClientQuotasOptionsSchema, describeLogDirsOptionsSchema, alterConsumerGroupOffsetsOptionsSchema, deleteConsumerGroupOffsetsOptionsSchema, deleteRecordsOptionsSchema, listConsumerGroupOffsetsOptionsSchema, describeConfigsOptionsSchema, alterConfigsOptionsSchema, incrementalAlterConfigsOptionsSchema, createAclsOptionsSchema, describeAclsOptionsSchema, deleteAclsOptionsSchema, adminListOffsetsOptionsSchema, findCoordinatorOptionsSchema } from './options.ts'
+import { createTopicOptionsSchema, createPartitionsOptionsSchema, listTopicOptionsSchema, deleteTopicOptionsSchema, listGroupsOptionsSchema, describeGroupsOptionsSchema, deleteGroupsOptionsSchema, removeMembersFromConsumerGroupOptionsSchema, describeClientQuotasOptionsSchema, alterClientQuotasOptionsSchema, describeLogDirsOptionsSchema, alterConsumerGroupOffsetsOptionsSchema, deleteConsumerGroupOffsetsOptionsSchema, deleteRecordsOptionsSchema, listConsumerGroupOffsetsOptionsSchema, listShareGroupOffsetsOptionsSchema, deleteShareGroupOffsetsOptionsSchema, describeConfigsOptionsSchema, alterConfigsOptionsSchema, incrementalAlterConfigsOptionsSchema, createAclsOptionsSchema, describeAclsOptionsSchema, deleteAclsOptionsSchema, adminListOffsetsOptionsSchema, findCoordinatorOptionsSchema } from './options.ts'
 
 export const createTopicsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate35, () => createTopicOptionsSchema);
 const schema46 = {"type":"object","properties":{"topics":{"type":"array","items":{"oneOf":[{"type":"string","pattern":"^\\S+$"},{"type":"object","properties":{"topic":{"type":"string","pattern":"^\\S+$"},"partitions":{"type":"number"},"replicas":{"type":"number"},"assignments":{"type":"array","items":{"type":"object","properties":{"partition":{"type":"number","minimum":0},"brokers":{"type":"array","items":{"type":"number"},"minItems":1}},"required":["partition","brokers"],"additionalProperties":false},"minItems":1}},"required":["topic"],"additionalProperties":false}]}},"partitions":{"type":"number"},"replicas":{"type":"number"},"assignments":{"type":"array","items":{"type":"object","properties":{"partition":{"type":"number","minimum":0},"brokers":{"type":"array","items":{"type":"number"},"minItems":1}},"required":["partition","brokers"],"additionalProperties":false},"minItems":1},"configs":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"value":{"type":["string","null"]}},"required":["name"],"additionalProperties":false}}},"required":["topics"],"additionalProperties":false};
@@ -3644,13 +3644,504 @@ return errors === 0;
 }
 validate49.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
-export const describeConfigsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate50, () => describeConfigsOptionsSchema);
-const schema61 = {"type":"object","properties":{"resources":{"type":"array","items":{"type":"object","properties":{"resourceType":{"type":"number","enum":[0,1,2,3,4,5,6,7]},"resourceName":{"type":"string","minLength":1},"configurationKeys":{"type":["array","null"],"items":{"type":"string","minLength":1}}},"required":["resourceType","resourceName"],"additionalProperties":false},"minItems":1},"includeSynonyms":{"type":"boolean"},"includeDocumentation":{"type":"boolean"}},"required":["resources"],"additionalProperties":false};
+export const listShareGroupOffsetsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate50, () => listShareGroupOffsetsOptionsSchema);
+const schema61 = {"type":"object","properties":{"groups":{"type":"array","items":{"oneOf":[{"type":"string","minLength":1},{"type":"object","properties":{"groupId":{"type":"string","minLength":1},"topics":{"type":["array","null"],"items":{"type":"object","properties":{"name":{"type":"string","minLength":1},"partitionIndexes":{"type":"array","items":{"type":"number","minimum":0},"minItems":1}},"required":["name","partitionIndexes"],"additionalProperties":false},"minItems":1}},"required":["groupId"],"additionalProperties":false}]},"minItems":1}},"required":["groups"],"additionalProperties":false};
 
 function validate50(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
 const evaluated0 = validate50.evaluated;
+if(evaluated0.dynamicProps){
+evaluated0.props = undefined;
+}
+if(evaluated0.dynamicItems){
+evaluated0.items = undefined;
+}
+if(data && typeof data == "object" && !Array.isArray(data)){
+if(data.groups === undefined){
+const err0 = {instancePath,schemaPath:"#/required",keyword:"required",params:{missingProperty: "groups"},message:"must have required property '"+"groups"+"'"};
+if(vErrors === null){
+vErrors = [err0];
+}
+else {
+vErrors.push(err0);
+}
+errors++;
+}
+for(const key0 in data){
+if(!(key0 === "groups")){
+const err1 = {instancePath,schemaPath:"#/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key0},message:"must NOT have additional properties"};
+if(vErrors === null){
+vErrors = [err1];
+}
+else {
+vErrors.push(err1);
+}
+errors++;
+}
+}
+if(data.groups !== undefined){
+let data0 = data.groups;
+if(Array.isArray(data0)){
+if(data0.length < 1){
+const err2 = {instancePath:instancePath+"/groups",schemaPath:"#/properties/groups/minItems",keyword:"minItems",params:{limit: 1},message:"must NOT have fewer than 1 items"};
+if(vErrors === null){
+vErrors = [err2];
+}
+else {
+vErrors.push(err2);
+}
+errors++;
+}
+const len0 = data0.length;
+for(let i0=0; i0<len0; i0++){
+let data1 = data0[i0];
+const _errs5 = errors;
+let valid3 = false;
+let passing0 = null;
+const _errs6 = errors;
+if(typeof data1 === "string"){
+if(func7(data1) < 1){
+const err3 = {instancePath:instancePath+"/groups/" + i0,schemaPath:"#/properties/groups/items/oneOf/0/minLength",keyword:"minLength",params:{limit: 1},message:"must NOT have fewer than 1 characters"};
+if(vErrors === null){
+vErrors = [err3];
+}
+else {
+vErrors.push(err3);
+}
+errors++;
+}
+}
+else {
+const err4 = {instancePath:instancePath+"/groups/" + i0,schemaPath:"#/properties/groups/items/oneOf/0/type",keyword:"type",params:{type: "string"},message:"must be string"};
+if(vErrors === null){
+vErrors = [err4];
+}
+else {
+vErrors.push(err4);
+}
+errors++;
+}
+var _valid0 = _errs6 === errors;
+if(_valid0){
+valid3 = true;
+passing0 = 0;
+}
+const _errs8 = errors;
+if(data1 && typeof data1 == "object" && !Array.isArray(data1)){
+if(data1.groupId === undefined){
+const err5 = {instancePath:instancePath+"/groups/" + i0,schemaPath:"#/properties/groups/items/oneOf/1/required",keyword:"required",params:{missingProperty: "groupId"},message:"must have required property '"+"groupId"+"'"};
+if(vErrors === null){
+vErrors = [err5];
+}
+else {
+vErrors.push(err5);
+}
+errors++;
+}
+for(const key1 in data1){
+if(!((key1 === "groupId") || (key1 === "topics"))){
+const err6 = {instancePath:instancePath+"/groups/" + i0,schemaPath:"#/properties/groups/items/oneOf/1/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key1},message:"must NOT have additional properties"};
+if(vErrors === null){
+vErrors = [err6];
+}
+else {
+vErrors.push(err6);
+}
+errors++;
+}
+}
+if(data1.groupId !== undefined){
+let data2 = data1.groupId;
+if(typeof data2 === "string"){
+if(func7(data2) < 1){
+const err7 = {instancePath:instancePath+"/groups/" + i0+"/groupId",schemaPath:"#/properties/groups/items/oneOf/1/properties/groupId/minLength",keyword:"minLength",params:{limit: 1},message:"must NOT have fewer than 1 characters"};
+if(vErrors === null){
+vErrors = [err7];
+}
+else {
+vErrors.push(err7);
+}
+errors++;
+}
+}
+else {
+const err8 = {instancePath:instancePath+"/groups/" + i0+"/groupId",schemaPath:"#/properties/groups/items/oneOf/1/properties/groupId/type",keyword:"type",params:{type: "string"},message:"must be string"};
+if(vErrors === null){
+vErrors = [err8];
+}
+else {
+vErrors.push(err8);
+}
+errors++;
+}
+}
+if(data1.topics !== undefined){
+let data3 = data1.topics;
+if((!(Array.isArray(data3))) && (data3 !== null)){
+const err9 = {instancePath:instancePath+"/groups/" + i0+"/topics",schemaPath:"#/properties/groups/items/oneOf/1/properties/topics/type",keyword:"type",params:{type: schema61.properties.groups.items.oneOf[1].properties.topics.type},message:"must be array,null"};
+if(vErrors === null){
+vErrors = [err9];
+}
+else {
+vErrors.push(err9);
+}
+errors++;
+}
+if(Array.isArray(data3)){
+if(data3.length < 1){
+const err10 = {instancePath:instancePath+"/groups/" + i0+"/topics",schemaPath:"#/properties/groups/items/oneOf/1/properties/topics/minItems",keyword:"minItems",params:{limit: 1},message:"must NOT have fewer than 1 items"};
+if(vErrors === null){
+vErrors = [err10];
+}
+else {
+vErrors.push(err10);
+}
+errors++;
+}
+const len1 = data3.length;
+for(let i1=0; i1<len1; i1++){
+let data4 = data3[i1];
+if(data4 && typeof data4 == "object" && !Array.isArray(data4)){
+if(data4.name === undefined){
+const err11 = {instancePath:instancePath+"/groups/" + i0+"/topics/" + i1,schemaPath:"#/properties/groups/items/oneOf/1/properties/topics/items/required",keyword:"required",params:{missingProperty: "name"},message:"must have required property '"+"name"+"'"};
+if(vErrors === null){
+vErrors = [err11];
+}
+else {
+vErrors.push(err11);
+}
+errors++;
+}
+if(data4.partitionIndexes === undefined){
+const err12 = {instancePath:instancePath+"/groups/" + i0+"/topics/" + i1,schemaPath:"#/properties/groups/items/oneOf/1/properties/topics/items/required",keyword:"required",params:{missingProperty: "partitionIndexes"},message:"must have required property '"+"partitionIndexes"+"'"};
+if(vErrors === null){
+vErrors = [err12];
+}
+else {
+vErrors.push(err12);
+}
+errors++;
+}
+for(const key2 in data4){
+if(!((key2 === "name") || (key2 === "partitionIndexes"))){
+const err13 = {instancePath:instancePath+"/groups/" + i0+"/topics/" + i1,schemaPath:"#/properties/groups/items/oneOf/1/properties/topics/items/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key2},message:"must NOT have additional properties"};
+if(vErrors === null){
+vErrors = [err13];
+}
+else {
+vErrors.push(err13);
+}
+errors++;
+}
+}
+if(data4.name !== undefined){
+let data5 = data4.name;
+if(typeof data5 === "string"){
+if(func7(data5) < 1){
+const err14 = {instancePath:instancePath+"/groups/" + i0+"/topics/" + i1+"/name",schemaPath:"#/properties/groups/items/oneOf/1/properties/topics/items/properties/name/minLength",keyword:"minLength",params:{limit: 1},message:"must NOT have fewer than 1 characters"};
+if(vErrors === null){
+vErrors = [err14];
+}
+else {
+vErrors.push(err14);
+}
+errors++;
+}
+}
+else {
+const err15 = {instancePath:instancePath+"/groups/" + i0+"/topics/" + i1+"/name",schemaPath:"#/properties/groups/items/oneOf/1/properties/topics/items/properties/name/type",keyword:"type",params:{type: "string"},message:"must be string"};
+if(vErrors === null){
+vErrors = [err15];
+}
+else {
+vErrors.push(err15);
+}
+errors++;
+}
+}
+if(data4.partitionIndexes !== undefined){
+let data6 = data4.partitionIndexes;
+if(Array.isArray(data6)){
+if(data6.length < 1){
+const err16 = {instancePath:instancePath+"/groups/" + i0+"/topics/" + i1+"/partitionIndexes",schemaPath:"#/properties/groups/items/oneOf/1/properties/topics/items/properties/partitionIndexes/minItems",keyword:"minItems",params:{limit: 1},message:"must NOT have fewer than 1 items"};
+if(vErrors === null){
+vErrors = [err16];
+}
+else {
+vErrors.push(err16);
+}
+errors++;
+}
+const len2 = data6.length;
+for(let i2=0; i2<len2; i2++){
+let data7 = data6[i2];
+if((typeof data7 == "number") && (isFinite(data7))){
+if(data7 < 0 || isNaN(data7)){
+const err17 = {instancePath:instancePath+"/groups/" + i0+"/topics/" + i1+"/partitionIndexes/" + i2,schemaPath:"#/properties/groups/items/oneOf/1/properties/topics/items/properties/partitionIndexes/items/minimum",keyword:"minimum",params:{comparison: ">=", limit: 0},message:"must be >= 0"};
+if(vErrors === null){
+vErrors = [err17];
+}
+else {
+vErrors.push(err17);
+}
+errors++;
+}
+}
+else {
+const err18 = {instancePath:instancePath+"/groups/" + i0+"/topics/" + i1+"/partitionIndexes/" + i2,schemaPath:"#/properties/groups/items/oneOf/1/properties/topics/items/properties/partitionIndexes/items/type",keyword:"type",params:{type: "number"},message:"must be number"};
+if(vErrors === null){
+vErrors = [err18];
+}
+else {
+vErrors.push(err18);
+}
+errors++;
+}
+}
+}
+else {
+const err19 = {instancePath:instancePath+"/groups/" + i0+"/topics/" + i1+"/partitionIndexes",schemaPath:"#/properties/groups/items/oneOf/1/properties/topics/items/properties/partitionIndexes/type",keyword:"type",params:{type: "array"},message:"must be array"};
+if(vErrors === null){
+vErrors = [err19];
+}
+else {
+vErrors.push(err19);
+}
+errors++;
+}
+}
+}
+else {
+const err20 = {instancePath:instancePath+"/groups/" + i0+"/topics/" + i1,schemaPath:"#/properties/groups/items/oneOf/1/properties/topics/items/type",keyword:"type",params:{type: "object"},message:"must be object"};
+if(vErrors === null){
+vErrors = [err20];
+}
+else {
+vErrors.push(err20);
+}
+errors++;
+}
+}
+}
+}
+}
+else {
+const err21 = {instancePath:instancePath+"/groups/" + i0,schemaPath:"#/properties/groups/items/oneOf/1/type",keyword:"type",params:{type: "object"},message:"must be object"};
+if(vErrors === null){
+vErrors = [err21];
+}
+else {
+vErrors.push(err21);
+}
+errors++;
+}
+var _valid0 = _errs8 === errors;
+if(_valid0 && valid3){
+valid3 = false;
+passing0 = [passing0, 1];
+}
+else {
+if(_valid0){
+valid3 = true;
+passing0 = 1;
+}
+}
+if(!valid3){
+const err22 = {instancePath:instancePath+"/groups/" + i0,schemaPath:"#/properties/groups/items/oneOf",keyword:"oneOf",params:{passingSchemas: passing0},message:"must match exactly one schema in oneOf"};
+if(vErrors === null){
+vErrors = [err22];
+}
+else {
+vErrors.push(err22);
+}
+errors++;
+}
+else {
+errors = _errs5;
+if(vErrors !== null){
+if(_errs5){
+vErrors.length = _errs5;
+}
+else {
+vErrors = null;
+}
+}
+}
+}
+}
+else {
+const err23 = {instancePath:instancePath+"/groups",schemaPath:"#/properties/groups/type",keyword:"type",params:{type: "array"},message:"must be array"};
+if(vErrors === null){
+vErrors = [err23];
+}
+else {
+vErrors.push(err23);
+}
+errors++;
+}
+}
+}
+else {
+const err24 = {instancePath,schemaPath:"#/type",keyword:"type",params:{type: "object"},message:"must be object"};
+if(vErrors === null){
+vErrors = [err24];
+}
+else {
+vErrors.push(err24);
+}
+errors++;
+}
+validate50.errors = vErrors;
+return errors === 0;
+}
+validate50.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+
+export const deleteShareGroupOffsetsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate51, () => deleteShareGroupOffsetsOptionsSchema);
+const schema62 = {"type":"object","properties":{"groupId":{"type":"string","minLength":1},"topics":{"type":"array","items":{"type":"string","minLength":1},"minItems":1}},"required":["groupId","topics"],"additionalProperties":false};
+
+function validate51(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+let vErrors = null;
+let errors = 0;
+const evaluated0 = validate51.evaluated;
+if(evaluated0.dynamicProps){
+evaluated0.props = undefined;
+}
+if(evaluated0.dynamicItems){
+evaluated0.items = undefined;
+}
+if(data && typeof data == "object" && !Array.isArray(data)){
+if(data.groupId === undefined){
+const err0 = {instancePath,schemaPath:"#/required",keyword:"required",params:{missingProperty: "groupId"},message:"must have required property '"+"groupId"+"'"};
+if(vErrors === null){
+vErrors = [err0];
+}
+else {
+vErrors.push(err0);
+}
+errors++;
+}
+if(data.topics === undefined){
+const err1 = {instancePath,schemaPath:"#/required",keyword:"required",params:{missingProperty: "topics"},message:"must have required property '"+"topics"+"'"};
+if(vErrors === null){
+vErrors = [err1];
+}
+else {
+vErrors.push(err1);
+}
+errors++;
+}
+for(const key0 in data){
+if(!((key0 === "groupId") || (key0 === "topics"))){
+const err2 = {instancePath,schemaPath:"#/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key0},message:"must NOT have additional properties"};
+if(vErrors === null){
+vErrors = [err2];
+}
+else {
+vErrors.push(err2);
+}
+errors++;
+}
+}
+if(data.groupId !== undefined){
+let data0 = data.groupId;
+if(typeof data0 === "string"){
+if(func7(data0) < 1){
+const err3 = {instancePath:instancePath+"/groupId",schemaPath:"#/properties/groupId/minLength",keyword:"minLength",params:{limit: 1},message:"must NOT have fewer than 1 characters"};
+if(vErrors === null){
+vErrors = [err3];
+}
+else {
+vErrors.push(err3);
+}
+errors++;
+}
+}
+else {
+const err4 = {instancePath:instancePath+"/groupId",schemaPath:"#/properties/groupId/type",keyword:"type",params:{type: "string"},message:"must be string"};
+if(vErrors === null){
+vErrors = [err4];
+}
+else {
+vErrors.push(err4);
+}
+errors++;
+}
+}
+if(data.topics !== undefined){
+let data1 = data.topics;
+if(Array.isArray(data1)){
+if(data1.length < 1){
+const err5 = {instancePath:instancePath+"/topics",schemaPath:"#/properties/topics/minItems",keyword:"minItems",params:{limit: 1},message:"must NOT have fewer than 1 items"};
+if(vErrors === null){
+vErrors = [err5];
+}
+else {
+vErrors.push(err5);
+}
+errors++;
+}
+const len0 = data1.length;
+for(let i0=0; i0<len0; i0++){
+let data2 = data1[i0];
+if(typeof data2 === "string"){
+if(func7(data2) < 1){
+const err6 = {instancePath:instancePath+"/topics/" + i0,schemaPath:"#/properties/topics/items/minLength",keyword:"minLength",params:{limit: 1},message:"must NOT have fewer than 1 characters"};
+if(vErrors === null){
+vErrors = [err6];
+}
+else {
+vErrors.push(err6);
+}
+errors++;
+}
+}
+else {
+const err7 = {instancePath:instancePath+"/topics/" + i0,schemaPath:"#/properties/topics/items/type",keyword:"type",params:{type: "string"},message:"must be string"};
+if(vErrors === null){
+vErrors = [err7];
+}
+else {
+vErrors.push(err7);
+}
+errors++;
+}
+}
+}
+else {
+const err8 = {instancePath:instancePath+"/topics",schemaPath:"#/properties/topics/type",keyword:"type",params:{type: "array"},message:"must be array"};
+if(vErrors === null){
+vErrors = [err8];
+}
+else {
+vErrors.push(err8);
+}
+errors++;
+}
+}
+}
+else {
+const err9 = {instancePath,schemaPath:"#/type",keyword:"type",params:{type: "object"},message:"must be object"};
+if(vErrors === null){
+vErrors = [err9];
+}
+else {
+vErrors.push(err9);
+}
+errors++;
+}
+validate51.errors = vErrors;
+return errors === 0;
+}
+validate51.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+
+export const describeConfigsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate52, () => describeConfigsOptionsSchema);
+const schema63 = {"type":"object","properties":{"resources":{"type":"array","items":{"type":"object","properties":{"resourceType":{"type":"number","enum":[0,1,2,3,4,5,6,7]},"resourceName":{"type":"string","minLength":1},"configurationKeys":{"type":["array","null"],"items":{"type":"string","minLength":1}}},"required":["resourceType","resourceName"],"additionalProperties":false},"minItems":1},"includeSynonyms":{"type":"boolean"},"includeDocumentation":{"type":"boolean"}},"required":["resources"],"additionalProperties":false};
+
+function validate52(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+let vErrors = null;
+let errors = 0;
+const evaluated0 = validate52.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -3742,7 +4233,7 @@ vErrors.push(err6);
 errors++;
 }
 if(!((((((((data2 === 0) || (data2 === 1)) || (data2 === 2)) || (data2 === 3)) || (data2 === 4)) || (data2 === 5)) || (data2 === 6)) || (data2 === 7))){
-const err7 = {instancePath:instancePath+"/resources/" + i0+"/resourceType",schemaPath:"#/properties/resources/items/properties/resourceType/enum",keyword:"enum",params:{allowedValues: schema61.properties.resources.items.properties.resourceType.enum},message:"must be equal to one of the allowed values"};
+const err7 = {instancePath:instancePath+"/resources/" + i0+"/resourceType",schemaPath:"#/properties/resources/items/properties/resourceType/enum",keyword:"enum",params:{allowedValues: schema63.properties.resources.items.properties.resourceType.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err7];
 }
@@ -3780,7 +4271,7 @@ errors++;
 if(data1.configurationKeys !== undefined){
 let data4 = data1.configurationKeys;
 if((!(Array.isArray(data4))) && (data4 !== null)){
-const err10 = {instancePath:instancePath+"/resources/" + i0+"/configurationKeys",schemaPath:"#/properties/resources/items/properties/configurationKeys/type",keyword:"type",params:{type: schema61.properties.resources.items.properties.configurationKeys.type},message:"must be array,null"};
+const err10 = {instancePath:instancePath+"/resources/" + i0+"/configurationKeys",schemaPath:"#/properties/resources/items/properties/configurationKeys/type",keyword:"type",params:{type: schema63.properties.resources.items.properties.configurationKeys.type},message:"must be array,null"};
 if(vErrors === null){
 vErrors = [err10];
 }
@@ -3877,18 +4368,18 @@ vErrors.push(err17);
 }
 errors++;
 }
-validate50.errors = vErrors;
+validate52.errors = vErrors;
 return errors === 0;
 }
-validate50.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+validate52.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
-export const alterConfigsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate51, () => alterConfigsOptionsSchema);
-const schema62 = {"type":"object","properties":{"resources":{"type":"array","items":{"type":"object","properties":{"resourceType":{"type":"number","enum":[0,1,2,3,4,5,6,7]},"resourceName":{"type":"string","minLength":1},"configs":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","minLength":1},"value":{"type":["string","null"]}},"required":["name"],"additionalProperties":false},"minItems":1}},"required":["resourceType","resourceName","configs"],"additionalProperties":false},"minItems":1},"validateOnly":{"type":"boolean"}},"required":["resources"],"additionalProperties":false};
+export const alterConfigsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate53, () => alterConfigsOptionsSchema);
+const schema64 = {"type":"object","properties":{"resources":{"type":"array","items":{"type":"object","properties":{"resourceType":{"type":"number","enum":[0,1,2,3,4,5,6,7]},"resourceName":{"type":"string","minLength":1},"configs":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","minLength":1},"value":{"type":["string","null"]}},"required":["name"],"additionalProperties":false},"minItems":1}},"required":["resourceType","resourceName","configs"],"additionalProperties":false},"minItems":1},"validateOnly":{"type":"boolean"}},"required":["resources"],"additionalProperties":false};
 
-function validate51(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+function validate53(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
-const evaluated0 = validate51.evaluated;
+const evaluated0 = validate53.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -3990,7 +4481,7 @@ vErrors.push(err7);
 errors++;
 }
 if(!((((((((data2 === 0) || (data2 === 1)) || (data2 === 2)) || (data2 === 3)) || (data2 === 4)) || (data2 === 5)) || (data2 === 6)) || (data2 === 7))){
-const err8 = {instancePath:instancePath+"/resources/" + i0+"/resourceType",schemaPath:"#/properties/resources/items/properties/resourceType/enum",keyword:"enum",params:{allowedValues: schema62.properties.resources.items.properties.resourceType.enum},message:"must be equal to one of the allowed values"};
+const err8 = {instancePath:instancePath+"/resources/" + i0+"/resourceType",schemaPath:"#/properties/resources/items/properties/resourceType/enum",keyword:"enum",params:{allowedValues: schema64.properties.resources.items.properties.resourceType.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err8];
 }
@@ -4092,7 +4583,7 @@ errors++;
 if(data5.value !== undefined){
 let data7 = data5.value;
 if((typeof data7 !== "string") && (data7 !== null)){
-const err16 = {instancePath:instancePath+"/resources/" + i0+"/configs/" + i1+"/value",schemaPath:"#/properties/resources/items/properties/configs/items/properties/value/type",keyword:"type",params:{type: schema62.properties.resources.items.properties.configs.items.properties.value.type},message:"must be string,null"};
+const err16 = {instancePath:instancePath+"/resources/" + i0+"/configs/" + i1+"/value",schemaPath:"#/properties/resources/items/properties/configs/items/properties/value/type",keyword:"type",params:{type: schema64.properties.resources.items.properties.configs.items.properties.value.type},message:"must be string,null"};
 if(vErrors === null){
 vErrors = [err16];
 }
@@ -4173,18 +4664,18 @@ vErrors.push(err22);
 }
 errors++;
 }
-validate51.errors = vErrors;
+validate53.errors = vErrors;
 return errors === 0;
 }
-validate51.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+validate53.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
-export const incrementalAlterConfigsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate52, () => incrementalAlterConfigsOptionsSchema);
-const schema63 = {"type":"object","properties":{"resources":{"type":"array","items":{"type":"object","properties":{"resourceType":{"type":"number","enum":[0,1,2,3,4,5,6,7]},"resourceName":{"type":"string","minLength":1},"configs":{"type":"array","items":{"oneOf":[{"type":"object","properties":{"name":{"type":"string","minLength":1},"configOperation":{"type":"number","enum":[0,2,3]},"value":{"type":"string"}},"required":["name","configOperation","value"],"additionalProperties":false},{"type":"object","properties":{"name":{"type":"string","minLength":1},"configOperation":{"type":"number","enum":[1]}},"required":["name","configOperation"],"additionalProperties":false}]},"minItems":1}},"required":["resourceType","resourceName","configs"],"additionalProperties":false},"minItems":1},"validateOnly":{"type":"boolean"}},"required":["resources"],"additionalProperties":false};
+export const incrementalAlterConfigsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate54, () => incrementalAlterConfigsOptionsSchema);
+const schema65 = {"type":"object","properties":{"resources":{"type":"array","items":{"type":"object","properties":{"resourceType":{"type":"number","enum":[0,1,2,3,4,5,6,7]},"resourceName":{"type":"string","minLength":1},"configs":{"type":"array","items":{"oneOf":[{"type":"object","properties":{"name":{"type":"string","minLength":1},"configOperation":{"type":"number","enum":[0,2,3]},"value":{"type":"string"}},"required":["name","configOperation","value"],"additionalProperties":false},{"type":"object","properties":{"name":{"type":"string","minLength":1},"configOperation":{"type":"number","enum":[1]}},"required":["name","configOperation"],"additionalProperties":false}]},"minItems":1}},"required":["resourceType","resourceName","configs"],"additionalProperties":false},"minItems":1},"validateOnly":{"type":"boolean"}},"required":["resources"],"additionalProperties":false};
 
-function validate52(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+function validate54(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
-const evaluated0 = validate52.evaluated;
+const evaluated0 = validate54.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -4286,7 +4777,7 @@ vErrors.push(err7);
 errors++;
 }
 if(!((((((((data2 === 0) || (data2 === 1)) || (data2 === 2)) || (data2 === 3)) || (data2 === 4)) || (data2 === 5)) || (data2 === 6)) || (data2 === 7))){
-const err8 = {instancePath:instancePath+"/resources/" + i0+"/resourceType",schemaPath:"#/properties/resources/items/properties/resourceType/enum",keyword:"enum",params:{allowedValues: schema63.properties.resources.items.properties.resourceType.enum},message:"must be equal to one of the allowed values"};
+const err8 = {instancePath:instancePath+"/resources/" + i0+"/resourceType",schemaPath:"#/properties/resources/items/properties/resourceType/enum",keyword:"enum",params:{allowedValues: schema65.properties.resources.items.properties.resourceType.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err8];
 }
@@ -4422,7 +4913,7 @@ vErrors.push(err18);
 errors++;
 }
 if(!(((data7 === 0) || (data7 === 2)) || (data7 === 3))){
-const err19 = {instancePath:instancePath+"/resources/" + i0+"/configs/" + i1+"/configOperation",schemaPath:"#/properties/resources/items/properties/configs/items/oneOf/0/properties/configOperation/enum",keyword:"enum",params:{allowedValues: schema63.properties.resources.items.properties.configs.items.oneOf[0].properties.configOperation.enum},message:"must be equal to one of the allowed values"};
+const err19 = {instancePath:instancePath+"/resources/" + i0+"/configs/" + i1+"/configOperation",schemaPath:"#/properties/resources/items/properties/configs/items/oneOf/0/properties/configOperation/enum",keyword:"enum",params:{allowedValues: schema65.properties.resources.items.properties.configs.items.oneOf[0].properties.configOperation.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err19];
 }
@@ -4533,7 +5024,7 @@ vErrors.push(err27);
 errors++;
 }
 if(!(data10 === 1)){
-const err28 = {instancePath:instancePath+"/resources/" + i0+"/configs/" + i1+"/configOperation",schemaPath:"#/properties/resources/items/properties/configs/items/oneOf/1/properties/configOperation/enum",keyword:"enum",params:{allowedValues: schema63.properties.resources.items.properties.configs.items.oneOf[1].properties.configOperation.enum},message:"must be equal to one of the allowed values"};
+const err28 = {instancePath:instancePath+"/resources/" + i0+"/configs/" + i1+"/configOperation",schemaPath:"#/properties/resources/items/properties/configs/items/oneOf/1/properties/configOperation/enum",keyword:"enum",params:{allowedValues: schema65.properties.resources.items.properties.configs.items.oneOf[1].properties.configOperation.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err28];
 }
@@ -4649,18 +5140,18 @@ vErrors.push(err35);
 }
 errors++;
 }
-validate52.errors = vErrors;
+validate54.errors = vErrors;
 return errors === 0;
 }
-validate52.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+validate54.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
-export const createAclsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate53, () => createAclsOptionsSchema);
-const schema64 = {"type":"object","properties":{"creations":{"type":"array","items":{"type":"object","properties":{"resourceType":{"type":"number","enum":[0,1,2,3,4,5,6,7]},"resourceName":{"type":"string","minLength":1},"resourcePatternType":{"type":"number","enum":[0,1,2,3,4]},"principal":{"type":"string","minLength":1},"host":{"type":"string","minLength":1},"operation":{"type":"number","enum":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]},"permissionType":{"type":"number","enum":[0,1,2,3]}},"required":["resourceType","resourceName","resourcePatternType","principal","host","operation","permissionType"],"additionalProperties":false},"minItems":1}},"required":["creations"],"additionalProperties":false};
+export const createAclsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate55, () => createAclsOptionsSchema);
+const schema66 = {"type":"object","properties":{"creations":{"type":"array","items":{"type":"object","properties":{"resourceType":{"type":"number","enum":[0,1,2,3,4,5,6,7]},"resourceName":{"type":"string","minLength":1},"resourcePatternType":{"type":"number","enum":[0,1,2,3,4]},"principal":{"type":"string","minLength":1},"host":{"type":"string","minLength":1},"operation":{"type":"number","enum":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]},"permissionType":{"type":"number","enum":[0,1,2,3]}},"required":["resourceType","resourceName","resourcePatternType","principal","host","operation","permissionType"],"additionalProperties":false},"minItems":1}},"required":["creations"],"additionalProperties":false};
 
-function validate53(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+function validate55(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
-const evaluated0 = validate53.evaluated;
+const evaluated0 = validate55.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -4802,7 +5293,7 @@ vErrors.push(err11);
 errors++;
 }
 if(!((((((((data2 === 0) || (data2 === 1)) || (data2 === 2)) || (data2 === 3)) || (data2 === 4)) || (data2 === 5)) || (data2 === 6)) || (data2 === 7))){
-const err12 = {instancePath:instancePath+"/creations/" + i0+"/resourceType",schemaPath:"#/properties/creations/items/properties/resourceType/enum",keyword:"enum",params:{allowedValues: schema64.properties.creations.items.properties.resourceType.enum},message:"must be equal to one of the allowed values"};
+const err12 = {instancePath:instancePath+"/creations/" + i0+"/resourceType",schemaPath:"#/properties/creations/items/properties/resourceType/enum",keyword:"enum",params:{allowedValues: schema66.properties.creations.items.properties.resourceType.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err12];
 }
@@ -4850,7 +5341,7 @@ vErrors.push(err15);
 errors++;
 }
 if(!(((((data4 === 0) || (data4 === 1)) || (data4 === 2)) || (data4 === 3)) || (data4 === 4))){
-const err16 = {instancePath:instancePath+"/creations/" + i0+"/resourcePatternType",schemaPath:"#/properties/creations/items/properties/resourcePatternType/enum",keyword:"enum",params:{allowedValues: schema64.properties.creations.items.properties.resourcePatternType.enum},message:"must be equal to one of the allowed values"};
+const err16 = {instancePath:instancePath+"/creations/" + i0+"/resourcePatternType",schemaPath:"#/properties/creations/items/properties/resourcePatternType/enum",keyword:"enum",params:{allowedValues: schema66.properties.creations.items.properties.resourcePatternType.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err16];
 }
@@ -4923,7 +5414,7 @@ vErrors.push(err21);
 errors++;
 }
 if(!((((((((((((((((data7 === 0) || (data7 === 1)) || (data7 === 2)) || (data7 === 3)) || (data7 === 4)) || (data7 === 5)) || (data7 === 6)) || (data7 === 7)) || (data7 === 8)) || (data7 === 9)) || (data7 === 10)) || (data7 === 11)) || (data7 === 12)) || (data7 === 13)) || (data7 === 14)) || (data7 === 15))){
-const err22 = {instancePath:instancePath+"/creations/" + i0+"/operation",schemaPath:"#/properties/creations/items/properties/operation/enum",keyword:"enum",params:{allowedValues: schema64.properties.creations.items.properties.operation.enum},message:"must be equal to one of the allowed values"};
+const err22 = {instancePath:instancePath+"/creations/" + i0+"/operation",schemaPath:"#/properties/creations/items/properties/operation/enum",keyword:"enum",params:{allowedValues: schema66.properties.creations.items.properties.operation.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err22];
 }
@@ -4946,7 +5437,7 @@ vErrors.push(err23);
 errors++;
 }
 if(!((((data8 === 0) || (data8 === 1)) || (data8 === 2)) || (data8 === 3))){
-const err24 = {instancePath:instancePath+"/creations/" + i0+"/permissionType",schemaPath:"#/properties/creations/items/properties/permissionType/enum",keyword:"enum",params:{allowedValues: schema64.properties.creations.items.properties.permissionType.enum},message:"must be equal to one of the allowed values"};
+const err24 = {instancePath:instancePath+"/creations/" + i0+"/permissionType",schemaPath:"#/properties/creations/items/properties/permissionType/enum",keyword:"enum",params:{allowedValues: schema66.properties.creations.items.properties.permissionType.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err24];
 }
@@ -4991,18 +5482,18 @@ vErrors.push(err27);
 }
 errors++;
 }
-validate53.errors = vErrors;
+validate55.errors = vErrors;
 return errors === 0;
 }
-validate53.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+validate55.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
-export const describeAclsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate54, () => describeAclsOptionsSchema);
-const schema65 = {"type":"object","properties":{"filter":{"type":"object","properties":{"resourceType":{"type":"number","enum":[0,1,2,3,4,5,6,7]},"resourceName":{"anyOf":[{"type":"string","minLength":1},{"type":"null"}]},"resourcePatternType":{"type":"number","enum":[0,1,2,3,4]},"principal":{"anyOf":[{"type":"string","minLength":1},{"type":"null"}]},"host":{"anyOf":[{"type":"string","minLength":1},{"type":"null"}]},"operation":{"type":"number","enum":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]},"permissionType":{"type":"number","enum":[0,1,2,3]}},"required":["resourceType","resourcePatternType","operation","permissionType"],"additionalProperties":false}},"required":["filter"],"additionalProperties":false};
+export const describeAclsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate56, () => describeAclsOptionsSchema);
+const schema67 = {"type":"object","properties":{"filter":{"type":"object","properties":{"resourceType":{"type":"number","enum":[0,1,2,3,4,5,6,7]},"resourceName":{"anyOf":[{"type":"string","minLength":1},{"type":"null"}]},"resourcePatternType":{"type":"number","enum":[0,1,2,3,4]},"principal":{"anyOf":[{"type":"string","minLength":1},{"type":"null"}]},"host":{"anyOf":[{"type":"string","minLength":1},{"type":"null"}]},"operation":{"type":"number","enum":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]},"permissionType":{"type":"number","enum":[0,1,2,3]}},"required":["resourceType","resourcePatternType","operation","permissionType"],"additionalProperties":false}},"required":["filter"],"additionalProperties":false};
 
-function validate54(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+function validate56(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
-const evaluated0 = validate54.evaluated;
+const evaluated0 = validate56.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -5100,7 +5591,7 @@ vErrors.push(err7);
 errors++;
 }
 if(!((((((((data1 === 0) || (data1 === 1)) || (data1 === 2)) || (data1 === 3)) || (data1 === 4)) || (data1 === 5)) || (data1 === 6)) || (data1 === 7))){
-const err8 = {instancePath:instancePath+"/filter/resourceType",schemaPath:"#/properties/filter/properties/resourceType/enum",keyword:"enum",params:{allowedValues: schema65.properties.filter.properties.resourceType.enum},message:"must be equal to one of the allowed values"};
+const err8 = {instancePath:instancePath+"/filter/resourceType",schemaPath:"#/properties/filter/properties/resourceType/enum",keyword:"enum",params:{allowedValues: schema67.properties.filter.properties.resourceType.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err8];
 }
@@ -5187,7 +5678,7 @@ vErrors.push(err13);
 errors++;
 }
 if(!(((((data3 === 0) || (data3 === 1)) || (data3 === 2)) || (data3 === 3)) || (data3 === 4))){
-const err14 = {instancePath:instancePath+"/filter/resourcePatternType",schemaPath:"#/properties/filter/properties/resourcePatternType/enum",keyword:"enum",params:{allowedValues: schema65.properties.filter.properties.resourcePatternType.enum},message:"must be equal to one of the allowed values"};
+const err14 = {instancePath:instancePath+"/filter/resourcePatternType",schemaPath:"#/properties/filter/properties/resourcePatternType/enum",keyword:"enum",params:{allowedValues: schema67.properties.filter.properties.resourcePatternType.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err14];
 }
@@ -5338,7 +5829,7 @@ vErrors.push(err23);
 errors++;
 }
 if(!((((((((((((((((data6 === 0) || (data6 === 1)) || (data6 === 2)) || (data6 === 3)) || (data6 === 4)) || (data6 === 5)) || (data6 === 6)) || (data6 === 7)) || (data6 === 8)) || (data6 === 9)) || (data6 === 10)) || (data6 === 11)) || (data6 === 12)) || (data6 === 13)) || (data6 === 14)) || (data6 === 15))){
-const err24 = {instancePath:instancePath+"/filter/operation",schemaPath:"#/properties/filter/properties/operation/enum",keyword:"enum",params:{allowedValues: schema65.properties.filter.properties.operation.enum},message:"must be equal to one of the allowed values"};
+const err24 = {instancePath:instancePath+"/filter/operation",schemaPath:"#/properties/filter/properties/operation/enum",keyword:"enum",params:{allowedValues: schema67.properties.filter.properties.operation.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err24];
 }
@@ -5361,7 +5852,7 @@ vErrors.push(err25);
 errors++;
 }
 if(!((((data7 === 0) || (data7 === 1)) || (data7 === 2)) || (data7 === 3))){
-const err26 = {instancePath:instancePath+"/filter/permissionType",schemaPath:"#/properties/filter/properties/permissionType/enum",keyword:"enum",params:{allowedValues: schema65.properties.filter.properties.permissionType.enum},message:"must be equal to one of the allowed values"};
+const err26 = {instancePath:instancePath+"/filter/permissionType",schemaPath:"#/properties/filter/properties/permissionType/enum",keyword:"enum",params:{allowedValues: schema67.properties.filter.properties.permissionType.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err26];
 }
@@ -5394,18 +5885,18 @@ vErrors.push(err28);
 }
 errors++;
 }
-validate54.errors = vErrors;
+validate56.errors = vErrors;
 return errors === 0;
 }
-validate54.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+validate56.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
-export const deleteAclsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate55, () => deleteAclsOptionsSchema);
-const schema66 = {"type":"object","properties":{"filters":{"type":"array","items":{"type":"object","properties":{"resourceType":{"type":"number","enum":[0,1,2,3,4,5,6,7]},"resourceName":{"anyOf":[{"type":"string","minLength":1},{"type":"null"}]},"resourcePatternType":{"type":"number","enum":[0,1,2,3,4]},"principal":{"anyOf":[{"type":"string","minLength":1},{"type":"null"}]},"host":{"anyOf":[{"type":"string","minLength":1},{"type":"null"}]},"operation":{"type":"number","enum":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]},"permissionType":{"type":"number","enum":[0,1,2,3]}},"required":["resourceType","resourcePatternType","operation","permissionType"],"additionalProperties":false},"minItems":1}},"required":["filters"],"additionalProperties":false};
+export const deleteAclsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate57, () => deleteAclsOptionsSchema);
+const schema68 = {"type":"object","properties":{"filters":{"type":"array","items":{"type":"object","properties":{"resourceType":{"type":"number","enum":[0,1,2,3,4,5,6,7]},"resourceName":{"anyOf":[{"type":"string","minLength":1},{"type":"null"}]},"resourcePatternType":{"type":"number","enum":[0,1,2,3,4]},"principal":{"anyOf":[{"type":"string","minLength":1},{"type":"null"}]},"host":{"anyOf":[{"type":"string","minLength":1},{"type":"null"}]},"operation":{"type":"number","enum":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]},"permissionType":{"type":"number","enum":[0,1,2,3]}},"required":["resourceType","resourcePatternType","operation","permissionType"],"additionalProperties":false},"minItems":1}},"required":["filters"],"additionalProperties":false};
 
-function validate55(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+function validate57(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
-const evaluated0 = validate55.evaluated;
+const evaluated0 = validate57.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -5517,7 +6008,7 @@ vErrors.push(err8);
 errors++;
 }
 if(!((((((((data2 === 0) || (data2 === 1)) || (data2 === 2)) || (data2 === 3)) || (data2 === 4)) || (data2 === 5)) || (data2 === 6)) || (data2 === 7))){
-const err9 = {instancePath:instancePath+"/filters/" + i0+"/resourceType",schemaPath:"#/properties/filters/items/properties/resourceType/enum",keyword:"enum",params:{allowedValues: schema66.properties.filters.items.properties.resourceType.enum},message:"must be equal to one of the allowed values"};
+const err9 = {instancePath:instancePath+"/filters/" + i0+"/resourceType",schemaPath:"#/properties/filters/items/properties/resourceType/enum",keyword:"enum",params:{allowedValues: schema68.properties.filters.items.properties.resourceType.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err9];
 }
@@ -5604,7 +6095,7 @@ vErrors.push(err14);
 errors++;
 }
 if(!(((((data4 === 0) || (data4 === 1)) || (data4 === 2)) || (data4 === 3)) || (data4 === 4))){
-const err15 = {instancePath:instancePath+"/filters/" + i0+"/resourcePatternType",schemaPath:"#/properties/filters/items/properties/resourcePatternType/enum",keyword:"enum",params:{allowedValues: schema66.properties.filters.items.properties.resourcePatternType.enum},message:"must be equal to one of the allowed values"};
+const err15 = {instancePath:instancePath+"/filters/" + i0+"/resourcePatternType",schemaPath:"#/properties/filters/items/properties/resourcePatternType/enum",keyword:"enum",params:{allowedValues: schema68.properties.filters.items.properties.resourcePatternType.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err15];
 }
@@ -5755,7 +6246,7 @@ vErrors.push(err24);
 errors++;
 }
 if(!((((((((((((((((data7 === 0) || (data7 === 1)) || (data7 === 2)) || (data7 === 3)) || (data7 === 4)) || (data7 === 5)) || (data7 === 6)) || (data7 === 7)) || (data7 === 8)) || (data7 === 9)) || (data7 === 10)) || (data7 === 11)) || (data7 === 12)) || (data7 === 13)) || (data7 === 14)) || (data7 === 15))){
-const err25 = {instancePath:instancePath+"/filters/" + i0+"/operation",schemaPath:"#/properties/filters/items/properties/operation/enum",keyword:"enum",params:{allowedValues: schema66.properties.filters.items.properties.operation.enum},message:"must be equal to one of the allowed values"};
+const err25 = {instancePath:instancePath+"/filters/" + i0+"/operation",schemaPath:"#/properties/filters/items/properties/operation/enum",keyword:"enum",params:{allowedValues: schema68.properties.filters.items.properties.operation.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err25];
 }
@@ -5778,7 +6269,7 @@ vErrors.push(err26);
 errors++;
 }
 if(!((((data8 === 0) || (data8 === 1)) || (data8 === 2)) || (data8 === 3))){
-const err27 = {instancePath:instancePath+"/filters/" + i0+"/permissionType",schemaPath:"#/properties/filters/items/properties/permissionType/enum",keyword:"enum",params:{allowedValues: schema66.properties.filters.items.properties.permissionType.enum},message:"must be equal to one of the allowed values"};
+const err27 = {instancePath:instancePath+"/filters/" + i0+"/permissionType",schemaPath:"#/properties/filters/items/properties/permissionType/enum",keyword:"enum",params:{allowedValues: schema68.properties.filters.items.properties.permissionType.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err27];
 }
@@ -5823,18 +6314,18 @@ vErrors.push(err30);
 }
 errors++;
 }
-validate55.errors = vErrors;
+validate57.errors = vErrors;
 return errors === 0;
 }
-validate55.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+validate57.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
-export const adminListOffsetsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate56, () => adminListOffsetsOptionsSchema);
-const schema67 = {"type":"object","properties":{"topics":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","minLength":1},"partitions":{"type":"array","items":{"type":"object","properties":{"partitionIndex":{"type":"number","minimum":0},"timestamp":{"bigint":true}},"required":["partitionIndex","timestamp"],"additionalProperties":false},"minItems":1}},"required":["name","partitions"],"additionalProperties":false},"minItems":1},"isolationLevel":{"type":["number","null"],"enum":[null,0,1]}},"required":["topics"],"additionalProperties":false};
+export const adminListOffsetsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate58, () => adminListOffsetsOptionsSchema);
+const schema69 = {"type":"object","properties":{"topics":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","minLength":1},"partitions":{"type":"array","items":{"type":"object","properties":{"partitionIndex":{"type":"number","minimum":0},"timestamp":{"bigint":true}},"required":["partitionIndex","timestamp"],"additionalProperties":false},"minItems":1}},"required":["name","partitions"],"additionalProperties":false},"minItems":1},"isolationLevel":{"type":["number","null"],"enum":[null,0,1]}},"required":["topics"],"additionalProperties":false};
 
-function validate56(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+function validate58(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
-const evaluated0 = validate56.evaluated;
+const evaluated0 = validate58.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -6075,7 +6566,7 @@ errors++;
 if(data.isolationLevel !== undefined){
 let data7 = data.isolationLevel;
 if((!((typeof data7 == "number") && (isFinite(data7)))) && (data7 !== null)){
-const err19 = {instancePath:instancePath+"/isolationLevel",schemaPath:"#/properties/isolationLevel/type",keyword:"type",params:{type: schema67.properties.isolationLevel.type},message:"must be number,null"};
+const err19 = {instancePath:instancePath+"/isolationLevel",schemaPath:"#/properties/isolationLevel/type",keyword:"type",params:{type: schema69.properties.isolationLevel.type},message:"must be number,null"};
 if(vErrors === null){
 vErrors = [err19];
 }
@@ -6085,7 +6576,7 @@ vErrors.push(err19);
 errors++;
 }
 if(!(((data7 === null) || (data7 === 0)) || (data7 === 1))){
-const err20 = {instancePath:instancePath+"/isolationLevel",schemaPath:"#/properties/isolationLevel/enum",keyword:"enum",params:{allowedValues: schema67.properties.isolationLevel.enum},message:"must be equal to one of the allowed values"};
+const err20 = {instancePath:instancePath+"/isolationLevel",schemaPath:"#/properties/isolationLevel/enum",keyword:"enum",params:{allowedValues: schema69.properties.isolationLevel.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err20];
 }
@@ -6106,18 +6597,18 @@ vErrors.push(err21);
 }
 errors++;
 }
-validate56.errors = vErrors;
+validate58.errors = vErrors;
 return errors === 0;
 }
-validate56.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+validate58.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
-export const findCoordinatorOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate57, () => findCoordinatorOptionsSchema);
-const schema68 = {"type":"object","properties":{"keyType":{"type":"number","enum":[0,1,2]},"keys":{"type":"array","items":{"type":"string","pattern":"^\\S+$"},"minItems":1}},"required":["keyType","keys"],"additionalProperties":false};
+export const findCoordinatorOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate59, () => findCoordinatorOptionsSchema);
+const schema70 = {"type":"object","properties":{"keyType":{"type":"number","enum":[0,1,2]},"keys":{"type":"array","items":{"type":"string","pattern":"^\\S+$"},"minItems":1}},"required":["keyType","keys"],"additionalProperties":false};
 
-function validate57(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+function validate59(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
-const evaluated0 = validate57.evaluated;
+const evaluated0 = validate59.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -6170,7 +6661,7 @@ vErrors.push(err3);
 errors++;
 }
 if(!(((data0 === 0) || (data0 === 1)) || (data0 === 2))){
-const err4 = {instancePath:instancePath+"/keyType",schemaPath:"#/properties/keyType/enum",keyword:"enum",params:{allowedValues: schema68.properties.keyType.enum},message:"must be equal to one of the allowed values"};
+const err4 = {instancePath:instancePath+"/keyType",schemaPath:"#/properties/keyType/enum",keyword:"enum",params:{allowedValues: schema70.properties.keyType.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err4];
 }
@@ -6242,10 +6733,10 @@ vErrors.push(err9);
 }
 errors++;
 }
-validate57.errors = vErrors;
+validate59.errors = vErrors;
 return errors === 0;
 }
-validate57.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+validate59.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
 function ucs2length(str) {
     const len = str.length;

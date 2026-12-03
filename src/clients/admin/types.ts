@@ -62,6 +62,26 @@ export interface Group extends Omit<GroupBase, 'groupType'> {
   error?: Error
 }
 
+export interface ShareGroupMember {
+  id: string
+  rackId: NullableString
+  memberEpoch: number
+  clientId: string
+  clientHost: string
+  subscribedTopics: string[]
+  assignments: Map<string, GroupAssignment>
+}
+
+export interface ShareGroup {
+  id: string
+  state: ConsumerGroupStateValue
+  groupEpoch: number
+  assignmentEpoch: number
+  assignor: string
+  members: Map<string, ShareGroupMember>
+  authorizedOperations: number
+}
+
 // Currently empty but reserved for future use
 export interface AdminOptions extends BaseOptions {}
 

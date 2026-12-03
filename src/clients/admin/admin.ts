@@ -48,6 +48,10 @@ import {
 } from '../../apis/admin/list-groups-v5.ts'
 import { type OffsetDeleteRequest, type OffsetDeleteResponse } from '../../apis/admin/offset-delete-v0.ts'
 import {
+  type ShareGroupDescribeRequest,
+  type ShareGroupDescribeResponse
+} from '../../apis/admin/share-group-describe-v1.ts'
+import {
   createPromisifiedCallback,
   kCallbackPromise,
   runConcurrentCallbacks,
@@ -176,7 +180,9 @@ import {
   type ListedOffsetsTopic,
   type ListGroupsOptions,
   type ListTopicsOptions,
-  type RemoveMembersFromConsumerGroupOptions
+  type RemoveMembersFromConsumerGroupOptions,
+  type ShareGroup,
+  type ShareGroupMember
 } from './types.ts'
 
 export class Admin extends Base<AdminOptions> {
@@ -372,6 +378,38 @@ export class Admin extends Base<AdminOptions> {
       this.#describeGroups,
       1,
       createDiagnosticContext({ client: this, operation: 'describeGroups', options }),
+      this,
+      options,
+      callback
+    )
+
+    return callback[kCallbackPromise]
+  }
+
+  describeShareGroups (options: DescribeGroupsOptions, callback: CallbackWithPromise<Map<string, ShareGroup>>): void
+  describeShareGroups (options: DescribeGroupsOptions): Promise<Map<string, ShareGroup>>
+  describeShareGroups (
+    options: DescribeGroupsOptions,
+    callback?: CallbackWithPromise<Map<string, ShareGroup>>
+  ): void | Promise<Map<string, ShareGroup>> {
+    if (!callback) {
+      callback = createPromisifiedCallback()
+    }
+
+    if (this[kCheckNotClosed](callback)) {
+      return callback[kCallbackPromise]
+    }
+
+    const validationError = this[kValidateOptions](options, describeGroupsOptionsValidator, '/options', false)
+    if (validationError) {
+      callback(validationError)
+      return callback[kCallbackPromise]
+    }
+
+    adminGroupsChannel.traceCallback(
+      this.#describeShareGroups,
+      1,
+      createDiagnosticContext({ client: this, operation: 'describeShareGroups', options }),
       this,
       options,
       callback
@@ -1412,6 +1450,117 @@ export class Admin extends Base<AdminOptions> {
                   }
 
                   groups.set(group.id, group)
+                }
+              }
+
+              retryCallback(null, groups)
+            }
+          )
+        })
+      },
+      callback,
+      0
+    )
+  }
+
+  #describeShareGroups (options: DescribeGroupsOptions, callback: CallbackWithPromise<Map<string, ShareGroup>>): void {
+    this[kPerformWithRetry](
+      'describeShareGroups',
+      retryCallback => {
+        this.#findCoordinator({ keyType: FindCoordinatorKeyTypes.GROUP, keys: options.groups }, (
+          error,
+          coordinators
+        ) => {
+          if (error) {
+            // FindCoordinator already retried some times so no retry again
+            callback(
+              new MultipleErrors(
+                'Describing share groups failed.',
+                error instanceof MultipleErrors ? error.errors : [error]
+              )
+            )
+            return
+          }
+
+          const coordinatorsMap: Map<number, { host: string; port: number; groups: string[] }> = new Map()
+          // coordinators must be defined as error was undefined
+          for (const coordinator of coordinators!) {
+            let coordinatorAggregate = coordinatorsMap.get(coordinator.nodeId)
+            if (!coordinatorAggregate) {
+              coordinatorAggregate = { host: coordinator.host, port: coordinator.port, groups: [] }
+              coordinatorsMap.set(coordinator.nodeId, coordinatorAggregate)
+            }
+
+            coordinatorAggregate.groups.push(coordinator.key)
+          }
+
+          runConcurrentCallbacks(
+            'Describing share groups failed.',
+            coordinatorsMap.values(),
+            (coordinator, concurrentCallback: Callback<ShareGroupDescribeResponse>) => {
+              this[kPerformWithRetry]<ShareGroupDescribeResponse>(
+                'describeShareGroupsOnCoordinator',
+                retryCallback => {
+                  this[kGetConnection](coordinator, (error, connection) => {
+                    if (error) {
+                      retryCallback(error)
+                      return
+                    }
+
+                    this[kGetApi]<ShareGroupDescribeRequest, ShareGroupDescribeResponse>('ShareGroupDescribe', (
+                      error,
+                      api
+                    ) => {
+                      if (error) {
+                        retryCallback(error)
+                        return
+                      }
+
+                      api!(connection!, coordinator.groups, options.includeAuthorizedOperations ?? false, retryCallback)
+                    })
+                  })
+                },
+                concurrentCallback,
+                0
+              )
+            },
+            (error, results) => {
+              if (error) {
+                retryCallback(error)
+                return
+              }
+
+              const groups: Map<string, ShareGroup> = new Map()
+              for (const result of results! as ShareGroupDescribeResponse[]) {
+                for (const raw of result.groups) {
+                  const members: Map<string, ShareGroupMember> = new Map()
+
+                  for (const member of raw.members) {
+                    members.set(member.memberId, {
+                      id: member.memberId,
+                      rackId: member.rackId,
+                      memberEpoch: member.memberEpoch,
+                      clientId: member.clientId,
+                      clientHost: member.clientHost,
+                      subscribedTopics: member.subscribedTopicNames,
+                      assignments: new Map(
+                        member.assignment.topicPartitions.map(({ topicName, partitions }) => [
+                          topicName,
+                          { topic: topicName, partitions }
+                        ])
+                      )
+                    })
+                  }
+
+                  groups.set(raw.groupId, {
+                    id: raw.groupId,
+                    state: raw.groupState as ConsumerGroupStateValue,
+                    groupEpoch: raw.groupEpoch,
+                    assignmentEpoch: raw.assignmentEpoch,
+                    assignor: raw.assignorName,
+                    members,
+                    authorizedOperations: raw.authorizedOperations
+                  })
                 }
               }
 

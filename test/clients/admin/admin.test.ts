@@ -1,6 +1,6 @@
 import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert'
 import { randomUUID } from 'node:crypto'
-import { test } from 'node:test'
+import { type TestContext, test } from 'node:test'
 import { scheduler } from 'node:timers/promises'
 import { type ListOffsetsResponse } from '../../../src/apis/consumer/list-offsets-v9.ts'
 import { type MetadataResponse } from '../../../src/apis/metadata/metadata-v12.ts'
@@ -79,6 +79,8 @@ import {
   ResourceTypes,
   ResponseError,
   type ResponseParser,
+  ShareConsumer,
+  type ShareGroup,
   sleep,
   stringSerializers,
   UnsupportedApiError,
@@ -95,6 +97,7 @@ import {
   createTopic,
   createTracingChannelVerifier,
   kafkaBootstrapServers,
+  kafkaSingleBootstrapServers,
   mockAPI,
   mockConnectionPoolGet,
   mockConnectionPoolGetFirstAvailable,
@@ -106,6 +109,7 @@ import {
   retry,
   waitFor
 } from '../../helpers.ts'
+import { isUnsupportedVersion, usableVersions } from '../../helpers/api-versions.ts'
 
 test('constructor should initialize properly', t => {
   const created = createCreationChannelVerifier(instancesChannel)
@@ -228,6 +232,16 @@ test('all operations should fail when admin is closed', async t => {
   // Attempt to call describeGroups on closed admin
   try {
     await admin.describeGroups({
+      groups: ['test-group']
+    })
+    throw new Error('Expected error not thrown')
+  } catch (error) {
+    strictEqual(error.message, 'Client is closed.')
+  }
+
+  // Attempt to call describeShareGroups on closed admin
+  try {
+    await admin.describeShareGroups({
       groups: ['test-group']
     })
     throw new Error('Expected error not thrown')
@@ -2953,6 +2967,225 @@ test('describeGroups should handle unavailable API errors (DescribeGroups)', asy
     strictEqual(subError instanceof UnsupportedApiError, true)
     strictEqual(subError.message, 'Unsupported API DescribeGroups.')
   }
+})
+
+// Joins a share group on a broker which supports them, or returns null after skipping the test
+async function joinShareGroup (t: TestContext) {
+  const admin = createAdmin(t, { bootstrapBrokers: kafkaSingleBootstrapServers })
+  if (!(await usableVersions(admin, 'ShareGroupDescribe')).length) {
+    t.skip('the broker does not support share groups')
+    return null
+  }
+
+  const topic = await createTopic(t, true, 2, kafkaSingleBootstrapServers)
+  const consumer = new ShareConsumer({
+    clientId: `test-admin-share-consumer-${randomUUID()}`,
+    groupId: `test-share-group-${randomUUID()}`,
+    bootstrapBrokers: kafkaSingleBootstrapServers
+  })
+  t.after(() => consumer.close(true))
+
+  try {
+    await consumer.joinGroup({ topics: [topic] })
+  } catch (error) {
+    // Some brokers advertise the API but ship with share groups disabled
+    if (isUnsupportedVersion(error)) {
+      t.skip('share groups are not enabled on the broker')
+      return null
+    }
+
+    throw error
+  }
+
+  // The coordinator might send the assignment with a later heartbeat
+  await waitFor(
+    () => {
+      deepStrictEqual(consumer.assignments, [{ topic, partitions: [0, 1] }])
+    },
+    { interval: 100, timeout: 30000 }
+  )
+
+  return { admin, consumer, topic }
+}
+
+test('describeShareGroups should describe share groups and support diagnostic channels', async t => {
+  const joined = await joinShareGroup(t)
+  if (!joined) {
+    return
+  }
+
+  const { admin, consumer, topic } = joined
+  const options = { groups: [consumer.groupId], includeAuthorizedOperations: true }
+
+  const verifyTracingChannel = createTracingChannelVerifier(
+    adminGroupsChannel,
+    'client',
+    {
+      start (context: ClientDiagnosticEvent) {
+        deepStrictEqual(context, {
+          client: admin,
+          operation: 'describeShareGroups',
+          options,
+          operationId: mockedOperationId
+        })
+      },
+      asyncStart (context: ClientDiagnosticEvent) {
+        strictEqual((context.result as Map<string, ShareGroup>).get(consumer.groupId)!.state, 'Stable')
+      },
+      error (context: ClientDiagnosticEvent) {
+        ok(typeof context === 'undefined')
+      }
+    },
+    (_label: string, data: ClientDiagnosticEvent) => data.operation === 'describeShareGroups'
+  )
+
+  const groups = await admin.describeShareGroups(options)
+  const group = groups.get(consumer.groupId)!
+  const member = group.members.get(consumer.memberId)!
+
+  deepStrictEqual(
+    groups,
+    new Map([
+      [
+        consumer.groupId,
+        {
+          id: consumer.groupId,
+          state: 'Stable',
+          groupEpoch: group.groupEpoch,
+          assignmentEpoch: group.assignmentEpoch,
+          assignor: 'simple',
+          members: new Map([
+            [
+              consumer.memberId,
+              {
+                id: consumer.memberId,
+                rackId: null,
+                memberEpoch: consumer.memberEpoch,
+                clientId: consumer.clientId,
+                clientHost: member.clientHost,
+                subscribedTopics: [topic],
+                assignments: new Map([[topic, { topic, partitions: [0, 1] }]])
+              }
+            ]
+          ]),
+          authorizedOperations: group.authorizedOperations
+        }
+      ]
+    ])
+  )
+
+  verifyTracingChannel()
+})
+
+test('listGroups should list share groups', async t => {
+  const joined = await joinShareGroup(t)
+  if (!joined) {
+    return
+  }
+
+  const { admin, consumer } = joined
+  const groups = await admin.listGroups({ types: ['share'] })
+
+  deepStrictEqual(groups.get(consumer.groupId), {
+    id: consumer.groupId,
+    state: 'Stable',
+    groupType: 'share',
+    protocolType: 'share'
+  })
+})
+
+test('describeShareGroups should fail for a group which is not a share group', async t => {
+  const admin = createAdmin(t, { bootstrapBrokers: kafkaSingleBootstrapServers })
+  if (!(await usableVersions(admin, 'ShareGroupDescribe')).length) {
+    t.skip('the broker does not support share groups')
+    return
+  }
+
+  const groupId = `test-missing-share-group-${randomUUID()}`
+  const error = await admin.describeShareGroups({ groups: [groupId] }).then(
+    () => null,
+    (error: MultipleErrors) => error
+  )
+
+  // Some brokers advertise the API but ship with share groups disabled
+  if (isUnsupportedVersion(error)) {
+    t.skip('share groups are not enabled on the broker')
+    return
+  }
+
+  ok(error instanceof MultipleErrors)
+  strictEqual(error.message, 'Describing share groups failed.')
+  const subError = error.errors[0] as ResponseError
+  ok(subError instanceof ResponseError)
+  strictEqual(subError.errors[0].apiCode, 69)
+  deepStrictEqual(
+    subError.response.groups.map(({ groupId }: { groupId: string }) => groupId),
+    [groupId]
+  )
+})
+
+test('describeShareGroups should validate options in strict mode', async t => {
+  const admin = createAdmin(t, { strict: true })
+
+  // @ts-expect-error - Intentionally passing invalid options
+  await rejects(admin.describeShareGroups({}), (error: Error) => error.message.includes('groups'))
+  await rejects(admin.describeShareGroups({ groups: [] }), (error: Error) => error.message.includes('groups'))
+  await rejects(
+    // @ts-expect-error - Intentionally passing invalid options
+    admin.describeShareGroups({ groups: ['test-group'], invalidProperty: true }),
+    (error: Error) => error.message.includes('must NOT have additional properties')
+  )
+})
+
+test('describeShareGroups should handle errors from Connection.get', async t => {
+  const admin = createAdmin(t)
+
+  mockConnectionPoolGet(admin[kConnections], () => true)
+
+  await rejects(admin.describeShareGroups({ groups: ['test-group'] }), (error: Error) => {
+    strictEqual(error instanceof MultipleErrors, true)
+    strictEqual(error.message, 'Describing share groups failed.')
+    return true
+  })
+})
+
+test('describeShareGroups should handle errors from Connection.get on the coordinator', async t => {
+  const admin = createAdmin(t)
+
+  // The third connection is the one to the coordinator
+  mockConnectionPoolGet(admin[kConnections], 3)
+
+  await rejects(admin.describeShareGroups({ groups: ['test-group'] }), (error: MultipleErrors) => {
+    strictEqual(error.message, 'Describing share groups failed.')
+    strictEqual(error.errors[0].message, mockedErrorMessage)
+    return true
+  })
+})
+
+test('describeShareGroups should handle unavailable API errors (FindCoordinator)', async t => {
+  const admin = createAdmin(t)
+
+  mockUnavailableAPI(admin, 'FindCoordinator', () => false)
+
+  await rejects(admin.describeShareGroups({ groups: ['test-group'] }), (error: MultipleErrors) => {
+    strictEqual(error.message, 'Describing share groups failed.')
+    strictEqual(error.errors[0] instanceof UnsupportedApiError, true)
+    strictEqual(error.errors[0].message, 'Unsupported API FindCoordinator.')
+    return true
+  })
+})
+
+test('describeShareGroups should handle unavailable API errors (ShareGroupDescribe)', async t => {
+  const admin = createAdmin(t)
+
+  mockUnavailableAPI(admin, 'ShareGroupDescribe')
+
+  await rejects(admin.describeShareGroups({ groups: ['test-group'] }), (error: MultipleErrors) => {
+    strictEqual(error.message, 'Describing share groups failed.')
+    strictEqual(error.errors[0] instanceof UnsupportedApiError, true)
+    strictEqual(error.errors[0].message, 'Unsupported API ShareGroupDescribe.')
+    return true
+  })
 })
 
 test('deleteGroups should delete groups and support diagnostic channels', async t => {

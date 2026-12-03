@@ -14,7 +14,8 @@ export const allowedShareAcknowledgementModes = Object.values(ShareAcknowledgeme
 export const ShareAcknowledgementTypes = {
   ACCEPT: 'accept',
   RELEASE: 'release',
-  REJECT: 'reject'
+  REJECT: 'reject',
+  RENEW: 'renew'
 } as const
 
 export type ShareAcknowledgementType = (typeof ShareAcknowledgementTypes)[keyof typeof ShareAcknowledgementTypes]

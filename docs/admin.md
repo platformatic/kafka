@@ -89,6 +89,8 @@ Options:
 | states   | `ConsumerGroupState[]` | States of the groups to return.<br/><br/>The valid values are defined in the `ConsumerGroupStates` enumeration. The constant names of Kafka's Java `ConsumerGroupState` enumeration, listed in `KafkaConsumerGroupStates`, are also accepted and translated. |
 | types    | `string[]`             | Types of the groups to return.<br/><br/>Default is `['consumer']`.                                              |
 
+Share groups are listed with `types: ['share']`.
+
 ### `describeGroups(options[, callback])`
 
 Gets detailed information about consumer groups.
@@ -102,6 +104,21 @@ first decoding error, and processing continues for all members and groups.
 
 Empty subscription metadata leaves `metadata` undefined without an error. An empty consumer assignment produces an
 empty `assignments` map, including when subscription metadata is empty. Non-consumer protocol payloads are not decoded.
+
+Options:
+
+| Property                      | Type       | Description                                                                                 |
+| ----------------------------- | ---------- | ------------------------------------------------------------------------------------------- |
+| groups                        | `string[]` | Groups to describe.                                                                         |
+| `includeAuthorizedOperations` | `boolean`  | Whether to include authorisation information in the response.<br/><br/> Default is `false`. |
+
+### `describeShareGroups(options[, callback])`
+
+Gets detailed information about share groups ([KIP-932](https://cwiki.apache.org/confluence/display/KAFKA/KIP-932%3A+Queues+for+Kafka)), which need Apache Kafka 4.2 or later.
+
+The return value is a map where keys are group names and values contain the `id`, `state`, `groupEpoch`, `assignmentEpoch`, `assignor`, `members` and `authorizedOperations` properties. Each member has its `id`, `rackId`, `memberEpoch`, `clientId`, `clientHost`, `subscribedTopics` and `assignments`, a map where keys are topic names and values contain the `topic` and its `partitions`.
+
+If one of the groups does not exist or is not a share group, the operation fails. The `ResponseError` of the broker still has the description of the other groups in its `response`.
 
 Options:
 

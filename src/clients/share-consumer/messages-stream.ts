@@ -62,7 +62,8 @@ const maxSessionEpoch = 2 ** 31 - 1
 const acknowledgementTypes = new Map<string, number>([
   [ShareAcknowledgementTypes.ACCEPT, ShareAcknowledgeTypes.ACCEPT],
   [ShareAcknowledgementTypes.RELEASE, ShareAcknowledgeTypes.RELEASE],
-  [ShareAcknowledgementTypes.REJECT, ShareAcknowledgeTypes.REJECT]
+  [ShareAcknowledgementTypes.REJECT, ShareAcknowledgeTypes.REJECT],
+  [ShareAcknowledgementTypes.RENEW, ShareAcknowledgeTypes.RENEW]
 ])
 
 const deserializationErrorAcknowledgementTypes = new Map<string, number>([
@@ -81,6 +82,8 @@ interface AcknowledgementRange {
   firstOffset: bigint
   lastOffset: bigint
   type: number
+  // The message of a renew, whose lock restarts once the broker confirms the renew
+  message?: ShareMessage<unknown, unknown, unknown, unknown>
 }
 
 interface PendingAcknowledgements {
@@ -224,6 +227,11 @@ export class ShareMessagesStream<
   #deserializersUseHeaders: boolean
   #deserializationErrorHandler: ShareDeserializationErrorHandler | undefined
   #explicit: boolean
+  // Renewing needs version 2 of ShareAcknowledge. It is known once the stream has fetched, which it has done before it
+  // delivers any message.
+  #renewSupported: boolean
+  // The duration of the acquisition locks, from the last ShareFetch response
+  #lockDuration: number
   #messageAcknowledger: MessageAcknowledger<Key, Value, HeaderKey, HeaderValue>
   #sessions: Map<number, ShareSession>
   // In the implicit acknowledgement mode, the records pushed to the stream which may still be in its buffer, in the
@@ -272,6 +280,8 @@ export class ShareMessagesStream<
       !dataOnlyDeserializers.has(this.#keyDeserializer) || !dataOnlyDeserializers.has(this.#valueDeserializer)
     this.#deserializationErrorHandler = options.onDeserializationError
     this.#explicit = options.acknowledgementMode === ShareAcknowledgementModes.EXPLICIT
+    this.#renewSupported = false
+    this.#lockDuration = 0
     this.#messageAcknowledger = this.#acknowledgeMessage.bind(this)
     this.#sessions = new Map()
     this.#buffered = []
@@ -499,6 +509,12 @@ export class ShareMessagesStream<
         continue
       }
 
+      // A renew cannot be sent with a fetch, so it is sent on its own before fetching again
+      if (hasRenew(session.acknowledgements)) {
+        this.#sendAcknowledgements(session)
+        continue
+      }
+
       // Sessions on brokers which no longer lead any assigned partition still send their acknowledgements
       this.#shareFetch(session, wanted ?? new Map())
     }
@@ -534,6 +550,7 @@ export class ShareMessagesStream<
 
     const acknowledgements = session.acknowledgements
     session.acknowledgements = new Map()
+    const sentAt = performance.now()
 
     this.#sendShareAcknowledge(session, session.epoch, acknowledgements, (error, response) => {
       session.inflight = false
@@ -548,6 +565,7 @@ export class ShareMessagesStream<
       if (!error) {
         session.epoch = nextSessionEpoch(session.epoch)
         this.#reportAcknowledgementErrors(acknowledgements, response!)
+        this.#restartRenewedLocks(acknowledgements, response!, sentAt)
       }
 
       // Closing the stream sends the acknowledgements of a failed request again
@@ -688,6 +706,10 @@ export class ShareMessagesStream<
           request.push(ShareAcquireModes.BATCH_OPTIMIZED, false)
         }
 
+        this.#consumer[kGetApi]('ShareAcknowledge', (error, acknowledgeApi) => {
+          this.#renewSupported = !error && acknowledgeApi!.version >= 2
+        })
+
         api!(connection!, ...request, topics, forgottenTopicsData, callback)
       })
     })
@@ -751,7 +773,8 @@ export class ShareMessagesStream<
     }
 
     // The broker starts the locks when it answers, even after holding the fetch for up to maxWaitTime
-    const expiresAt = performance.now() + response!.acquisitionLockTimeoutMs
+    this.#lockDuration = response!.acquisitionLockTimeoutMs
+    const expiresAt = performance.now() + this.#lockDuration
     let canPush = true
     const partitionErrors: Error[] = []
 
@@ -1119,6 +1142,17 @@ export class ShareMessagesStream<
       return
     }
 
+    // The record stays locked for the application, which still has to acknowledge it. Its lock restarts once the broker
+    // confirms the renew.
+    if (acknowledgementType === ShareAcknowledgeTypes.RENEW) {
+      if (!this.#renewSupported) {
+        throw new UserError('The broker does not support renewing the acquisition locks.')
+      }
+
+      this.#renew(message, record)
+      return
+    }
+
     this.#unacknowledged.delete(message)
     this.#acknowledgeRecord(record, acknowledgementType)
   }
@@ -1141,6 +1175,60 @@ export class ShareMessagesStream<
       }
 
       this.#expire(message, record)
+    }
+  }
+
+  // The broker restarts the lock of a record when it gets the renew, so not before the renew was sent. A record whose
+  // renew failed is forgotten like an expired one, since the broker can deliver it again. So is a record whose lock
+  // expired before the renew was sent, since the renew would then apply to a new delivery of the record.
+  #restartRenewedLocks (
+    acknowledgements: Map<string, PendingAcknowledgements>,
+    response: ShareAcknowledgeResponse,
+    sentAt: number
+  ): void {
+    const failed = new Set<string>()
+    for (const { topicId, partitions } of response.responses) {
+      for (const { partitionIndex, errorCode } of partitions) {
+        if (errorCode !== 0) {
+          failed.add(`${topicId}:${partitionIndex}`)
+        }
+      }
+    }
+
+    for (const [key, { ranges }] of acknowledgements) {
+      for (const range of ranges) {
+        if (!range.message) {
+          continue
+        }
+
+        const message = range.message as ShareMessage<Key, Value, HeaderKey, HeaderValue>
+        const record = this.#unacknowledged.get(message)
+
+        // The application acknowledged the message meanwhile, or its lock expired
+        if (!record) {
+          continue
+        }
+
+        if (failed.has(key) || record.expiresAt <= sentAt) {
+          this.#expire(message, record)
+          continue
+        }
+
+        // The record moves to the end, so that the records stay in the order their locks expire
+        record.expiresAt = sentAt + this.#lockDuration
+        this.#unacknowledged.delete(message)
+        this.#unacknowledged.set(message, record)
+      }
+    }
+  }
+
+  // A renew cannot be sent with a fetch: it is sent right away when the session is idle, or after its request inflight
+  #renew (message: ShareMessage<Key, Value, HeaderKey, HeaderValue>, { nodeId, partition, offset }: BufferedRecord): void {
+    const session = this.#sessions.get(nodeId)!
+    this.#acknowledge(session, partition, offset, offset, ShareAcknowledgeTypes.RENEW, message)
+
+    if (!session.inflight && !session.retryTimeout && this.#consumer.isActive()) {
+      this.#sendAcknowledgements(session)
     }
   }
 
@@ -1167,8 +1255,8 @@ export class ShareMessagesStream<
 
   #requeue (session: ShareSession, acknowledgements: Map<string, PendingAcknowledgements>): void {
     for (const { partition, ranges } of acknowledgements.values()) {
-      for (const { firstOffset, lastOffset, type } of ranges) {
-        this.#acknowledge(session, partition, firstOffset, lastOffset, type)
+      for (const { firstOffset, lastOffset, type, message } of ranges) {
+        this.#acknowledge(session, partition, firstOffset, lastOffset, type, message)
       }
     }
   }
@@ -1184,16 +1272,29 @@ export class ShareMessagesStream<
     partition: SharePartition,
     firstOffset: bigint,
     lastOffset: bigint,
-    type: number
+    type: number,
+    message?: ShareMessage<unknown, unknown, unknown, unknown>
   ): void {
     let pending = session.acknowledgements.get(partition.key)
+
+    if (type === ShareAcknowledgeTypes.RENEW) {
+      // A renew is useless when the record already has a pending acknowledgement, or a pending renew
+      if (pending?.ranges.some(range => range.firstOffset <= firstOffset && firstOffset <= range.lastOffset)) {
+        return
+      }
+    } else if (pending) {
+      // The other acknowledgements replace the pending renews of their records
+      pending.ranges = pending.ranges.filter(
+        range => range.type !== ShareAcknowledgeTypes.RENEW || range.firstOffset < firstOffset || range.firstOffset > lastOffset
+      )
+    }
 
     if (!pending) {
       pending = { partition, ranges: [] }
       session.acknowledgements.set(partition.key, pending)
     }
 
-    pending.ranges.push({ firstOffset, lastOffset, type })
+    pending.ranges.push({ firstOffset, lastOffset, type, message })
   }
 
   #closeSession (session: ShareSession, callback: CallbackWithPromise<void>): void {
@@ -1280,7 +1381,7 @@ export class ShareMessagesStream<
 
         const request: ShareAcknowledgeRequestArguments = [this.#consumer.groupId, this.#consumer.memberId, epoch]
         if (api!.version >= 2) {
-          request.push(false)
+          request.push(hasRenew(acknowledgements))
         }
 
         api!(connection!, ...request, Array.from(topics.values()), callback)
@@ -1331,6 +1432,16 @@ export class ShareMessagesStream<
 
 function nextSessionEpoch (epoch: number): number {
   return epoch === maxSessionEpoch ? 1 : epoch + 1
+}
+
+function hasRenew (acknowledgements: Map<string, PendingAcknowledgements>): boolean {
+  for (const { ranges } of acknowledgements.values()) {
+    if (ranges.some(range => range.type === ShareAcknowledgeTypes.RENEW)) {
+      return true
+    }
+  }
+
+  return false
 }
 
 function isSessionLost (error: Error): boolean {

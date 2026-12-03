@@ -4,14 +4,14 @@
 import { defineValidator, type OptionsValidator } from '../../ajv.ts'
 import { shareConsumerOptionsSchema, shareGroupOptionsSchema, shareConsumeOptionsSchema } from './options.ts'
 
-export const shareConsumerOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate58, () => shareConsumerOptionsSchema);
-const schema69 = {"type":"object","properties":{"groupId":{"type":"string","pattern":"^\\S+$"},"context":true,"leaveGroupTimeout":{"type":"number","minimum":0},"deserializers":{"type":"object","properties":{"key":{"function":true},"value":{"function":true},"headerKey":{"function":true},"headerValue":{"function":true}},"additionalProperties":false},"minBytes":{"type":"integer","minimum":0},"maxBytes":{"type":"integer","minimum":0},"maxWaitTime":{"type":"integer","minimum":0},"maxRecords":{"type":"integer","minimum":1},"highWaterMark":{"type":"integer","minimum":1},"acknowledgementMode":{"type":"string","enum":["implicit","explicit"]},"onDeserializationError":{"function":true}},"required":["groupId"],"additionalProperties":true};
+export const shareConsumerOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate60, () => shareConsumerOptionsSchema);
+const schema71 = {"type":"object","properties":{"groupId":{"type":"string","pattern":"^\\S+$"},"context":true,"leaveGroupTimeout":{"type":"number","minimum":0},"deserializers":{"type":"object","properties":{"key":{"function":true},"value":{"function":true},"headerKey":{"function":true},"headerValue":{"function":true}},"additionalProperties":false},"minBytes":{"type":"integer","minimum":0},"maxBytes":{"type":"integer","minimum":0},"maxWaitTime":{"type":"integer","minimum":0},"maxRecords":{"type":"integer","minimum":1},"highWaterMark":{"type":"integer","minimum":1},"acknowledgementMode":{"type":"string","enum":["implicit","explicit"]},"onDeserializationError":{"function":true}},"required":["groupId"],"additionalProperties":true};
 const pattern4 = new RegExp("^\\S+$", "u");
 
-function validate58(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+function validate60(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
-const evaluated0 = validate58.evaluated;
+const evaluated0 = validate60.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -292,7 +292,7 @@ vErrors.push(err21);
 errors++;
 }
 if(!((data12 === "implicit") || (data12 === "explicit"))){
-const err22 = {instancePath:instancePath+"/acknowledgementMode",schemaPath:"#/properties/acknowledgementMode/enum",keyword:"enum",params:{allowedValues: schema69.properties.acknowledgementMode.enum},message:"must be equal to one of the allowed values"};
+const err22 = {instancePath:instancePath+"/acknowledgementMode",schemaPath:"#/properties/acknowledgementMode/enum",keyword:"enum",params:{allowedValues: schema71.properties.acknowledgementMode.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err22];
 }
@@ -325,18 +325,18 @@ vErrors.push(err24);
 }
 errors++;
 }
-validate58.errors = vErrors;
+validate60.errors = vErrors;
 return errors === 0;
 }
-validate58.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+validate60.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
-export const shareGroupOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate59, () => shareGroupOptionsSchema);
-const schema70 = {"type":"object","properties":{"topics":{"type":"array","items":{"type":"string","pattern":"^\\S+$"},"minItems":1}},"required":["topics"],"additionalProperties":false};
+export const shareGroupOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate61, () => shareGroupOptionsSchema);
+const schema72 = {"type":"object","properties":{"topics":{"type":"array","items":{"type":"string","pattern":"^\\S+$"},"minItems":1}},"required":["topics"],"additionalProperties":false};
 
-function validate59(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+function validate61(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
-const evaluated0 = validate59.evaluated;
+const evaluated0 = validate61.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -428,19 +428,19 @@ vErrors.push(err6);
 }
 errors++;
 }
-validate59.errors = vErrors;
+validate61.errors = vErrors;
 return errors === 0;
 }
-validate59.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+validate61.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
-export const shareConsumeOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate60, () => shareConsumeOptionsSchema);
-const schema71 = {"type":"object","properties":{"topics":{"type":"array","items":{"type":"string","pattern":"^\\S+$"},"minItems":1},"deserializers":{"type":"object","properties":{"key":{"function":true},"value":{"function":true},"headerKey":{"function":true},"headerValue":{"function":true}},"additionalProperties":false},"minBytes":{"type":"integer","minimum":0},"maxBytes":{"type":"integer","minimum":0},"maxWaitTime":{"type":"integer","minimum":0},"maxRecords":{"type":"integer","minimum":1},"highWaterMark":{"type":"integer","minimum":1},"acknowledgementMode":{"type":"string","enum":["implicit","explicit"]},"onDeserializationError":{"function":true}},"required":["topics"],"additionalProperties":false};
+export const shareConsumeOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate62, () => shareConsumeOptionsSchema);
+const schema73 = {"type":"object","properties":{"topics":{"type":"array","items":{"type":"string","pattern":"^\\S+$"},"minItems":1},"deserializers":{"type":"object","properties":{"key":{"function":true},"value":{"function":true},"headerKey":{"function":true},"headerValue":{"function":true}},"additionalProperties":false},"minBytes":{"type":"integer","minimum":0},"maxBytes":{"type":"integer","minimum":0},"maxWaitTime":{"type":"integer","minimum":0},"maxRecords":{"type":"integer","minimum":1},"highWaterMark":{"type":"integer","minimum":1},"acknowledgementMode":{"type":"string","enum":["implicit","explicit"]},"onDeserializationError":{"function":true}},"required":["topics"],"additionalProperties":false};
 const func1 = Object.prototype.hasOwnProperty;
 
-function validate60(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+function validate62(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
-const evaluated0 = validate60.evaluated;
+const evaluated0 = validate62.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -459,7 +459,7 @@ vErrors.push(err0);
 errors++;
 }
 for(const key0 in data){
-if(!(func1.call(schema71.properties, key0))){
+if(!(func1.call(schema73.properties, key0))){
 const err1 = {instancePath,schemaPath:"#/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key0},message:"must NOT have additional properties"};
 if(vErrors === null){
 vErrors = [err1];
@@ -734,7 +734,7 @@ vErrors.push(err22);
 errors++;
 }
 if(!((data12 === "implicit") || (data12 === "explicit"))){
-const err23 = {instancePath:instancePath+"/acknowledgementMode",schemaPath:"#/properties/acknowledgementMode/enum",keyword:"enum",params:{allowedValues: schema71.properties.acknowledgementMode.enum},message:"must be equal to one of the allowed values"};
+const err23 = {instancePath:instancePath+"/acknowledgementMode",schemaPath:"#/properties/acknowledgementMode/enum",keyword:"enum",params:{allowedValues: schema73.properties.acknowledgementMode.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err23];
 }
@@ -767,7 +767,7 @@ vErrors.push(err25);
 }
 errors++;
 }
-validate60.errors = vErrors;
+validate62.errors = vErrors;
 return errors === 0;
 }
-validate60.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+validate62.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};

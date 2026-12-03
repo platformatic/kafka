@@ -4,6 +4,10 @@ import {
   type AlterClientQuotasResponseEntries
 } from '../../apis/admin/alter-client-quotas-v1.ts'
 import { type AlterConfigsRequest, type AlterConfigsResponse } from '../../apis/admin/alter-configs-v2.ts'
+import {
+  type AlterShareGroupOffsetsRequest,
+  type AlterShareGroupOffsetsResponse
+} from '../../apis/admin/alter-share-group-offsets-v0.ts'
 import { type CreateAclsRequest, type CreateAclsResponse } from '../../apis/admin/create-acls-v3.ts'
 import { type CreatePartitionsRequest, type CreatePartitionsResponse } from '../../apis/admin/create-partitions-v3.ts'
 import {
@@ -19,6 +23,10 @@ import {
   type DeleteRecordsRequestTopics,
   type DeleteRecordsResponse
 } from '../../apis/admin/delete-records-v2.ts'
+import {
+  type DeleteShareGroupOffsetsRequest,
+  type DeleteShareGroupOffsetsResponse
+} from '../../apis/admin/delete-share-group-offsets-v0.ts'
 import {
   type DeleteTopicsRequest,
   type DeleteTopicsRequestTopic,
@@ -37,6 +45,11 @@ import {
 import { type DescribeConfigsRequest, type DescribeConfigsResponse } from '../../apis/admin/describe-configs-v4.ts'
 import { type DescribeGroupsRequest, type DescribeGroupsResponse } from '../../apis/admin/describe-groups-v5.ts'
 import { type DescribeLogDirsRequest, type DescribeLogDirsResponse } from '../../apis/admin/describe-log-dirs-v4.ts'
+import {
+  type DescribeShareGroupOffsetsRequest,
+  type DescribeShareGroupOffsetsRequestGroup,
+  type DescribeShareGroupOffsetsResponse
+} from '../../apis/admin/describe-share-group-offsets-v1.ts'
 import {
   type IncrementalAlterConfigsRequest,
   type IncrementalAlterConfigsResponse
@@ -99,6 +112,7 @@ import {
   adminGroupsChannel,
   adminLogDirsChannel,
   adminOffsetsChannel,
+  adminShareGroupOffsetsChannel,
   adminTopicsChannel,
   createDiagnosticContext
 } from '../../diagnostic.ts'
@@ -132,6 +146,7 @@ import {
   deleteConsumerGroupOffsetsOptionsValidator,
   deleteGroupsOptionsValidator,
   deleteRecordsOptionsValidator,
+  deleteShareGroupOffsetsOptionsValidator,
   deleteTopicsOptionsValidator,
   describeAclsOptionsValidator,
   describeClientQuotasOptionsValidator,
@@ -142,6 +157,7 @@ import {
   incrementalAlterConfigsOptionsValidator,
   listConsumerGroupOffsetsOptionsValidator,
   listGroupsOptionsValidator,
+  listShareGroupOffsetsOptionsValidator,
   listTopicsOptionsValidator,
   removeMembersFromConsumerGroupOptionsValidator
 } from './validators.ts'
@@ -151,6 +167,7 @@ import {
   type AlterClientQuotasOptions,
   type AlterConfigsOptions,
   type AlterConsumerGroupOffsetsOptions,
+  type AlterShareGroupOffsetsOptions,
   type BrokerAssignment,
   type BrokerLogDirDescription,
   type ConfigDescription,
@@ -163,6 +180,7 @@ import {
   type DeletedRecordsTopic,
   type DeleteGroupsOptions,
   type DeleteRecordsOptions,
+  type DeleteShareGroupOffsetsOptions,
   type DeleteTopicsOptions,
   type DescribeAclsOptions,
   type DescribeClientQuotasOptions,
@@ -179,6 +197,8 @@ import {
   type ListConsumerGroupOffsetsOptions,
   type ListedOffsetsTopic,
   type ListGroupsOptions,
+  type ListShareGroupOffsetsGroup,
+  type ListShareGroupOffsetsOptions,
   type ListTopicsOptions,
   type RemoveMembersFromConsumerGroupOptions,
   type ShareGroup,
@@ -728,6 +748,116 @@ export class Admin extends Base<AdminOptions> {
       this.#deleteConsumerGroupOffsets,
       1,
       createDiagnosticContext({ client: this, operation: 'deleteConsumerGroupOffsets', options }),
+      this,
+      options,
+      callback
+    )
+
+    return callback[kCallbackPromise]
+  }
+
+  listShareGroupOffsets (
+    options: ListShareGroupOffsetsOptions,
+    callback: CallbackWithPromise<ListShareGroupOffsetsGroup[]>
+  ): void
+  listShareGroupOffsets (options: ListShareGroupOffsetsOptions): Promise<ListShareGroupOffsetsGroup[]>
+  listShareGroupOffsets (
+    options: ListShareGroupOffsetsOptions,
+    callback?: CallbackWithPromise<ListShareGroupOffsetsGroup[]>
+  ): void | Promise<ListShareGroupOffsetsGroup[]> {
+    if (!callback) {
+      callback = createPromisifiedCallback()
+    }
+
+    if (this[kCheckNotClosed](callback)) {
+      return callback[kCallbackPromise]
+    }
+
+    const validationError = this[kValidateOptions](options, listShareGroupOffsetsOptionsValidator, '/options', false)
+    if (validationError) {
+      callback(validationError)
+      return callback[kCallbackPromise]
+    }
+
+    adminShareGroupOffsetsChannel.traceCallback(
+      this.#listShareGroupOffsets,
+      1,
+      createDiagnosticContext({ client: this, operation: 'listShareGroupOffsets', options }),
+      this,
+      options,
+      callback
+    )
+
+    return callback[kCallbackPromise]
+  }
+
+  alterShareGroupOffsets (options: AlterShareGroupOffsetsOptions, callback: CallbackWithPromise<void>): void
+  alterShareGroupOffsets (options: AlterShareGroupOffsetsOptions): Promise<void>
+  alterShareGroupOffsets (
+    options: AlterShareGroupOffsetsOptions,
+    callback?: CallbackWithPromise<void>
+  ): void | Promise<void> {
+    if (!callback) {
+      callback = createPromisifiedCallback()
+    }
+
+    if (this[kCheckNotClosed](callback)) {
+      return callback[kCallbackPromise]
+    }
+
+    // The options are the same as the ones of alterConsumerGroupOffsets
+    const validationError = this[kValidateOptions](
+      options,
+      alterConsumerGroupOffsetsOptionsValidator,
+      '/options',
+      false
+    )
+    if (validationError) {
+      callback(validationError)
+      return callback[kCallbackPromise]
+    }
+
+    adminShareGroupOffsetsChannel.traceCallback(
+      this.#alterShareGroupOffsets,
+      1,
+      createDiagnosticContext({ client: this, operation: 'alterShareGroupOffsets', options }),
+      this,
+      options,
+      callback
+    )
+
+    return callback[kCallbackPromise]
+  }
+
+  deleteShareGroupOffsets (options: DeleteShareGroupOffsetsOptions, callback: CallbackWithPromise<void>): void
+  deleteShareGroupOffsets (options: DeleteShareGroupOffsetsOptions): Promise<void>
+  deleteShareGroupOffsets (
+    options: DeleteShareGroupOffsetsOptions,
+    callback?: CallbackWithPromise<void>
+  ): void | Promise<void> {
+    if (!callback) {
+      callback = createPromisifiedCallback()
+    }
+
+    if (this[kCheckNotClosed](callback)) {
+      return callback[kCallbackPromise]
+    }
+
+    const validationError = this[kValidateOptions](
+      options,
+      deleteShareGroupOffsetsOptionsValidator,
+      '/options',
+      false
+    )
+    if (validationError) {
+      callback(validationError)
+      return callback[kCallbackPromise]
+    }
+
+    adminShareGroupOffsetsChannel.traceCallback(
+      this.#deleteShareGroupOffsets,
+      1,
+      createDiagnosticContext({ client: this, operation: 'deleteShareGroupOffsets', options }),
       this,
       options,
       callback
@@ -2251,6 +2381,239 @@ export class Admin extends Base<AdminOptions> {
         }
 
         callback(null, results!)
+      },
+      0
+    )
+  }
+
+  #listShareGroupOffsets (
+    options: ListShareGroupOffsetsOptions,
+    callback: CallbackWithPromise<ListShareGroupOffsetsGroup[]>
+  ): void {
+    this[kPerformWithRetry](
+      'listShareGroupOffsets',
+      retryCallback => {
+        const groupIds = options.groups.map(group => (typeof group === 'string' ? group : group.groupId))
+
+        this.#findCoordinator({ keyType: FindCoordinatorKeyTypes.GROUP, keys: groupIds }, (error, coordinators) => {
+          if (error) {
+            // FindCoordinator already retried some times so no retry again
+            callback(
+              new MultipleErrors(
+                'Listing share group offsets failed.',
+                error instanceof MultipleErrors ? error.errors : [error]
+              )
+            )
+            return
+          }
+
+          const coordinatorsMap: Map<number, { coordinator: Broker; groups: DescribeShareGroupOffsetsRequestGroup[] }> =
+            new Map()
+          for (const coordinator of coordinators!) {
+            // Without topics, the broker describes all the topics of the group
+            let topics: DescribeShareGroupOffsetsRequestGroup['topics'] = null
+
+            for (const group of options.groups) {
+              if (typeof group !== 'string' && group.groupId === coordinator.key && group.topics?.length) {
+                topics = group.topics.map(topic => ({ topicName: topic.name, partitions: topic.partitionIndexes }))
+                break
+              }
+            }
+
+            let requestGroups = coordinatorsMap.get(coordinator.nodeId)
+            if (!requestGroups) {
+              requestGroups = { coordinator, groups: [] }
+              coordinatorsMap.set(coordinator.nodeId, requestGroups)
+            }
+
+            requestGroups.groups.push({ groupId: coordinator.key, topics })
+          }
+
+          runConcurrentCallbacks(
+            'Listing share group offsets failed.',
+            coordinatorsMap.values(),
+            ({ coordinator, groups }, concurrentCallback: Callback<DescribeShareGroupOffsetsResponse>) => {
+              this[kPerformWithRetry]<DescribeShareGroupOffsetsResponse>(
+                'describeShareGroupOffsets',
+                retryCallback => {
+                  this[kGetConnection](coordinator, (error, connection) => {
+                    if (error) {
+                      retryCallback(error)
+                      return
+                    }
+
+                    this[kGetApi]<DescribeShareGroupOffsetsRequest, DescribeShareGroupOffsetsResponse>(
+                      'DescribeShareGroupOffsets',
+                      (error, api) => {
+                        if (error) {
+                          retryCallback(error)
+                          return
+                        }
+
+                        api!(connection!, groups, retryCallback)
+                      }
+                    )
+                  })
+                },
+                concurrentCallback,
+                0
+              )
+            },
+            (error, responses) => {
+              if (error) {
+                retryCallback(error)
+                return
+              }
+
+              retryCallback(
+                null,
+                responses!.flatMap(response =>
+                  response.groups.map(group => ({
+                    groupId: group.groupId,
+                    topics: group.topics.map(topic => ({
+                      name: topic.topicName,
+                      partitions: topic.partitions.map(({ partitionIndex, startOffset, leaderEpoch, lag }) => ({
+                        partitionIndex,
+                        startOffset,
+                        leaderEpoch,
+                        lag
+                      }))
+                    }))
+                  })))
+              )
+            }
+          )
+        })
+      },
+      callback,
+      0
+    )
+  }
+
+  #alterShareGroupOffsets (options: AlterShareGroupOffsetsOptions, callback: CallbackWithPromise<void>): void {
+    this[kPerformWithRetry](
+      'alterShareGroupOffsets',
+      retryCallback => {
+        this.#findCoordinator({ keyType: FindCoordinatorKeyTypes.GROUP, keys: [options.groupId] }, (
+          error,
+          coordinators
+        ) => {
+          if (error) {
+            // FindCoordinator already retried some times so no retry again
+            callback(
+              new MultipleErrors(
+                'Altering share group offsets failed.',
+                error instanceof MultipleErrors ? error.errors : [error]
+              )
+            )
+            return
+          }
+
+          const coordinator = coordinators!.find(c => c.key === options.groupId)
+          /* c8 ignore next 4 - Hard to test */
+          if (!coordinator) {
+            retryCallback(new Error('Group coordinator not found'))
+            return
+          }
+
+          this[kGetConnection](coordinator, (error, connection) => {
+            if (error) {
+              retryCallback(error)
+              return
+            }
+
+            this[kGetApi]<AlterShareGroupOffsetsRequest, AlterShareGroupOffsetsResponse>(
+              'AlterShareGroupOffsets',
+              (error, api) => {
+                if (error) {
+                  retryCallback(error)
+                  return
+                }
+
+                api!(
+                  connection!,
+                  options.groupId,
+                  options.topics.map(topic => ({
+                    topicName: topic.name,
+                    partitions: topic.partitionOffsets.map(p => ({ partitionIndex: p.partition, startOffset: p.offset }))
+                  })),
+                  retryCallback as Callback<unknown> as Callback<AlterShareGroupOffsetsResponse>
+                )
+              }
+            )
+          })
+        })
+      },
+      error => {
+        if (error) {
+          callback(new MultipleErrors('Altering share group offsets failed.', [error]))
+          return
+        }
+
+        callback(null)
+      },
+      0
+    )
+  }
+
+  #deleteShareGroupOffsets (options: DeleteShareGroupOffsetsOptions, callback: CallbackWithPromise<void>): void {
+    this[kPerformWithRetry](
+      'deleteShareGroupOffsets',
+      retryCallback => {
+        this.#findCoordinator({ keyType: FindCoordinatorKeyTypes.GROUP, keys: [options.groupId] }, (
+          error,
+          coordinators
+        ) => {
+          if (error) {
+            // FindCoordinator already retried some times so no retry again
+            callback(
+              new MultipleErrors(
+                'Deleting share group offsets failed.',
+                error instanceof MultipleErrors ? error.errors : [error]
+              )
+            )
+            return
+          }
+
+          const coordinator = coordinators!.find(c => c.key === options.groupId)
+          /* c8 ignore next 4 - Hard to test */
+          if (!coordinator) {
+            retryCallback(new Error('Group coordinator not found'))
+            return
+          }
+
+          this[kGetConnection](coordinator, (error, connection) => {
+            if (error) {
+              retryCallback(error)
+              return
+            }
+
+            this[kGetApi]<DeleteShareGroupOffsetsRequest, DeleteShareGroupOffsetsResponse>(
+              'DeleteShareGroupOffsets',
+              (error, api) => {
+                if (error) {
+                  retryCallback(error)
+                  return
+                }
+
+                api!(
+                  connection!,
+                  options.groupId,
+                  options.topics,
+                  retryCallback as Callback<unknown> as Callback<DeleteShareGroupOffsetsResponse>
+                )
+              }
+            )
+          })
+        })
+      },
+      error => {
+        if (error) {
+          callback(new MultipleErrors('Deleting share group offsets failed.', [error]))
+          return
+        }
+
+        callback(null)
       },
       0
     )

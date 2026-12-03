@@ -216,6 +216,34 @@ export interface DeleteConsumerGroupOffsetsOptions {
   topics: { name: string; partitionIndexes: number[] }[]
 }
 
+export type ListShareGroupOffsetsOptions = Omit<ListConsumerGroupOffsetsOptions, 'requireStable'>
+
+export interface ListShareGroupOffsetsPartition {
+  partitionIndex: number
+  // -1 when the group has no offset for the partition
+  startOffset: bigint
+  leaderEpoch: number
+  // -1 when the lag is not known
+  lag: bigint
+}
+
+export interface ListShareGroupOffsetsTopic {
+  name: string
+  partitions: ListShareGroupOffsetsPartition[]
+}
+
+export interface ListShareGroupOffsetsGroup {
+  groupId: string
+  topics: ListShareGroupOffsetsTopic[]
+}
+
+export type AlterShareGroupOffsetsOptions = AlterConsumerGroupOffsetsOptions
+
+export interface DeleteShareGroupOffsetsOptions {
+  groupId: string
+  topics: string[]
+}
+
 export interface DeleteRecordsPartitionOffset {
   partition: number
   offset: bigint

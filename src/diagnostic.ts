@@ -79,6 +79,7 @@ export const adminClientQuotasChannel = createTracingChannel<ClientDiagnosticEve
 export const adminLogDirsChannel = createTracingChannel<ClientDiagnosticEvent>('admin:logDirs')
 export const adminConsumerGroupOffsetsChannel =
   createTracingChannel<ClientDiagnosticEvent>('admin:consumerGroupOffsets')
+export const adminShareGroupOffsetsChannel = createTracingChannel<ClientDiagnosticEvent>('admin:shareGroupOffsets')
 export const adminConfigsChannel = createTracingChannel<ClientDiagnosticEvent>('admin:configs')
 export const adminAclsChannel = createTracingChannel<ClientDiagnosticEvent>('admin:acls')
 export const adminOffsetsChannel = createTracingChannel<ClientDiagnosticEvent>('admin:offsets')

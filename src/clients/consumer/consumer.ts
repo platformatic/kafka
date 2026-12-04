@@ -467,6 +467,9 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     if (this[kOptions].waitForPendingCommitsOnRebalance) {
       options.waitForPendingCommitsOnRebalance ??= true
     }
+    if (this[kOptions].keepPositionsOnRebalance) {
+      options.keepPositionsOnRebalance ??= true
+    }
     options.maxBytes ??= this[kOptions].maxBytes!
     // A partition can never be granted more than the limit of the whole response
     options.maxBytesPerPartition ??=

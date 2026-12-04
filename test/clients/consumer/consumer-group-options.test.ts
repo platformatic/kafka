@@ -17,7 +17,7 @@ for (const invalidMembership of ['generation', 'member']) {
         protocols: [{ name: 'custom-protocol', version: 1 }],
         sessionTimeout: 10000,
         rebalanceTimeout: 12000,
-        heartbeatInterval: 1000,
+        heartbeatInterval: 3000,
         heartbeatStallTimeout: 15000,
         protocolsMetadata () {
           metadataCalls++
@@ -43,6 +43,10 @@ for (const invalidMembership of ['generation', 'member']) {
         await consumer.joinGroup(options)
       }
 
+      // Topic creation and leader discovery don't mean the group coordinator knows this partition yet.
+      // Establish a successful OffsetCommit with valid membership before exercising the rejoin path.
+      await consumer.commit({ offsets: [{ topic, partition: 0, offset: 0n, leaderEpoch: -1 }] })
+
       const initialMetadataCalls = metadataCalls
       const initialAssignerCalls = assignerCalls
       const initialSelectorCalls = selectorCalls
@@ -51,7 +55,7 @@ for (const invalidMembership of ['generation', 'member']) {
         rejoins++
       })
 
-      // Let Kafka reject stale membership on the commit; do not mock protocol responses.
+      // Give the commit the first chance to detect stale membership, without mocking broker responses.
       if (invalidMembership === 'generation') {
         consumer.generationId++
       } else {

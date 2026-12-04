@@ -65,6 +65,7 @@ export const consumeOptionsProperties = {
   maxBytes: { type: 'number', minimum: 0 },
   maxBytesPerPartition: { type: 'number', minimum: 0 },
   maxWaitTime: { type: 'number', minimum: 0 },
+  fetchErrorBackoff: { type: 'number', minimum: 0, maximum: 2_147_483_647 },
   isolationLevel: { type: 'number', enum: allowedFetchIsolationLevels },
   deserializers: serdeProperties,
   highWaterMark: { type: 'number', minimum: 1 },
@@ -272,6 +273,7 @@ export const defaultConsumerOptions = {
   minBytes: 1,
   maxBytes: 1_048_576 * 50, // 50 MB
   maxWaitTime: 5_000,
+  fetchErrorBackoff: 500,
   isolationLevel: FetchIsolationLevels.READ_COMMITTED,
   highWaterMark: 1024
 } satisfies Partial<ConsumerOptions<Buffer, Buffer, Buffer, Buffer>>

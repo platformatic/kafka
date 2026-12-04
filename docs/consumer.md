@@ -1,5 +1,11 @@
 # Consumer
 
+Partition-local `UNKNOWN_SERVER_ERROR` fetch errors emit `partitionError` on the messages
+stream with `topic`, `partition`, and `offset` properties. Healthy partitions continue to
+deliver records. The failed partition retains its offset and is excluded from fetches for
+`fetchErrorBackoff` milliseconds (default: `500`). Set this consumer or `consume()` option
+to `0` to retry on the next fetch without backoff. Other errors retain their existing handling.
+
 Client for consuming messages from Kafka topics with support for consumer groups and transactional message isolation.
 
 The consumer inherits from the [`Base`](./base.md) client.

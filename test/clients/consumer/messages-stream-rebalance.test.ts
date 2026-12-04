@@ -765,6 +765,91 @@ for (const releaseBeforeRebalance of [true, false]) {
   })
 }
 
+function createKeptPositionStream () {
+  const consumer = createOffsetRefreshConsumerMock()
+  consumer.listCommittedOffsets = (_: object, callback: CallbackWithPromise<any>) => {
+    callback(null, new Map([[topic, [10n]]]))
+  }
+
+  let releaseFetch!: () => void
+  const firstFetch = new Promise<void>(resolve => {
+    consumer.fetch = (_: object, callback: CallbackWithPromise<FetchResponse>) => {
+      releaseFetch = () => {
+        const response = createFetchResponse(-1)
+        response.responses[0].partitions[0].records = [createRecordsBatch(10n, ['record-10'])]
+        callback(null, response)
+      }
+      resolve()
+    }
+  })
+
+  const stream = new MessagesStream(consumer, { ...committedStreamOptions, keepPositionsOnRebalance: true })
+  const received: bigint[] = []
+  stream.on('data', message => {
+    received.push(message.offset)
+  })
+  stream.on('error', error => {
+    throw error
+  })
+
+  return { consumer, stream, received, firstFetch, release: () => releaseFetch() }
+}
+
+for (const trigger of ['a group join', 'an assignment change'] as const) {
+  test(`keepPositionsOnRebalance should keep the position of a kept partition on ${trigger}`, { timeout: 5_000 }, async () => {
+    const { consumer, stream, received, firstFetch, release } = createKeptPositionStream()
+    await firstFetch
+    stream.pause()
+    release()
+    strictEqual(stream.offsetsToFetch.get(`${topic}:0`), 11n)
+
+    consumer.generationId = 2
+    const restored = new Promise<void>(resolve => stream.once('offsets', resolve))
+    if (trigger === 'a group join') {
+      consumer.emit('consumer:group:join')
+    } else {
+      stream[kRefreshOffsetsAndFetch]()
+    }
+    await restored
+
+    // The committed offset is still 10, but record 10 was already delivered
+    strictEqual(stream.offsetsToFetch.get(`${topic}:0`), 11n)
+    strictEqual(stream.offsetsCommitted.get(`${topic}:0`), 10n)
+
+    const nextRequest = new Promise<bigint>(resolve => {
+      consumer.fetch = (options: { topics: FetchRequestTopic[] }) => {
+        resolve(options.topics[0].partitions[0].fetchOffset)
+      }
+    })
+    stream.resume()
+    strictEqual(await nextRequest, 11n)
+    deepStrictEqual(received, [10n])
+    stream.destroy()
+  })
+}
+
+test('keepPositionsOnRebalance should restore the committed offset of a partition assigned back after a revocation', { timeout: 5_000 }, async () => {
+  const { consumer, stream, firstFetch, release } = createKeptPositionStream()
+  await firstFetch
+  stream.pause()
+  release()
+  strictEqual(stream.offsetsToFetch.get(`${topic}:0`), 11n)
+
+  consumer.assignments = []
+  stream[kForgetRevokedPartitions]()
+  strictEqual(stream.offsetsToFetch.has(`${topic}:0`), false)
+
+  consumer.assignments = [{ topic, partitions: [0] }]
+  consumer.generationId = 2
+  const restored = new Promise<void>(resolve => stream.once('offsets', resolve))
+  consumer.emit('consumer:group:join')
+  await restored
+
+  strictEqual(stream.offsetsToFetch.get(`${topic}:0`), 10n)
+  strictEqual(stream.offsetsCommitted.get(`${topic}:0`), 10n)
+  stream.destroy()
+})
+
 test('should discard a fetch still in deserialization when offsets are restored', { timeout: 5_000 }, async () => {
   const consumer = createOffsetRefreshConsumerMock()
   let committed = 10n

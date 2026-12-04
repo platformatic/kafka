@@ -100,6 +100,7 @@ export const consumeOptionsSchema = {
     ...groupOptionsProperties,
     ...consumeOptionsProperties,
     batch: { oneOf: [{ type: 'boolean' }, { type: 'integer', minimum: 1 }] },
+    keepPositionsOnRebalance: { type: 'boolean' },
     waitForPendingCommitsOnRebalance: { type: 'boolean' }
   },
   required: ['topics'],
@@ -115,6 +116,7 @@ export const consumerOptionsSchema = {
     leaveGroupTimeout: { type: 'number', minimum: 0 },
     ...groupOptionsProperties,
     ...consumeOptionsProperties,
+    keepPositionsOnRebalance: { type: 'boolean' },
     waitForPendingCommitsOnRebalance: { type: 'boolean' }
   },
   required: ['groupId'],

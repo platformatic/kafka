@@ -1,5 +1,6 @@
 import { DynamicBuffer } from '@platformatic/dynamic-buffer'
 import fastq from 'fastq'
+import { AsyncResource } from 'node:async_hooks'
 import { createConnection, isIP, Socket, type NetConnectOpts } from 'node:net'
 import { connect as createTLSConnection, type ConnectionOptions as TLSConnectionOptions, TLSSocket } from 'node:tls'
 import {
@@ -139,6 +140,8 @@ export interface Request {
   timedOut: boolean
 }
 
+type PendingRequest = Request & { runInAsyncScope: AsyncResource['runInAsyncScope'] }
+
 export const ConnectionStatuses = {
   NONE: 'none',
   CONNECTING: 'connecting',
@@ -200,10 +203,10 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
   #handleBackPressure: boolean
   #correlationId: number
   #nextMessage: number
-  #afterDrainRequests: Request[]
+  #afterDrainRequests: PendingRequest[]
   #payloadQueue: fastq.queue<(callback: CallbackWithPromise<void>) => void>
   #requestsQueue: fastq.queue<(callback: CallbackWithPromise<any>) => void>
-  #inflightRequests: Map<number, Request>
+  #inflightRequests: Map<number, PendingRequest>
   #responseBuffer: DynamicBuffer
   #responseReader: Reader
   #socket!: Socket
@@ -574,21 +577,23 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
       apiKey !== saslHandshakeV1.api.key &&
       apiKey !== saslAuthenticateV2.api.key
     ) {
-      this.ready(error => {
-        if (error) {
-          callback(error)
-        } else {
-          this.send(
-            apiKey,
-            apiVersion,
-            createPayload,
-            responseParser,
-            hasRequestHeaderTaggedFields,
-            hasResponseHeaderTaggedFields,
-            callback
-          )
-        }
-      })
+      this.ready(
+        AsyncResource.bind((error: Error | null) => {
+          if (error) {
+            callback(error)
+          } else {
+            this.send(
+              apiKey,
+              apiVersion,
+              createPayload,
+              responseParser,
+              hasRequestHeaderTaggedFields,
+              hasResponseHeaderTaggedFields,
+              callback
+            )
+          }
+        })
+      )
 
       if (this.#reauthenticationDue) {
         this.reauthenticate()
@@ -596,6 +601,9 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
 
       return
     }
+
+    // Queue slots can be released by other requests, and socket events run in the socket's context.
+    const resource = new AsyncResource('KafkaConnectionSend')
 
     // Correlation ID is a 32-bit integer in the protocol, so we need to wrap around after 2^31 - 1
     const correlationId = (this.#correlationId + 1) & 0x7fffffff
@@ -610,7 +618,7 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
     })
 
     this.#payloadQueue.push(
-      payloadQueueCallback => {
+      resource.bind((payloadQueueCallback: CallbackWithPromise<void>) => {
         let payloadQueueCompleted = false
 
         const completePayloadQueue = (): void => {
@@ -646,7 +654,8 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
 
             writer.appendFrom(payload).prependLength()
 
-            const request: Request = {
+            const request: PendingRequest = {
+              runInAsyncScope: resource.runInAsyncScope.bind(resource),
               correlationId,
               apiKey,
               apiVersion,
@@ -661,7 +670,7 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
             }
 
             this.#requestsQueue.push(
-              fastQueueCallback => {
+              resource.bind((fastQueueCallback: CallbackWithPromise<unknown>) => {
                 request.callback = fastQueueCallback
                 if (!request.noResponse) {
                   // Requests like Fetch and JoinGroup can be held by the broker before it answers.
@@ -678,7 +687,7 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
                 }
 
                 return this.#sendRequest(request)
-              },
+              }),
               this.#onResponse.bind(this, request, callback)
             )
           } catch (error) {
@@ -699,8 +708,8 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
         } catch (error) {
           onPayloadError(error as Error)
         }
-      },
-      () => {}
+      }),
+      noopCallback
     )
   }
 
@@ -856,7 +865,7 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
       correlation_id => INT32
       client_id => NULLABLE_STRING
   */
-  #sendRequest (request: Request): boolean {
+  #sendRequest (request: PendingRequest): boolean {
     connectionsApiChannel.start.publish(request.diagnostic)
 
     try {
@@ -1179,71 +1188,72 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
 
       this.#inflightRequests.delete(correlationId)
 
-      const { apiKey, apiVersion, hasResponseHeaderTaggedFields, parser, callback, timedOut } = request
-
       /* c8 ignore next 3 - Hard to test */
-      if (timedOut) {
+      if (request.timedOut) {
         return
       }
 
-      let deserialized: any
-      let responseError: Error | null = null
+      request.runInAsyncScope(this.#handleResponse, this, request)
+    }
+  }
 
-      try {
-        // Due to inconsistency in the wire protocol, the tag buffer in the header might have to be handled by the APIs
-        // For example: https://github.com/apache/kafka/blob/84caaa6e9da06435411510a81fa321d4f99c351f/clients/src/main/resources/common/message/ApiVersionsResponse.json#L24
-        if (hasResponseHeaderTaggedFields) {
-          this.#responseReader.skip(EMPTY_OR_SINGLE_COMPACT_LENGTH_SIZE)
-        }
+  #handleResponse (request: Request): void {
+    const { correlationId, apiKey, apiVersion, hasResponseHeaderTaggedFields, parser, callback } = request
+    let deserialized: unknown
+    let responseError: Error | null = null
 
-        deserialized = parser(
-          correlationId,
-          apiKey,
-          apiVersion,
-          new Reader(
-            this.#responseReader.buffer.subarray(this.#responseReader.position, this.#nextMessage + INT32_SIZE)
-          )
-        )
-      } catch (error) {
-        responseError = error
-
-        // debugDump(Date.now() % 100000, 'received error', {
-        //   owner: this.#ownerId,
-        //   apiKey: protocolAPIsById[apiKey],
-        //   error
-        // })
-      } finally {
-        this.#responseBuffer.consume(this.#nextMessage + INT32_SIZE)
-        this.#responseReader.position = 0
-        this.#nextMessage = -1
+    try {
+      // Due to inconsistency in the wire protocol, the tag buffer in the header might have to be handled by the APIs
+      // For example: https://github.com/apache/kafka/blob/84caaa6e9da06435411510a81fa321d4f99c351f/clients/src/main/resources/common/message/ApiVersionsResponse.json#L24
+      if (hasResponseHeaderTaggedFields) {
+        this.#responseReader.skip(EMPTY_OR_SINGLE_COMPACT_LENGTH_SIZE)
       }
 
-      // debugDump(Date.now() % 100000, 'receive', {
+      deserialized = parser(
+        correlationId,
+        apiKey,
+        apiVersion,
+        new Reader(this.#responseReader.buffer.subarray(this.#responseReader.position, this.#nextMessage + INT32_SIZE))
+      )
+    } catch (error) {
+      responseError = error
+
+      // debugDump(Date.now() % 100000, 'received error', {
       //   owner: this.#ownerId,
       //   apiKey: protocolAPIsById[apiKey],
-      //   correlationId
+      //   error
       // })
+    } finally {
+      this.#responseBuffer.consume(this.#nextMessage + INT32_SIZE)
+      this.#responseReader.position = 0
+      this.#nextMessage = -1
+    }
 
-      loggers.protocol('Received response.', { apiKey: protocolAPIsById[apiKey], correlationId, request, deserialized })
+    // debugDump(Date.now() % 100000, 'receive', {
+    //   owner: this.#ownerId,
+    //   apiKey: protocolAPIsById[apiKey],
+    //   correlationId
+    // })
 
-      if (responseError) {
-        if (responseError instanceof ResponseError) {
-          const { broker } = this.#brokerProperties
-          if (broker) {
-            Reflect.defineProperty(responseError, 'broker', { value: broker, enumerable: true })
-          }
+    loggers.protocol('Received response.', { apiKey: protocolAPIsById[apiKey], correlationId, request, deserialized })
+
+    if (responseError) {
+      if (responseError instanceof ResponseError) {
+        const { broker } = this.#brokerProperties
+        if (broker) {
+          Reflect.defineProperty(responseError, 'broker', { value: broker, enumerable: true })
         }
-
-        request.diagnostic.error = responseError
-        connectionsApiChannel.error.publish(request.diagnostic)
-      } else {
-        request.diagnostic.result = deserialized
       }
 
-      connectionsApiChannel.asyncStart.publish(request.diagnostic)
-      callback(responseError, deserialized)
-      connectionsApiChannel.asyncEnd.publish(request.diagnostic)
+      request.diagnostic.error = responseError
+      connectionsApiChannel.error.publish(request.diagnostic)
+    } else {
+      request.diagnostic.result = deserialized
     }
+
+    connectionsApiChannel.asyncStart.publish(request.diagnostic)
+    callback(responseError, deserialized)
+    connectionsApiChannel.asyncEnd.publish(request.diagnostic)
   }
 
   #onDrain (): void {
@@ -1252,7 +1262,7 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
       const request = this.#afterDrainRequests.shift()
 
       // If no more request or  after sending the request the socket is blocked again, abort
-      if (!request || !this.#sendRequest(request)) {
+      if (!request || !request.runInAsyncScope(this.#sendRequest, this, request)) {
         return
       }
     }
@@ -1315,13 +1325,13 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
     // expect a response: their callback is only invoked once written, and nothing else would complete them.
     for (const request of afterDrainRequests) {
       if (!request.timedOut) {
-        request.callback(error, undefined)
+        request.runInAsyncScope(request.callback, undefined, error, undefined)
       }
     }
 
     for (const request of inflightRequests.values()) {
       if (!request.timedOut) {
-        request.callback(error, undefined)
+        request.runInAsyncScope(request.callback, undefined, error, undefined)
       }
     }
   }

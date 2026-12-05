@@ -164,13 +164,17 @@ function sendsTimedOutCheck (sends: SendCall[]): TimedOutCheck | undefined {
 
 interface PendingSends {
   key: string
-  topics: Set<string>
+  // The topics of the first call, and the ones of all the calls once there is more than one
+  firstTopics: string[]
+  topics: Set<string> | undefined
   messages: MessageRecord[]
   sends: SendCall[]
+  // -1 when they have not been counted yet, see #lingerSend
   bytes: number
   sendOptions: Required<SendOptions<any, any, any, any>>
   produceOptions: Partial<CreateRecordsBatchOptions>
-  timer: NodeJS.Timeout
+  // Not set when the calls are only waiting for process.nextTick(), see #scheduleAutoBatch
+  timer: NodeJS.Timeout | NodeJS.Immediate | undefined
 }
 
 /*
@@ -255,6 +259,9 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   // For each partition with operations which have not completed, the last of them
   #partitionTails: Map<string, Map<number, OrderedSend>>
   #orderedSends: boolean
+  #autoBatching: boolean
+  #flushPendingSendsNow: () => void
+  #flushPendingSendsTick: (pending: PendingSends) => void
   #sendOperation: (
     options: SendOptions<Key, Value, HeaderKey, HeaderValue>,
     callback: CallbackWithPromise<ProduceResult>
@@ -310,6 +317,14 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     this.#linger = options.linger ?? 0
     this.#partitionTails = new Map()
     this.#orderedSends = options.orderedSends ?? false
+    this.#autoBatching = options.autoBatching ?? true
+    this.#flushPendingSendsNow = () => this.#flushPendingSends()
+    // process.nextTick() cannot be cancelled, so this does nothing when the calls have already been sent
+    this.#flushPendingSendsTick = pending => {
+      if (this.#pendingSends === pending) {
+        this.#flushPendingSends()
+      }
+    }
     this.#batchMaxBytes = options.batchMaxBytes ?? defaultBatchMaxBytes
     this.#lingerInflight = 0
     this[kOptions].transactionalId ??= randomUUID()
@@ -1305,7 +1320,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
     const topicsArray = Array.from(topics)
 
-    if (this.#linger > 0) {
+    if (this.#linger > 0 || this.#autoBatching) {
       /*
         Transactions and explicit producer IDs are never merged with other send() calls.
         Whatever is lingering is sent first, so that messages are still produced in the order they were sent.
@@ -1368,6 +1383,9 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     time expires. A producer which is faster than the broker therefore sends requests which
     are larger, not more numerous, and the cost of making a request is paid less often.
 
+    With autoBatching and no linger time, the calls only wait for the end of the current tick, or of the
+    current iteration of the event loop when a request is in flight, see #scheduleAutoBatch.
+
     Only calls made with the same settings can share a produce request. When the settings change, what is
     waiting is sent first.
   */
@@ -1379,6 +1397,35 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     callback: CallbackWithPromise<ProduceResult>
   ): void {
     const key = `${sendOptions.acks}:${produceOptions.compression}:${sendOptions.idempotent}:${sendOptions.autocreateTopics}:${sendOptions.repeatOnStaleMetadata}`
+
+    /*
+      With autoBatching a call is alone when the application awaits each send().
+      Such a call must cost as little as possible: its messages are used as they are and their bytes are only
+      counted if another call joins.
+    */
+    if (this.#linger === 0) {
+      if (!this.#pendingSends) {
+        this.#pendingSends = {
+          key,
+          firstTopics: topics,
+          topics: undefined,
+          messages,
+          sends: [{ count: messages.length, callback }],
+          bytes: -1,
+          sendOptions,
+          produceOptions,
+          timer: undefined
+        }
+
+        this.#scheduleAutoBatch(this.#pendingSends)
+
+        return
+      }
+
+      if (this.#pendingSends.bytes === -1) {
+        this.#pendingSends.bytes = messagesBytes(this.#pendingSends.messages)
+      }
+    }
 
     const bytes = messagesBytes(messages)
 
@@ -1395,15 +1442,22 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     if (!pending) {
       pending = this.#pendingSends = {
         key,
+        firstTopics: topics,
         topics: new Set(),
         messages: [],
         sends: [],
         bytes: 0,
         sendOptions,
         produceOptions,
-        timer: setTimeout(() => this.#flushPendingSends(), this.#linger)
+        timer: this.#linger > 0 ? setTimeout(this.#flushPendingSendsNow, this.#linger) : undefined
+      }
+
+      if (this.#linger === 0) {
+        this.#scheduleAutoBatch(pending)
       }
     }
+
+    pending.topics ??= new Set(pending.firstTopics)
 
     for (const topic of topics) {
       pending.topics.add(topic)
@@ -1422,6 +1476,25 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     }
   }
 
+  /*
+    Decides when the calls which are waiting because of autoBatching are sent.
+
+    When no request is in flight they are sent with process.nextTick(), which merges the calls made one after
+    the other and the ones made from promise callbacks which are already due. It costs nothing measurable, so
+    an application which awaits each send() is not slowed down.
+
+    When a request is in flight the producer is busy, and they wait for the end of the current iteration of
+    the event loop with setImmediate(), which also merges the calls made from different I/O callbacks. That is
+    measurably slower for a call which ends up alone, which is why it is not used all the time.
+  */
+  #scheduleAutoBatch (pending: PendingSends): void {
+    if (this.#lingerInflight > 0) {
+      pending.timer = setImmediate(this.#flushPendingSendsNow)
+    } else {
+      process.nextTick(this.#flushPendingSendsTick, pending)
+    }
+  }
+
   #flushPendingSends (onComplete?: () => void): void {
     const pending = this.#pendingSends
 
@@ -1431,7 +1504,12 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     }
 
     this.#pendingSends = undefined
-    clearTimeout(pending.timer)
+
+    if (this.#linger > 0) {
+      clearTimeout(pending.timer as NodeJS.Timeout)
+    } else if (pending.timer) {
+      clearImmediate(pending.timer as NodeJS.Immediate)
+    }
 
     const { messages, sends } = pending
 
@@ -1452,7 +1530,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     callback[kTimedOut] = sendsTimedOutCheck(sends)
 
     this.#performSend(
-      Array.from(pending.topics),
+      pending.topics ? Array.from(pending.topics) : pending.firstTopics,
       messages,
       pending.sendOptions as Required<SendOptions<Key, Value, HeaderKey, HeaderValue>>,
       pending.produceOptions,
@@ -1466,6 +1544,10 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     The broker returns the offset of the first message of each partition. Messages keep their order
     within a partition, so the offset of each message is that one plus the number of messages which
     precede it in the same partition. Each send() is given the offset of its own first message.
+
+    When the request fails, the partitions which were written anyway are known. A send() fails only if
+    one of its messages was for a partition which was not written, and the others succeed as they would
+    have done on their own.
   */
   #notifySends (
     messages: MessageRecord[],
@@ -1479,17 +1561,16 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       return
     }
 
-    if (error) {
-      for (const send of sends) {
-        send.callback(error)
-      }
+    // When the request has failed, the partitions which were written anyway are attached to the error
+    const written = error ? (error as GenericError).produced?.offsets : result!.offsets
 
-      return
-    }
-
-    if (!result!.offsets) {
+    if (!written) {
       for (const send of sends) {
-        send.callback(null, { unwritableNodes: result!.unwritableNodes?.slice() })
+        if (error) {
+          send.callback(error)
+        } else {
+          send.callback(null, { unwritableNodes: result!.unwritableNodes?.slice() })
+        }
       }
 
       return
@@ -1497,7 +1578,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
     const firstOffsets = new Map<string, Map<number, bigint>>()
 
-    for (const { topic, partition, offset } of result!.offsets) {
+    for (const { topic, partition, offset } of written as NonNullable<ProduceResult['offsets']>) {
       let topicOffsets = firstOffsets.get(topic)
       if (!topicOffsets) {
         topicOffsets = new Map()
@@ -1513,6 +1594,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     for (const send of sends) {
       const offsets: NonNullable<ProduceResult['offsets']> = []
       const seen = new Map<string, Set<number>>()
+      let failed = false
 
       for (const end = index + send.count; index < end; index++) {
         const topic = messages[index].topic
@@ -1538,8 +1620,9 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
           const firstOffset = firstOffsets.get(topic)?.get(partition)
 
-          /* c8 ignore next 3 - The broker always returns an offset for the partitions it was sent */
+          // Without an error the broker always returns an offset for the partitions it was sent
           if (typeof firstOffset === 'undefined') {
+            failed = true
             continue
           }
 
@@ -1548,7 +1631,11 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         }
       }
 
-      send.callback(null, { offsets })
+      if (error && failed) {
+        send.callback(error)
+      } else {
+        send.callback(null, { offsets })
+      }
     }
   }
 

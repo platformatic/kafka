@@ -198,7 +198,7 @@ test('send() should not start an attempt once it has timed out', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   t.after(() => t.mock.timers.reset())
 
-  const harness = createHarness(t, { retryDelay: 100 })
+  const harness = createHarness(t, { retryDelay: 100, autoBatching: false })
   let connections = 0
 
   harness.connect = callback => {

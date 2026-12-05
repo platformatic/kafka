@@ -176,6 +176,57 @@ test('WIF sessions renew during polling and cleanup and renewal failures never i
   strictEqual(used.at(-1), 'delete:profile-4')
 })
 
+test('OCI CLI failures report only safe operation and error fields', async () => {
+  const args = ['streaming', 'admin', 'stream-pool', 'create', '--compartment-id', 'private-id']
+  const stderr = (status: number, code: string) =>
+    `ServiceError:\n${JSON.stringify(
+      {
+        status,
+        code,
+        message: 'private message',
+        'request-id': 'private request id'
+      },
+      null,
+      2
+    )}\nprivate trailing output`
+  let failure: object
+  const command = renewingCommand(
+    async () => ({
+      environment: {
+        OCI_CLI_CONFIG_FILE: 'private-profile',
+        OCI_CLI_AUTH: 'security_token',
+        OCI_CLI_PROFILE: 'DEFAULT'
+      },
+      expiresAt: Infinity
+    }),
+    async () => {
+      throw Object.assign(new Error('private command line'), { stdout: 'private stdout', ...failure })
+    }
+  )
+
+  const cases: [object, string][] = [
+    [
+      { code: 1, stderr: stderr(403, 'NotAuthorizedOrNotFound') },
+      'failed (exit 1, HTTP 403, NotAuthorizedOrNotFound).'
+    ],
+    [{ code: 1, stderr: stderr(429, 'private provider code') }, 'failed (exit 1, HTTP 429).'],
+    [{ code: 2, stderr: 'ServiceError:\n{invalid JSON\n}' }, 'failed (exit 2).'],
+    [{ code: null, killed: true, signal: 'SIGTERM' }, 'timed out after 60s.'],
+    [{ code: null, killed: false, signal: 'SIGTERM' }, 'failed.'],
+    [{ code: 'ENOENT' }, 'could not start: OCI CLI not found.'],
+    [{ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER', killed: true }, 'exceeded the CLI output limit.']
+  ]
+  for (const [properties, reason] of cases) {
+    failure = properties
+    await rejects(command(args), (error: UserError) => {
+      strictEqual(error.code, 'PLT_KFK_USER')
+      strictEqual(error.message, `OCI streaming admin stream-pool create ${reason}`)
+      strictEqual(error.cause, undefined)
+      return true
+    })
+  }
+})
+
 test('recovery deletes completed CI runs but preserves active runs and local resources', async () => {
   const ci = { ...config, owner: { repository: 'platformatic/kafka', attempt: '1' } }
   const { resources, state, command, calls } = fixture(ci, '123')

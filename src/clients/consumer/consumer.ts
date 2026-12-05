@@ -147,7 +147,7 @@ import {
   type OffsetsWithTimestamps,
   type PreferredReadReplica
 } from './types.ts'
-import { nextFetchEpoch, partitionKey } from './utils.ts'
+import { nextFetchEpoch, partitionKey, recoverableFetchResponse } from './utils.ts'
 import {
   commitOptionsValidator,
   consumeOptionsValidator,
@@ -471,6 +471,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       options.keepPositionsOnRebalance ??= true
     }
     options.maxBytes ??= this[kOptions].maxBytes!
+    options.fetchErrorBackoff ??= this[kOptions].fetchErrorBackoff
     // A partition can never be granted more than the limit of the whole response
     options.maxBytesPerPartition ??=
       this[kOptions].maxBytesPerPartition ?? Math.min(options.maxBytes, defaultMaxBytesPerPartition)
@@ -1181,7 +1182,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                     }
                   }
 
-                  if (error) {
+                  if (error && !recoverableFetchResponse(error)) {
                     refreshMetadata = NetworkError.isRetryable(error)
                     this.#clearPreferredReadReplicas(options.topics, topicIds)
 
@@ -1213,8 +1214,8 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                       }
                     }
                   } else {
-                    this.#updatePreferredReadReplicas(metadata!, topicIds, result!)
-                    this.#updateFetchSession(node, pool, sessionEpoch, result!.sessionId, desired)
+                    this.#updatePreferredReadReplicas(metadata!, topicIds, response!)
+                    this.#updateFetchSession(node, pool, sessionEpoch, response!.sessionId, desired)
                   }
 
                   retryCallback(error, result)
@@ -1225,10 +1226,12 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         })
       },
       (error, response) => {
-        if (error) {
+        const partialResponse = recoverableFetchResponse(error)
+        if (error && !partialResponse) {
           callback(error)
           return
         }
+        response ??= partialResponse
 
         if (isolationLevel === FetchIsolationLevels.READ_COMMITTED) {
           // Filter out aborted messages

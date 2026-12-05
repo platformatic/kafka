@@ -1412,6 +1412,7 @@ test('consume should return a MessagesStream instance and support diagnostic cha
           deserializers: {},
           highWaterMark: defaultConsumerOptions.highWaterMark,
           maxBytes: defaultConsumerOptions.maxBytes,
+          fetchErrorBackoff: defaultConsumerOptions.fetchErrorBackoff,
           maxBytesPerPartition: defaultMaxBytesPerPartition
         },
         operationId: mockedOperationId

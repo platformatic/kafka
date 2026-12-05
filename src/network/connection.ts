@@ -145,6 +145,20 @@ export interface Request {
 type PendingRequest = Request & { runInAsyncScope: AsyncResource['runInAsyncScope'] }
 
 /*
+  Returns a function which invokes fn in the async context of the resource.
+
+  This is what resource.bind(fn) does, but that also defines properties on each function it returns, and the
+  objects which those functions reference then outlive the young generation of the garbage collector. With one
+  resource for each request, almost everything which is allocated to produce a message ended up in the old one.
+*/
+function bindToResource<Argument, ReturnType> (
+  resource: AsyncResource,
+  fn: (arg: Argument) => ReturnType
+): (arg: Argument) => ReturnType {
+  return arg => resource.runInAsyncScope(fn, undefined, arg)
+}
+
+/*
   Returns the buffers to write to the socket for a request.
 
   The record batches of a Produce request can be large, and copying them next to the rest of the request doubles
@@ -685,7 +699,7 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
     })
 
     this.#payloadQueue.push(
-      resource.bind((payloadQueueCallback: CallbackWithPromise<void>) => {
+      bindToResource(resource, (payloadQueueCallback: CallbackWithPromise<void>) => {
         let payloadQueueCompleted = false
 
         const completePayloadQueue = (): void => {
@@ -737,7 +751,7 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
             }
 
             this.#requestsQueue.push(
-              resource.bind((fastQueueCallback: CallbackWithPromise<unknown>) => {
+              bindToResource(resource, (fastQueueCallback: CallbackWithPromise<unknown>) => {
                 request.callback = fastQueueCallback
                 if (!request.noResponse) {
                   // Requests like Fetch and JoinGroup can be held by the broker before it answers.

@@ -37,6 +37,7 @@ import {
 } from '../errors.ts'
 import { TypedEventEmitter, type TypedEvents } from '../events.ts'
 import { protocolAPIsById } from '../protocol/apis.ts'
+import { MIN_POOLED_BUFFER_SIZE, releaseBuffer } from '../protocol/buffer-pool.ts'
 import { EMPTY_OR_SINGLE_COMPACT_LENGTH_SIZE, INT32_SIZE } from '../protocol/definitions.ts'
 import { saslOAuthBearer, saslPlain, saslScramSha } from '../protocol/index.ts'
 import { Reader } from '../protocol/reader.ts'
@@ -132,7 +133,8 @@ export interface Request {
   apiVersion: number
   hasResponseHeaderTaggedFields: boolean
   noResponse: boolean
-  payload: Buffer
+  // The request as it is written to the socket. It is emptied once written, see toSocketChunks.
+  payload: Buffer[]
   parser: ResponseParser<unknown>
   callback: Callback<any>
   diagnostic: Record<string, unknown>
@@ -141,6 +143,71 @@ export interface Request {
 }
 
 type PendingRequest = Request & { runInAsyncScope: AsyncResource['runInAsyncScope'] }
+
+/*
+  Returns the buffers to write to the socket for a request.
+
+  The record batches of a Produce request can be large, and copying them next to the rest of the request doubles
+  the memory which is allocated for it. They are written as they are, while the small chunks around them, which
+  are a few bytes each, are merged.
+*/
+function toSocketChunks (writer: Writer): Buffer[] {
+  const chunks = writer.buffers
+  let large = false
+
+  for (let i = 0; i < chunks.length; i++) {
+    if (chunks[i].length >= MIN_POOLED_BUFFER_SIZE) {
+      large = true
+      break
+    }
+  }
+
+  if (!large) {
+    return [writer.buffer]
+  }
+
+  const merged: Buffer[] = []
+  let start = 0
+
+  for (let i = 0; i <= chunks.length; i++) {
+    if (i < chunks.length && chunks[i].length < MIN_POOLED_BUFFER_SIZE) {
+      continue
+    }
+
+    if (i - start === 1) {
+      merged.push(chunks[start])
+    } else if (i > start) {
+      merged.push(Buffer.concat(chunks.slice(start, i)))
+    }
+
+    if (i < chunks.length) {
+      merged.push(chunks[i])
+    }
+
+    start = i + 1
+  }
+
+  return merged
+}
+
+/*
+  Invoked once the socket has written a request made of several chunks.
+
+  The buffers are only given back to the pool when the write succeeded: after an error there is no guarantee
+  on what the socket is still doing with them, so they are left to the garbage collector.
+*/
+function releasePayload (request: Request, error?: Error | null): void {
+  const payload = request.payload
+  request.payload = []
+
+  if (error) {
+    return
+  }
+
+  for (let i = 0; i < payload.length; i++) {
+    releaseBuffer(payload[i])
+  }
+}
 
 export const ConnectionStatuses = {
   NONE: 'none',
@@ -660,7 +727,7 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
               apiKey,
               apiVersion,
               parser: responseParser,
-              payload: writer.buffer,
+              payload: toSocketChunks(writer),
               callback: null as unknown as Callback<any>, // Will be set later
               hasResponseHeaderTaggedFields,
               noResponse: payload.context.noResponse ?? false,
@@ -882,7 +949,24 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
         this.#inflightRequests.set(request.correlationId, request)
       }
 
-      let canWrite = this.#socket.write(request.payload)
+      const payload = request.payload
+      let canWrite: boolean
+
+      if (payload.length === 1) {
+        canWrite = this.#socket.write(payload[0])
+      } else {
+        // The chunks are handed to the socket in a single writev() call
+        const last = payload.length - 1
+
+        this.#socket.cork()
+
+        for (let i = 0; i < last; i++) {
+          this.#socket.write(payload[i])
+        }
+
+        canWrite = this.#socket.write(payload[last], releasePayload.bind(null, request))
+        this.#socket.uncork()
+      }
 
       if (!this.#handleBackPressure) {
         canWrite = true

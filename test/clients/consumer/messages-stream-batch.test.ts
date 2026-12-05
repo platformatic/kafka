@@ -17,6 +17,7 @@ import {
   MessagesStreamFallbackModes,
   MessagesStreamModes,
   noopCallback,
+  ResponseError,
   UserError,
   type CommitOptions,
   type ConsumeOptions,
@@ -29,7 +30,7 @@ import {
   type RecordsBatch,
   TimestampTypes
 } from '../../../src/index.ts'
-import { kGetFetchNode } from '../../../src/symbols.ts'
+import { kForgetRevokedPartitions, kGetFetchNode } from '../../../src/symbols.ts'
 import { createConsumer, createProducer, createTopic } from '../../helpers.ts'
 
 const topic = 'test-topic'
@@ -419,6 +420,236 @@ test('diagnostics wrap the batch push and the metrics count individual records',
   const metric = registry.getSingleMetric('kafka_consumed_messages')!
   strictEqual((await metric.get()).values[0].value, 3)
 })
+
+test('backoff expiry waits for pending hooks before refetching healthy partitions', { timeout: 5000 }, async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 })
+  const fake = new FakeConsumer()
+  const started = Promise.withResolvers<void>()
+  const released = Promise.withResolvers<void>()
+  t.after(() => released.resolve())
+  t.mock.method(fake, 'fetch', (options: TestFetchOptions, callback: Callback<FetchResponse>) => {
+    fake.fetches.push(options)
+    if (fake.fetches.length > 3) {
+      return
+    }
+    const partitions = options.topics.flatMap(topic => topic.partitions).map(({ partition, fetchOffset }) =>
+      partitionResponse(partition, ...(fake.fetches.length > 1 ? [recordBatch(Number(fetchOffset), 1)] : [])))
+    const response: FetchResponse = {
+      throttleTimeMs: 0,
+      errorCode: 0,
+      sessionId: 0,
+      responses: [{ topicId, partitions }]
+    }
+    if (fake.fetches.length === 1) {
+      partitions[0].errorCode = -1
+      queueMicrotask(() => callback(new ResponseError(1, 17, { '/responses/0/partitions/0': [-1, null] }, response)))
+    } else {
+      queueMicrotask(() => callback(null, response))
+    }
+  })
+  const stream = createStream(t, fake, {
+    fetchErrorBackoff: 50,
+    async beforeDeserialization (_data, type, message) {
+      if (message.partition === 1 && type === 'value' && message.value?.toString() === '0') {
+        started.resolve()
+        await released.promise
+      }
+    }
+  })
+  const batches = readBatches(stream, 3)
+  await started.promise
+  t.mock.timers.tick(50)
+  await setImmediate()
+  strictEqual(fake.fetches.length, 2)
+  released.resolve()
+  const received = await batches
+  deepStrictEqual(received.filter(batch => batch.partition === 1).map(batch => batch.firstOffset), [0n, 1n])
+  const retried = fake.fetches[2].topics.flatMap(topic => topic.partitions)
+  deepStrictEqual(retried.map(partition => [partition.partition, partition.fetchOffset]), [[0, 0n], [1, 1n]])
+})
+
+for (const releaseOldHook of [false, true]) {
+  test(`revoked hooks do not block retries or release current hooks (release old: ${releaseOldHook})`, {
+    timeout: 5000
+  }, async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 })
+    const fake = new FakeConsumer()
+    fake.assignments = [{ topic, partitions: [0] }]
+    const started = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+    const released = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+    t.after(() => {
+      for (const gate of released) {
+        gate.resolve()
+      }
+    })
+    t.mock.method(fake, 'fetch', (options: TestFetchOptions, callback: Callback<FetchResponse>) => {
+      fake.fetches.push(options)
+      const request = options.topics[0].partitions[0]
+      const partition = partitionResponse(request.partition, recordBatch(Number(request.fetchOffset), 1))
+      const response: FetchResponse = {
+        throttleTimeMs: 0,
+        errorCode: 0,
+        sessionId: 0,
+        responses: [{ topicId, partitions: [partition] }]
+      }
+      if (fake.fetches.length === 2) {
+        partition.errorCode = -1
+        queueMicrotask(() => callback(new ResponseError(1, 17, { '/responses/0/partitions/0': [-1, null] }, response)))
+      } else if (fake.fetches.length <= 3) {
+        queueMicrotask(() => callback(null, response))
+      }
+    })
+    const stream = createStream(t, fake, {
+      mode: MessagesStreamModes.COMMITTED,
+      fallbackMode: MessagesStreamFallbackModes.EARLIEST,
+      fetchErrorBackoff: 50,
+      async beforeDeserialization (_data, type, message) {
+        if (type === 'value') {
+          started[message.partition].resolve()
+          await released[message.partition].promise
+        }
+      }
+    })
+    const received = once(stream, 'data')
+    await started[0].promise
+
+    // The old response is invalidated, but its hook deliberately remains unresolved.
+    fake.assignments = []
+    stream[kForgetRevokedPartitions]()
+    fake.assignments = [{ topic, partitions: [1] }]
+    fake.generationId++
+    const failed = once(stream, 'partitionError')
+    fake.emit('consumer:group:join')
+    await failed
+    await setImmediate()
+    t.mock.timers.tick(50)
+    await started[1].promise
+    strictEqual(fake.fetches.length, 3)
+
+    // A stale completion must not decrement the current generation's hook count.
+    if (releaseOldHook) {
+      released[0].resolve()
+      await setImmediate()
+      strictEqual(fake.fetches.length, 3)
+    }
+
+    released[1].resolve()
+    const [batch] = await received
+    strictEqual(batch.partition, 1)
+    strictEqual(batch.firstOffset, 0n)
+    await setImmediate()
+    strictEqual(fake.fetches[3].topics[0].partitions[0].fetchOffset, 1n)
+  })
+}
+
+test('partitionError listeners are typed and destruction stops reporting and scheduling retries', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const fake = new FakeConsumer()
+  t.mock.method(fake, 'fetch', (options: TestFetchOptions, callback: Callback<FetchResponse>) => {
+    fake.fetches.push(options)
+    const partitions = [0, 1].map(index => ({ ...partitionResponse(index), errorCode: -1 }))
+    const response: FetchResponse = {
+      throttleTimeMs: 0,
+      errorCode: 0,
+      sessionId: 0,
+      responses: [{ topicId, partitions }]
+    }
+    queueMicrotask(() => callback(new ResponseError(1, 17, { '/responses/0/partitions/0': [-1, null] }, response)))
+  })
+  const stream = createStream(t, fake, { fetchErrorBackoff: 50 })
+  let events = 0
+  const listener = (error: { topic: string; partition: number; offset: bigint }) => {
+    strictEqual(error.topic, topic)
+    strictEqual(error.partition, 0)
+    strictEqual(error.offset, 0n)
+    events++
+  }
+  stream.addListener('partitionError', listener)
+  stream.once('partitionError', listener)
+  stream.prependListener('partitionError', listener)
+  stream.prependOnceListener('partitionError', listener)
+  stream.on('partitionError', error => {
+    const offset: bigint = error.offset
+    strictEqual(offset, 0n)
+    stream.destroy()
+  })
+  const closed = once(stream, 'close')
+  stream.resume()
+  await closed
+  strictEqual(events, 4)
+  t.mock.timers.tick(100)
+  await setImmediate()
+  strictEqual(fake.fetches.length, 1)
+})
+
+test('all failed partitions resume at the same offset when backoff expires', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 })
+  const fake = new FakeConsumer()
+  fake.assignments = [{ topic, partitions: [0] }]
+  t.mock.method(fake, 'fetch', (options: TestFetchOptions, callback: Callback<FetchResponse>) => {
+    fake.fetches.push(options)
+    const partition = partitionResponse(0, recordBatch(0, 1))
+    const response: FetchResponse = {
+      throttleTimeMs: 0,
+      errorCode: 0,
+      sessionId: 0,
+      responses: [{ topicId, partitions: [partition] }]
+    }
+    if (fake.fetches.length === 1) {
+      partition.errorCode = -1
+      queueMicrotask(() => callback(new ResponseError(1, 17, { '/responses/0/partitions/0': [-1, null] }, response)))
+    } else {
+      queueMicrotask(() => callback(null, response))
+    }
+  })
+  const stream = createStream(t, fake, { fetchErrorBackoff: 50, maxFetches: 2 })
+  const failure = once(stream, 'partitionError')
+  const received = once(stream, 'data')
+  await failure
+  await setImmediate()
+  strictEqual(fake.fetches.length, 1)
+  t.mock.timers.tick(49)
+  await setImmediate()
+  strictEqual(fake.fetches.length, 1)
+  t.mock.timers.tick(1)
+  await received
+  strictEqual(fake.fetches.length, 2)
+  strictEqual(fake.fetches[1].topics[0].partitions[0].fetchOffset, 0n)
+})
+
+for (const backoff of [0, 50, 500]) {
+  test(`partition errors preserve healthy records and retry after ${backoff} ms`, async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 })
+    const fake = new FakeConsumer()
+    const failed = partitionResponse(0)
+    failed.errorCode = -1
+    fake.responses.push([failed, partitionResponse(1, recordBatch(0, 1))])
+    const fetch = fake.fetch.bind(fake)
+    t.mock.method(fake, 'fetch', (options: TestFetchOptions, callback: Callback<FetchResponse>) => {
+      fetch(options, (_error, response) => {
+        if (response!.responses[0].partitions.includes(failed)) {
+          callback(new ResponseError(1, 17, { '/responses/0/partitions/0': [-1, null] }, response!))
+        } else {
+          callback(null, response!)
+        }
+      })
+    })
+    const stream = createStream(t, fake, { fetchErrorBackoff: backoff })
+    const error = once(stream, 'partitionError')
+    const healthy = once(stream, 'data')
+    await error
+    const [batch] = await healthy
+    strictEqual(batch.partition, 1)
+    strictEqual(stream.offsetsToFetch.get(`${topic}:0`), 0n)
+    await setImmediate()
+    const requested = fake.fetches[1].topics.flatMap(topic => topic.partitions)
+    deepStrictEqual(requested.map(partition => partition.partition), backoff ? [1] : [0, 1])
+    stream.pause()
+    t.mock.timers.tick(backoff || 1)
+    await setImmediate()
+    strictEqual(stream.destroyed, false)
+  })
+}
 
 test('the before-deserialization hook enriches batch messages and toJSON converts offsets', async t => {
   const fake = new FakeConsumer()

@@ -1,11 +1,18 @@
 import { type FetchRequestTopic } from '../../apis/consumer/fetch-v17.ts'
 import { type Callback } from '../../apis/definitions.ts'
+import type { ProtocolError } from '../../errors.ts'
 import { type GroupProtocols } from '../../apis/enumerations.ts'
 import { type ConnectionPool } from '../../network/connection-pool.ts'
 import { type KafkaRecord, type Message, type MessageJSON } from '../../protocol/records.ts'
 import { type SchemaRegistry } from '../../registries/abstract.ts'
 import { type BaseOptions, type ClusterMetadata, type TopicWithPartitionAndOffset } from '../base/types.ts'
 import { type BeforeDeserializationHook, type BeforeHookPayloadType, type Deserializers } from '../serde.ts'
+
+export interface PartitionFetchError extends ProtocolError {
+  topic: string
+  partition: number
+  offset: bigint
+}
 
 export interface GroupProtocolSubscription {
   name: string
@@ -182,6 +189,7 @@ export interface ConsumeBaseOptions<Key, Value, HeaderKey, HeaderValue> {
   maxBytes?: number
   maxBytesPerPartition?: number
   maxWaitTime?: number
+  fetchErrorBackoff?: number
   isolationLevel?: number
   deserializers?: Partial<Deserializers<Key, Value, HeaderKey, HeaderValue>>
   highWaterMark?: number

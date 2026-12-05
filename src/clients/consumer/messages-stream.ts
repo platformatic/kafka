@@ -15,7 +15,7 @@ import {
   type DiagnosticContext
 } from '../../diagnostic.ts'
 import type { GenericError } from '../../errors.ts'
-import { findErrorBy, protocolErrors, UserError } from '../../errors.ts'
+import { findErrorBy, ProtocolError, protocolErrors, UserError } from '../../errors.ts'
 import type { ConnectionPool, ConnectionPoolEventPayload } from '../../network/connection-pool.ts'
 import {
   IS_CONTROL,
@@ -61,9 +61,10 @@ import {
   type MessageDeserializationError,
   type MessagesBatch,
   type MessagesBatchJSON,
-  type Offsets
+  type Offsets,
+  type PartitionFetchError
 } from './types.ts'
-import { partitionKey } from './utils.ts'
+import { partitionKey, recoverableFetchResponse } from './utils.ts'
 
 // Don't move this function as being in the same file will enable V8 to remove.
 // For futher info, ask Matteo.
@@ -149,6 +150,9 @@ export class MessagesStream<
   #partitionsEpochs: Map<string, number>
   #inflightNodes: Map<number, { startedAt: number }>
   #residuals: FetchResidual[]
+  #partitionBackoffs: Map<string, NodeJS.Timeout>
+  #pendingDeserializations: number
+  #backoffFetchPending: boolean
   #keyDeserializer: DeserializerWithHeaders<Key, HeaderKey, HeaderValue>
   #valueDeserializer: DeserializerWithHeaders<Value, HeaderKey, HeaderValue>
   #headerKeyDeserializer: Deserializer<HeaderKey>
@@ -261,6 +265,9 @@ export class MessagesStream<
     this.#topics = structuredClone(options.topics)
     this.#inflightNodes = new Map()
     this.#residuals = []
+    this.#partitionBackoffs = new Map()
+    this.#pendingDeserializations = 0
+    this.#backoffFetchPending = false
     this.#keyDeserializer =
       deserializers?.key ?? (noopDeserializer as DeserializerWithHeaders<Key, HeaderKey, HeaderValue>)
     this.#valueDeserializer =
@@ -530,6 +537,7 @@ export class MessagesStream<
   */
   addListener (event: 'autocommit', listener: (err: Error, offsets: CommitOptionsPartition[]) => void): this
   addListener (event: 'fetch', listener: () => void): this
+  addListener (event: 'partitionError', listener: (error: PartitionFetchError) => void): this
   addListener (event: 'offsets', listener: () => void): this
   addListener (event: 'data', listener: (item: Item) => void): this
   addListener (event: 'close', listener: () => void): this
@@ -545,6 +553,7 @@ export class MessagesStream<
 
   on (event: 'autocommit', listener: (err: Error, offsets: CommitOptionsPartition[]) => void): this
   on (event: 'fetch', listener: () => void): this
+  on (event: 'partitionError', listener: (error: PartitionFetchError) => void): this
   on (event: 'offsets', listener: () => void): this
   on (event: 'data', listener: (item: Item) => void): this
   on (event: 'close', listener: () => void): this
@@ -560,6 +569,7 @@ export class MessagesStream<
 
   once (event: 'autocommit', listener: (err: Error, offsets: CommitOptionsPartition[]) => void): this
   once (event: 'fetch', listener: () => void): this
+  once (event: 'partitionError', listener: (error: PartitionFetchError) => void): this
   once (event: 'offsets', listener: () => void): this
   once (event: 'data', listener: (item: Item) => void): this
   once (event: 'close', listener: () => void): this
@@ -575,6 +585,7 @@ export class MessagesStream<
 
   prependListener (event: 'autocommit', listener: (err: Error, offsets: CommitOptionsPartition[]) => void): this
   prependListener (event: 'fetch', listener: () => void): this
+  prependListener (event: 'partitionError', listener: (error: PartitionFetchError) => void): this
   prependListener (event: 'offsets', listener: () => void): this
   prependListener (event: 'data', listener: (item: Item) => void): this
   prependListener (event: 'close', listener: () => void): this
@@ -590,6 +601,7 @@ export class MessagesStream<
 
   prependOnceListener (event: 'autocommit', listener: (err: Error, offsets: CommitOptionsPartition[]) => void): this
   prependOnceListener (event: 'fetch', listener: () => void): this
+  prependOnceListener (event: 'partitionError', listener: (error: PartitionFetchError) => void): this
   prependOnceListener (event: 'offsets', listener: () => void): this
   prependOnceListener (event: 'data', listener: (item: Item) => void): this
   prependOnceListener (event: 'close', listener: () => void): this
@@ -624,6 +636,12 @@ export class MessagesStream<
 
   _destroy (error: Error | null, callback: (error?: Error | null) => void): void {
     this.#residuals = []
+
+    for (const timer of this.#partitionBackoffs.values()) {
+      clearTimeout(timer)
+    }
+    this.#partitionBackoffs.clear()
+    this.#backoffFetchPending = false
 
     if (this.#autocommitInterval) {
       clearInterval(this.#autocommitInterval)
@@ -741,7 +759,11 @@ export class MessagesStream<
           const targetNode = this.#consumer[kGetFetchNode](metadata!, topic, partition, now)
           const key = partitionKey(topic, partition)
 
-          if (this.#inflightNodes.has(targetNode) || this.#consumer[kRevokingPartitions]?.has(key)) {
+          if (
+            this.#inflightNodes.has(targetNode) ||
+            this.#consumer[kRevokingPartitions]?.has(key) ||
+            this.#partitionBackoffs.has(key)
+          ) {
             continue
           }
 
@@ -811,6 +833,12 @@ export class MessagesStream<
               process.nextTick(() => this.#fetch())
             }
             return
+          }
+
+          const partialResponse = recoverableFetchResponse(error)
+          if (partialResponse) {
+            response = partialResponse
+            error = null
           }
 
           if (error) {
@@ -1028,12 +1056,39 @@ export class MessagesStream<
     for (const topicResponse of response.responses) {
       const topic = topicIds.get(topicResponse.topicId)!
 
-      for (const { records: recordsBatches, partitionIndex: partition } of topicResponse.partitions) {
+      for (const partitionResponse of topicResponse.partitions) {
+        const { records: recordsBatches, partitionIndex: partition } = partitionResponse
         const key = partitionKey(topic, partition)
 
         // The broker can return partitions which were not requested when they linger
         // in an incremental fetch session - their data is stale and must not rewind offsets
         if (!requestedOffsets.has(key) || this.#consumer[kRevokingPartitions]?.has(key)) {
+          continue
+        }
+
+        if (partitionResponse.errorCode === -1) {
+          // Remove the failed partition from this delivery so backpressure cannot report it twice.
+          const offset = requestedOffsets.get(key)!
+          requestedOffsets.delete(key)
+
+          const backoff = this.#options.fetchErrorBackoff ?? defaultConsumerOptions.fetchErrorBackoff
+          if (backoff > 0 && !this.#partitionBackoffs.has(key)) {
+            const timer = setTimeout(() => {
+              this.#partitionBackoffs.delete(key)
+              // A retry wakeup must not refetch offsets still being processed by asynchronous hooks.
+              if (this.#pendingDeserializations > 0) {
+                this.#backoffFetchPending = true
+              } else {
+                this[kResumeFetch]()
+              }
+            }, backoff)
+            this.#partitionBackoffs.set(key, timer)
+          }
+
+          this.emit('partitionError', new ProtocolError(-1, null, { topic, partition, offset }))
+          if (this.#closed || this.destroyed) {
+            return false
+          }
           continue
         }
 
@@ -1746,6 +1801,8 @@ export class MessagesStream<
 
     // Invalidate outstanding fetches immediately, not only after restoration completes.
     this.#offsetsEpoch++
+    this.#pendingDeserializations = 0
+    this.#backoffFetchPending = false
     this.#refreshOffsetsDestroyOnError ||= destroyOnError
 
     /* c8 ignore next 4 - Hard to test */
@@ -1800,6 +1857,8 @@ export class MessagesStream<
       // response would write back the position of the revoked partition.
       // Partitions which are still assigned are fetched again from their current position.
       this.#offsetsEpoch++
+      this.#pendingDeserializations = 0
+      this.#backoffFetchPending = false
     }
   }
 
@@ -1820,6 +1879,8 @@ export class MessagesStream<
     let forgotten = false
     for (const key of this.#assignedPartitions) {
       if (!assigned.has(key)) {
+        clearTimeout(this.#partitionBackoffs.get(key))
+        this.#partitionBackoffs.delete(key)
         forgotten = true
 
         // Other modes keep their positions, but their outstanding responses must still be invalidated.
@@ -1975,7 +2036,7 @@ export class MessagesStream<
     for (const topicResponse of response.responses) {
       const topic = topicIds.get(topicResponse.topicId)!
 
-      for (const { records: recordsBatches, partitionIndex: partition } of topicResponse.partitions) {
+      for (const { records: recordsBatches, partitionIndex: partition, errorCode } of topicResponse.partitions) {
         // The broker can return partitions which were not requested when they linger
         // in an incremental fetch session - do not run hooks on their stale records
         if (!requestedOffsets.has(partitionKey(topic, partition))) {
@@ -1983,7 +2044,7 @@ export class MessagesStream<
         }
 
         /* c8 ignore next 3 - Hard to test */
-        if (!recordsBatches) {
+        if (errorCode !== 0 || !recordsBatches) {
           continue
         }
 
@@ -2015,6 +2076,7 @@ export class MessagesStream<
       return
     }
 
+    this.#pendingDeserializations++
     runAsyncSeries(
       (request, cb) => {
         const [data, type, message] = request
@@ -2044,16 +2106,27 @@ export class MessagesStream<
       requests,
       0,
       error => {
-        if (offsetsEpoch !== this.#offsetsEpoch || this.#maxFetchesReached()) {
-          return
-        }
+        try {
+          if (offsetsEpoch !== this.#offsetsEpoch || this.#maxFetchesReached()) {
+            return
+          }
 
-        if (error) {
-          this.destroy(error)
-          return
-        }
+          if (error) {
+            this.destroy(error)
+            return
+          }
 
-        this.#deliver(metadata, topicIds, response, requestedOffsets, offsetsEpoch)
+          this.#deliver(metadata, topicIds, response, requestedOffsets, offsetsEpoch)
+        } finally {
+          // Invalidated hooks must not alter the current assignment's count or retry wakeup.
+          if (offsetsEpoch === this.#offsetsEpoch) {
+            this.#pendingDeserializations--
+            if (this.#pendingDeserializations === 0 && this.#backoffFetchPending) {
+              this.#backoffFetchPending = false
+              this[kResumeFetch]()
+            }
+          }
+        }
       }
     )
   }

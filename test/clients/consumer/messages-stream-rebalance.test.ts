@@ -149,14 +149,14 @@ function createConsumerMock (
       _minBytes: number,
       _maxBytes: number,
       _isolationLevel: number,
-      _sessionId: number,
-      _sessionEpoch: number,
+      sessionId: number,
+      sessionEpoch: number,
       topics: FetchRequestTopic[],
       _forgottenTopicsData: unknown[],
       _rackId: string,
       callback: CallbackWithPromise<FetchResponse>
     ) => {
-      fetch({ node: connection.instanceId, topics }, callback)
+      fetch({ node: connection.instanceId, topics, sessionId, sessionEpoch }, callback)
     }
 
     callback(null, api)
@@ -309,6 +309,54 @@ for (const isolationLevel of [FetchIsolationLevels.READ_COMMITTED, FetchIsolatio
     strictEqual(response.responses[0].partitions[1].records![0].records.length, 1)
   })
 }
+
+test('partial fetch errors preserve session epochs and filter aborted records', async t => {
+  const consumer = createConsumerMock(t, (options, callback) => {
+    const response = createFetchResponse(-1)
+    response.sessionId = 42
+    const partition = response.responses[0].partitions[0]
+    partition.abortedTransactions = [{ producerId: 5n, firstOffset: 0n }]
+    partition.records = [transactionalBatch(0n), abortMarker(1n)]
+    response.responses[0].partitions.push({
+      ...partition, partitionIndex: 1, errorCode: -1, records: []
+    })
+    if (options.sessionId === 42) {
+      strictEqual(options.sessionEpoch, 1)
+    } else {
+      strictEqual(options.sessionId, 0)
+    }
+    callback(new ResponseError(1, 17, { '/responses/0/partitions/1': [-1, null] }, response))
+  })
+  const pool = consumer[kCreateConnectionPool]()
+  t.after(() => pool.close())
+  mockConnectionPoolGet(pool, () => true, null, null, (_original, _broker, callback) => {
+    callback(null, { instanceId: 1, send () {} } as any)
+    return true
+  })
+  for (let i = 0; i < 2; i++) {
+    await new Promise<void>((resolve, reject) => {
+      consumer.fetch({
+        node: 1,
+        connectionPool: pool,
+        isolationLevel: FetchIsolationLevels.READ_COMMITTED,
+        topics: [{
+          topicId,
+          partitions: [
+            { partition: 0, fetchOffset: 0n, currentLeaderEpoch: -1, lastFetchedEpoch: -1, partitionMaxBytes: 1024 }
+          ]
+        }]
+      }, (error, response) => {
+        try {
+          strictEqual(error instanceof ResponseError, true)
+          strictEqual(response!.responses[0].partitions[0].records![0].records.length, 0)
+          resolve()
+        } catch (error) {
+          reject(error)
+        }
+      })
+    })
+  }
+})
 
 for (const records of [undefined, []]) {
   test(`should invalidate cached leader epochs after fenced fetches with ${records ? 'empty' : 'absent'} records`, async t => {

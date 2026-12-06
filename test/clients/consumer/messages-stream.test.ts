@@ -1047,6 +1047,10 @@ test('should consume messages from committed transaction, filtering out control 
     }
   })
 
+  // The stream starts from the last stable offset, which it only lists after consume() has returned.
+  // Producing before that would make it start after the first transaction.
+  await once(stream, 'offsets')
+
   // Create a first transaction and commit it
   const t1 = await producer.beginTransaction()
   for (let j = 0; j < 3; j++) {

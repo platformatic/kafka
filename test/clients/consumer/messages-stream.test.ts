@@ -971,6 +971,34 @@ test('commitLinger should commit the waiting messages when the consumer is close
   )
 })
 
+test('commitLinger should not retry the waiting commits when their flush on close fails', { timeout: 10_000 }, async t => {
+  const groupId = createTestGroupId()
+  const topic = await createTopic(t, true)
+
+  await produceTestMessages(t, topic)
+
+  const { consumer, messages } = await consumeMessages(t, groupId, topic, {
+    mode: MessagesStreamModes.EARLIEST,
+    autocommit: false,
+    commitLinger: 600_000
+  })
+
+  strictEqual(messages.length, 3)
+
+  // A transient error, like a coordinator which is not available
+  let attempts = 0
+  consumer.commit = ((_options: CommitOptions, callback: CallbackWithPromise<void>) => {
+    attempts++
+    setImmediate(() => callback(new ProtocolError('NOT_COORDINATOR', null, {}, {})))
+  }) as typeof consumer.commit
+
+  const rejected = rejects(messages[2].commit() as Promise<void>, (error: Error) => error instanceof ProtocolError)
+  await consumer.close(true)
+  await rejected
+
+  strictEqual(attempts, 1)
+})
+
 test('commitLinger should not destroy the stream when the waiting commits fail with a rejoin-required error on a flush', async t => {
   const groupId = createTestGroupId()
   const topic = await createTopic(t, true)

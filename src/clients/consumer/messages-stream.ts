@@ -1728,8 +1728,9 @@ export class MessagesStream<
 
   // Sends the commits waiting for commitLinger at once, before the stream or the consumer is closed and before an
   // eager rejoin, as they would have been sent already without the linger. The caller is closing or rejoining, so a
-  // rejoin-required error does not destroy the stream.
-  [kFlushLingeringCommits] (callback: Callback<void>): void {
+  // rejoin-required error does not destroy the stream. With dropOnError, the offsets whose commit failed are not
+  // tried again: their promises have already been rejected.
+  [kFlushLingeringCommits] (callback: Callback<void>, dropOnError: boolean = false): void {
     if (this.#commitLingerTimeout) {
       clearTimeout(this.#commitLingerTimeout)
       this.#commitLingerTimeout = null
@@ -1743,6 +1744,16 @@ export class MessagesStream<
     this.#flushingLingeringCommits = true
     this[kAutocommit](error => {
       this.#flushingLingeringCommits = false
+
+      if (error && dropOnError) {
+        // The commits made during the flush still wait for theirs
+        for (const key of this.#offsetsToCommit.keys()) {
+          if (!this.#commitWaiters.has(key)) {
+            this.#offsetsToCommit.delete(key)
+          }
+        }
+      }
+
       callback(error)
     })
   }

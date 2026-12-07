@@ -353,13 +353,14 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       return callback[kCallbackPromise]
     }
 
-    // Send the commits waiting for commitLinger while the consumer can still send them
+    // Send the commits waiting for commitLinger while the consumer can still send them. They are sent once: if that
+    // fails, their promises are rejected and the offsets are dropped, so that closing goes on.
     const lingering = this.#streamsWithLingeringCommits()
     if (lingering.length > 0) {
       runConcurrentCallbacks(
         'Sending the commits waiting for commitLinger failed.',
         lingering,
-        (stream, concurrentCallback) => stream[kFlushLingeringCommits](concurrentCallback),
+        (stream, concurrentCallback) => stream[kFlushLingeringCommits](concurrentCallback, true),
         () => this.close(force as boolean, callback!)
       )
       return callback[kCallbackPromise]

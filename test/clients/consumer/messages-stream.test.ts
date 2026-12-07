@@ -40,6 +40,7 @@ import {
   TimestampTypes,
   UserError
 } from '../../../src/index.ts'
+import { kFlushLingeringCommits, kHasLingeringCommits } from '../../../src/symbols.ts'
 import {
   createAdmin,
   createCreationChannelVerifier,
@@ -940,6 +941,68 @@ test('commitLinger should commit the waiting messages when the stream is destroy
 
   const offsets = await consumer.listCommittedOffsets({ topics: [{ topic, partitions: [0] }] })
   deepStrictEqual(offsets.get(topic), [3n])
+})
+
+test('commitLinger should commit the waiting messages when the consumer is closed with force', async t => {
+  const groupId = createTestGroupId()
+  const topic = await createTopic(t, true)
+
+  await produceTestMessages(t, topic)
+
+  const { consumer, messages } = await consumeMessages(t, groupId, topic, {
+    mode: MessagesStreamModes.EARLIEST,
+    autocommit: false,
+    commitLinger: 600_000
+  })
+
+  strictEqual(messages.length, 3)
+
+  const commit = messages[2].commit()
+  await consumer.close(true)
+  await commit
+
+  const admin = createAdmin(t)
+  const [group] = await admin.listConsumerGroupOffsets({ groups: [groupId] })
+  deepStrictEqual(
+    group.topics
+      .find(({ name }) => name === topic)
+      ?.partitions.map(({ partitionIndex, committedOffset }) => [partitionIndex, committedOffset]),
+    [[0, 3n]]
+  )
+})
+
+test('commitLinger should not destroy the stream when the waiting commits fail with a rejoin-required error on a flush', async t => {
+  const groupId = createTestGroupId()
+  const topic = await createTopic(t, true)
+
+  await produceTestMessages(t, topic)
+
+  const { consumer, stream, messages } = await consumeMessages(t, groupId, topic, {
+    mode: MessagesStreamModes.EARLIEST,
+    autocommit: false,
+    commitLinger: 600_000
+  })
+
+  strictEqual(messages.length, 3)
+
+  const originalCommit = consumer.commit.bind(consumer)
+  consumer.commit = ((_options: CommitOptions, callback: CallbackWithPromise<void>) => {
+    callback(new ProtocolError('ILLEGAL_GENERATION', null, {}, {}))
+  }) as typeof consumer.commit
+
+  const commit = messages[2].commit() as Promise<void>
+  strictEqual(stream[kHasLingeringCommits](), true)
+
+  // As before an eager rejoin, which recovers the membership
+  const { promise, resolve } = Promise.withResolvers<Error | null>()
+  stream[kFlushLingeringCommits](resolve)
+  ok((await promise) instanceof ProtocolError)
+  await rejects(commit, (error: Error) => error instanceof ProtocolError)
+
+  strictEqual(stream.destroyed, false)
+  strictEqual(stream[kHasLingeringCommits](), false)
+
+  consumer.commit = originalCommit
 })
 
 test('should expose the record batch leader epoch for manual batched commits', async t => {

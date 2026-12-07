@@ -1595,16 +1595,18 @@ test('consume should validate the supplied options', async t => {
       strictEqual(error.message.includes('maxBytesPerPartition'), true)
     }
 
-    // Test with invalid commitLinger value
-    try {
-      await consumer.consume({
-        topics: [],
-        commitLinger: -1
-      })
-      throw new Error('Expected error not thrown')
-    } catch (error) {
-      strictEqual(error instanceof UserError, true)
-      strictEqual(error.message.includes('commitLinger'), true)
+    // Test with invalid commitLinger values. A timeout above 2147483647 ms would fire at once.
+    for (const commitLinger of [-1, 2147483648]) {
+      try {
+        await consumer.consume({
+          topics: [],
+          commitLinger
+        })
+        throw new Error('Expected error not thrown')
+      } catch (error) {
+        strictEqual(error instanceof UserError, true)
+        strictEqual(error.message.includes('commitLinger'), true)
+      }
     }
 
     try {
@@ -6231,13 +6233,14 @@ for (const { rebalance, groupOptions, streamOptions, testOptions } of [
     groupOptions: { groupProtocol: 'consumer' as const },
     testOptions: skipConsumerGroupProtocol
   },
+  { rebalance: 'eager', groupOptions: {} },
   {
-    rebalance: 'eager',
+    rebalance: 'eager with waitForPendingCommitsOnRebalance',
     groupOptions: {},
     streamOptions: { waitForPendingCommitsOnRebalance: true }
   }
 ]) {
-  test(`commitLinger should commit the waiting messages before a ${rebalance} rebalance revokes partitions`, testOptions ?? {}, async t => {
+  test(`commitLinger should commit the waiting messages before partitions are revoked (${rebalance})`, testOptions ?? {}, async t => {
     const topic = await createTopic(t, true, 4)
     const groupId = createGroupId()
     const baseStreamOptions = {

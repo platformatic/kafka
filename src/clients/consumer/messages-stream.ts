@@ -30,7 +30,9 @@ import { runAsyncSeries } from '../../registries/abstract.ts'
 import {
   kAutocommit,
   kDeserializationError,
+  kFlushLingeringCommits,
   kForgetRevokedPartitions,
+  kHasLingeringCommits,
   kGetFetchNode,
   kInstance,
   kPendingCommitTargets,
@@ -288,6 +290,7 @@ export class MessagesStream<
   #keepPositionsOnRebalance: boolean
   #commitLinger: number
   #commitLingerTimeout: NodeJS.Timeout | null
+  #flushingLingeringCommits: boolean
   #autocommitInterval: NodeJS.Timeout | null
   #autocommitInflight: boolean
   #closed: boolean
@@ -411,6 +414,7 @@ export class MessagesStream<
     this.#keepPositionsOnRebalance = !!keepPositionsOnRebalance
     this.#commitLinger = commitLinger ?? 0
     this.#commitLingerTimeout = null
+    this.#flushingLingeringCommits = false
     this.#messageCommitter = this.#commit.bind(this)
     this.#autocommitInflight = false
     this.#closed = false
@@ -783,13 +787,8 @@ export class MessagesStream<
       clearInterval(this.#autocommitInterval)
     }
 
-    // The commits waiting for commitLinger are sent now. The callback sends them even if the consumer
-    // is leaving the group, so that their promises settle.
-    if (this.#commitLingerTimeout) {
-      clearTimeout(this.#commitLingerTimeout)
-      this.#commitLingerTimeout = null
-      this[kAutocommit](noopCallback)
-    }
+    // The commits waiting for commitLinger are sent now, so that their promises settle
+    this[kFlushLingeringCommits](noopCallback)
 
     this.#consumer.removeListener('consumer:group:join', this.#onConsumerGroupJoin)
     this.#consumer.removeListener('client:broker:disconnect', this.#onBrokerDisconnect)
@@ -1723,6 +1722,31 @@ export class MessagesStream<
     }, this.#commitLinger)
   }
 
+  [kHasLingeringCommits] (): boolean {
+    return this.#commitLinger > 0 && this.#offsetsToCommit.size > 0
+  }
+
+  // Sends the commits waiting for commitLinger at once, before the stream or the consumer is closed and before an
+  // eager rejoin, as they would have been sent already without the linger. The caller is closing or rejoining, so a
+  // rejoin-required error does not destroy the stream.
+  [kFlushLingeringCommits] (callback: Callback<void>): void {
+    if (this.#commitLingerTimeout) {
+      clearTimeout(this.#commitLingerTimeout)
+      this.#commitLingerTimeout = null
+    }
+
+    if (!this[kHasLingeringCommits]()) {
+      callback(null)
+      return
+    }
+
+    this.#flushingLingeringCommits = true
+    this[kAutocommit](error => {
+      this.#flushingLingeringCommits = false
+      callback(error)
+    })
+  }
+
   // Settles every waiter whose requested offset is covered by a commit that just landed for
   // its partition (offset is the monotonic max merged from possibly several manual commits, so
   // it covers every waiter queued before this flush's snapshot was taken). A waiter added after
@@ -1825,6 +1849,12 @@ export class MessagesStream<
             }
           }
           this.#commitWaiters.clear()
+          if (this.#flushingLingeringCommits) {
+            this.#offsetsToCommit.clear()
+            callback?.(error)
+            return
+          }
+
           if (this[kPendingCommitTargets] && this.#consumer[kRevokingPartitions]) {
             // The outer rebalance is recovering membership. Do not replay rejected commits after it.
             this.#offsetsToCommit.clear()

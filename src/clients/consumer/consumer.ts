@@ -470,6 +470,9 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     if (this[kOptions].keepPositionsOnRebalance) {
       options.keepPositionsOnRebalance ??= true
     }
+    if (this[kOptions].commitLinger) {
+      options.commitLinger ??= this[kOptions].commitLinger
+    }
     options.maxBytes ??= this[kOptions].maxBytes!
     options.fetchErrorBackoff ??= this[kOptions].fetchErrorBackoff
     // A partition can never be granted more than the limit of the whole response

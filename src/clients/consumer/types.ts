@@ -185,6 +185,7 @@ export interface ConsumeBaseOptions<Key, Value, HeaderKey, HeaderValue> {
   autocommit?: boolean | number
   waitForPendingCommitsOnRebalance?: boolean
   keepPositionsOnRebalance?: boolean
+  commitLinger?: number
   minBytes?: number
   maxBytes?: number
   maxBytesPerPartition?: number

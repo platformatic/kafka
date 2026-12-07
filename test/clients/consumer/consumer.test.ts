@@ -1595,6 +1595,18 @@ test('consume should validate the supplied options', async t => {
       strictEqual(error.message.includes('maxBytesPerPartition'), true)
     }
 
+    // Test with invalid commitLinger value
+    try {
+      await consumer.consume({
+        topics: [],
+        commitLinger: -1
+      })
+      throw new Error('Expected error not thrown')
+    } catch (error) {
+      strictEqual(error instanceof UserError, true)
+      strictEqual(error.message.includes('commitLinger'), true)
+    }
+
     try {
       const registry = new ConfluentSchemaRegistry({ url: '' })
 
@@ -6211,6 +6223,66 @@ test('keepPositionsOnRebalance should not deliver again the records of the parti
 
   await stream1.close()
 })
+
+for (const { rebalance, groupOptions, streamOptions } of [
+  { rebalance: 'cooperative', groupOptions: { protocols: [{ name: COOPERATIVE_STICKY_ASSIGNOR, version: 3 }] } },
+  { rebalance: 'consumer protocol', groupOptions: { groupProtocol: 'consumer' as const } },
+  {
+    rebalance: 'eager',
+    groupOptions: {},
+    streamOptions: { waitForPendingCommitsOnRebalance: true }
+  }
+]) {
+  test(`commitLinger should commit the waiting messages before a ${rebalance} rebalance revokes partitions`, async t => {
+    const topic = await createTopic(t, true, 4)
+    const groupId = createGroupId()
+    const baseStreamOptions = {
+      topics: [topic],
+      mode: MessagesStreamModes.COMMITTED,
+      fallbackMode: MessagesStreamFallbackModes.EARLIEST,
+      autocommit: false,
+      maxWaitTime: 500
+    }
+
+    await produceTestMessages({
+      t,
+      messages: Array.from({ length: 8 }, (_, i) => ({ topic, key: `key-${i}`, value: `value-${i}`, partition: i % 4 }))
+    })
+
+    const consumer1 = createConsumer(t, { groupId, ...groupOptions })
+    const consumer2 = createConsumer(t, { groupId, ...groupOptions })
+
+    // The linger is longer than the test, so only the rebalance can send the commits
+    const stream1 = await consumer1.consume({ ...baseStreamOptions, ...streamOptions, commitLinger: 600_000 })
+    const commits: (void | Promise<void>)[] = []
+    stream1.on('data', message => {
+      commits.push(message.commit())
+    })
+
+    await waitFor(() => strictEqual(commits.length, 8), { timeout: 15_000 })
+
+    const stream2 = await consumer2.consume(baseStreamOptions)
+    stream2.on('data', () => {})
+
+    await waitFor(() => strictEqual(consumer2.assignments?.[0]?.partitions.length, 2), { timeout: 15_000 })
+
+    const revoked = consumer2.assignments![0].partitions
+    await waitFor(
+      async () => {
+        const offsets = await consumer1.listCommittedOffsets({ topics: [{ topic, partitions: revoked }] })
+        deepStrictEqual(
+          revoked.map(partition => offsets.get(topic)![partition]),
+          [2n, 2n]
+        )
+      },
+      { timeout: 5_000 }
+    )
+
+    await stream2.close()
+    await stream1.close()
+    await Promise.all(commits)
+  })
+}
 
 for (const cooperative of [false, true]) {
   test(`manual commits during ${cooperative ? 'cooperative' : 'eager'} revocation`, async t => {

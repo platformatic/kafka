@@ -286,6 +286,8 @@ export class MessagesStream<
   #deserializersUseHeaders: boolean
   #autocommitEnabled: boolean
   #keepPositionsOnRebalance: boolean
+  #commitLinger: number
+  #commitLingerTimeout: NodeJS.Timeout | null
   #autocommitInterval: NodeJS.Timeout | null
   #autocommitInflight: boolean
   #closed: boolean
@@ -332,6 +334,7 @@ export class MessagesStream<
       autocommit,
       waitForPendingCommitsOnRebalance,
       keepPositionsOnRebalance,
+      commitLinger,
       mode,
       fallbackMode,
       maxFetches,
@@ -406,6 +409,8 @@ export class MessagesStream<
       !dataOnlyDeserializers.has(this.#keyDeserializer) || !dataOnlyDeserializers.has(this.#valueDeserializer)
     this.#autocommitEnabled = !!options.autocommit
     this.#keepPositionsOnRebalance = !!keepPositionsOnRebalance
+    this.#commitLinger = commitLinger ?? 0
+    this.#commitLingerTimeout = null
     this.#messageCommitter = this.#commit.bind(this)
     this.#autocommitInflight = false
     this.#closed = false
@@ -776,6 +781,14 @@ export class MessagesStream<
 
     if (this.#autocommitInterval) {
       clearInterval(this.#autocommitInterval)
+    }
+
+    // The commits waiting for commitLinger are sent now. The callback sends them even if the consumer
+    // is leaving the group, so that their promises settle.
+    if (this.#commitLingerTimeout) {
+      clearTimeout(this.#commitLingerTimeout)
+      this.#commitLingerTimeout = null
+      this[kAutocommit](noopCallback)
     }
 
     this.#consumer.removeListener('consumer:group:join', this.#onConsumerGroupJoin)
@@ -1688,9 +1701,26 @@ export class MessagesStream<
     }
     waiters.push({ offset, callback: callback! })
 
+    // With commitLinger, the commits made in the meantime are sent in the same request
+    if (this.#commitLinger > 0 && !this.destroyed) {
+      this.#scheduleCommit()
+      return callback[kCallbackPromise]!
+    }
+
     this[kAutocommit]()
 
     return callback[kCallbackPromise]!
+  }
+
+  #scheduleCommit (): void {
+    if (this.#commitLingerTimeout) {
+      return
+    }
+
+    this.#commitLingerTimeout = setTimeout(() => {
+      this.#commitLingerTimeout = null
+      this[kAutocommit]()
+    }, this.#commitLinger)
   }
 
   // Settles every waiter whose requested offset is covered by a commit that just landed for
@@ -1841,6 +1871,11 @@ export class MessagesStream<
       // was not part of the snapshot above, so drive another flush now instead of leaving it
       // stranded until the next autocommit tick.
       if (this.#commitWaiters.size > 0) {
+        if (this.#commitLinger > 0 && !this.destroyed) {
+          this.#scheduleCommit()
+          return
+        }
+
         this[kAutocommit]()
       }
     })

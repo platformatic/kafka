@@ -1412,6 +1412,7 @@ test('consume should return a MessagesStream instance and support diagnostic cha
           deserializers: {},
           highWaterMark: defaultConsumerOptions.highWaterMark,
           maxBytes: defaultConsumerOptions.maxBytes,
+          fetchErrorBackoff: defaultConsumerOptions.fetchErrorBackoff,
           maxBytesPerPartition: defaultMaxBytesPerPartition
         },
         operationId: mockedOperationId
@@ -6128,6 +6129,87 @@ test('cooperative sticky rebalance should keep consuming after a second member j
 
   await stream1.close()
   await stream2.close()
+})
+
+test('keepPositionsOnRebalance should not deliver again the records of the partitions kept through a cooperative rebalance', async t => {
+  const topic = await createTopic(t, true, 4)
+  const groupId = createGroupId()
+  const protocols = [{ name: COOPERATIVE_STICKY_ASSIGNOR, version: 3 }]
+  const streamOptions = {
+    topics: [topic],
+    mode: MessagesStreamModes.COMMITTED,
+    fallbackMode: MessagesStreamFallbackModes.EARLIEST,
+    autocommit: false,
+    maxWaitTime: 500
+  }
+
+  await produceTestMessages({
+    t,
+    messages: Array.from({ length: 40 }, (_, i) => ({
+      topic,
+      key: `key-${i}`,
+      value: `value-${i}`,
+      partition: i % 4
+    }))
+  })
+
+  const consumer1 = createConsumer(t, { groupId, protocols })
+  const consumer2 = createConsumer(t, { groupId, protocols })
+
+  const stream1 = await consumer1.consume({ ...streamOptions, keepPositionsOnRebalance: true })
+
+  // How many times each record reached the first member. Only the first 5 records of each partition are committed.
+  const deliveries = new Map<string, number>()
+  const commits: (void | Promise<void>)[] = []
+  stream1.on('data', message => {
+    const key = `${message.partition}:${message.offset}`
+    deliveries.set(key, (deliveries.get(key) ?? 0) + 1)
+
+    if (message.offset === 4n && deliveries.get(key) === 1) {
+      commits.push(message.commit())
+    }
+  })
+
+  await waitFor(() => strictEqual(deliveries.size, 40), { timeout: 15_000 })
+  await Promise.all(commits)
+
+  // The second member joins, so the first one keeps 2 partitions
+  const stream2 = await consumer2.consume(streamOptions)
+  stream2.on('data', () => {})
+
+  await waitFor(
+    () => {
+      strictEqual(consumer1.assignments?.[0]?.partitions.length, 2)
+      strictEqual(consumer2.assignments?.[0]?.partitions.length, 2)
+    },
+    { timeout: 15_000 }
+  )
+
+  const kept = consumer1.assignments![0].partitions
+  const regained = [0, 1, 2, 3].filter(partition => !kept.includes(partition))
+
+  // The second member leaves, so the first one gets the other 2 partitions back, from their committed offset
+  await stream2.close()
+  await consumer2.close()
+
+  await waitFor(
+    () => {
+      for (const partition of regained) {
+        for (let offset = 5; offset < 10; offset++) {
+          strictEqual(deliveries.get(`${partition}:${offset}`), 2)
+        }
+      }
+    },
+    { timeout: 15_000 }
+  )
+
+  for (const partition of kept) {
+    for (let offset = 0; offset < 10; offset++) {
+      strictEqual(deliveries.get(`${partition}:${offset}`), 1)
+    }
+  }
+
+  await stream1.close()
 })
 
 for (const cooperative of [false, true]) {

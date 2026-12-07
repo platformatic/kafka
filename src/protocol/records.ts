@@ -7,6 +7,7 @@ import {
   compressionsAlgorithms,
   compressionsAlgorithmsByBitmask
 } from './compression.ts'
+import { acquireBuffer, releaseBuffer } from './buffer-pool.ts'
 import { crc32c } from './crc32c.ts'
 import { INT32_SIZE, INT64_SIZE, type NullableString } from './definitions.ts'
 import { type Reader } from './reader.ts'
@@ -533,7 +534,8 @@ function prepareRecordsBatch (
   }
 
   // Second pass: write the records
-  const buffer = Buffer.allocUnsafe(size)
+  // The connection gives the buffer back to the pool once the request has been written
+  const buffer = acquireBuffer(size)
   let position = reserved
 
   for (let i = 0; i < count; i++) {
@@ -618,8 +620,11 @@ function finalizeRecordsBatch (
   let batch = prepared.buffer
 
   if (compressed) {
-    batch = Buffer.allocUnsafe(RECORDS_OFFSET + compressed.length)
+    batch = acquireBuffer(RECORDS_OFFSET + compressed.length)
     batch.set(compressed, RECORDS_OFFSET)
+
+    // The records were only needed to be compressed
+    releaseBuffer(prepared.buffer)
   }
 
   batch.writeBigInt64BE(0n, 0) // FirstOffset is 0

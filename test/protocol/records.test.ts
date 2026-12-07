@@ -16,6 +16,7 @@ import {
   type Message,
   type MessageRecord
 } from '../../src/index.ts'
+import { clearBufferPool, idlePooledBytes, releaseBuffer } from '../../src/protocol/buffer-pool.ts'
 
 test('custom messages and their JSON representation can omit timestampType', () => {
   const message: Message = {
@@ -777,4 +778,54 @@ test('createRecordsBatch preserves timestamps which are far from the first one',
     batch.records.map(record => record.timestampDelta),
     deltas
   )
+})
+
+test('createRecordsBatch should take the buffer of a large batch from the pool', () => {
+  clearBufferPool()
+
+  const messages: MessageRecord[] = []
+  for (let i = 0; i < 20; i++) {
+    messages.push({ topic: 'topic', partition: 0, key: Buffer.from(`key-${i}`), value: Buffer.alloc(1024, i), timestamp: 0n })
+  }
+
+  const batch = createRecordsBatch(messages).buffer
+  const copy = Buffer.from(batch)
+
+  // Nothing is given back until the buffer is released
+  strictEqual(idlePooledBytes(), 0)
+  releaseBuffer(batch)
+  strictEqual(idlePooledBytes(), 32768)
+
+  // The same memory is used again and the batch is encoded in the same way
+  const again = createRecordsBatch(messages).buffer
+  strictEqual(again.buffer, batch.buffer)
+  strictEqual(idlePooledBytes(), 0)
+  deepStrictEqual(again, copy)
+
+  const decoded = readRecordsBatch(Reader.from(again))
+  strictEqual(decoded.records.length, 20)
+  deepStrictEqual(decoded.records[19].value, Buffer.alloc(1024, 19))
+})
+
+test('createRecordsBatch should release the uncompressed records of a compressed batch', async () => {
+  clearBufferPool()
+
+  const messages: MessageRecord[] = []
+  for (let i = 0; i < 20; i++) {
+    messages.push({ topic: 'topic', partition: 0, key: Buffer.from(`key-${i}`), value: Buffer.alloc(1024, i), timestamp: 0n })
+  }
+
+  // The compressed batch is small, so that only the uncompressed records come from the pool
+  const batch = createRecordsBatch(messages, { compression: 'gzip' }).buffer
+  ok(batch.length < 8192)
+  strictEqual(idlePooledBytes(), 32768)
+
+  const asyncBatch = (await createRecordsBatchAsync(messages, { compression: 'gzip' })).buffer
+  strictEqual(idlePooledBytes(), 32768)
+
+  for (const buffer of [batch, asyncBatch]) {
+    const decoded = readRecordsBatch(Reader.from(buffer))
+    strictEqual(decoded.records.length, 20)
+    deepStrictEqual(decoded.records[19].value, Buffer.alloc(1024, 19))
+  }
 })

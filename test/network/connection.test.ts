@@ -39,6 +39,7 @@ import {
   UserError,
   Writer
 } from '../../src/index.ts'
+import { acquireBuffer, clearBufferPool, idlePooledBytes } from '../../src/protocol/buffer-pool.ts'
 import { defaultCrypto, type ScramAlgorithm } from '../../src/protocol/sasl/scram-sha.ts'
 import { createScramUsers } from '../fixtures/create-users.ts'
 import { createAuthenticator, type KerberosCredentials } from '../fixtures/kerberos-authenticator.ts'
@@ -1342,6 +1343,78 @@ test('Connection.send should handle requests with response', async t => {
       }
     )
   })
+})
+
+test('Connection.send should write large chunks without copying them and release the pooled ones', async t => {
+  clearBufferPool()
+
+  const { server, port } = await createServer(t)
+  const connection = new Connection()
+  t.after(() => connection.close())
+
+  const received: Buffer[] = []
+  let receivedLength = 0
+  const { promise: allReceived, resolve: onAllReceived } = Promise.withResolvers<void>()
+
+  const pooled = acquireBuffer(40000).fill(1)
+  const pooledMemory = pooled.buffer
+  const unpooled = Buffer.alloc(20000, 2)
+
+  // Size, apiKey, apiVersion, correlationId and a null clientId, then the payload
+  const expectedLength = 4 + 2 + 2 + 4 + 2 + 4 + pooled.length + 4 + 4 + unpooled.length + 4
+
+  server.on('connection', socket => {
+    socket.on('data', data => {
+      received.push(data)
+      receivedLength += data.length
+
+      if (receivedLength === expectedLength) {
+        onAllReceived()
+      }
+    })
+  })
+
+  await connection.connect('localhost', port)
+
+  function payloadFn () {
+    const writer = Writer.create()
+    writer.appendInt32(42).append(pooled).appendInt32(43).appendInt32(44).append(unpooled).appendInt32(45)
+    writer.context.noResponse = true
+    return writer
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    connection.send(
+      0,
+      0,
+      payloadFn,
+      () => undefined,
+      false,
+      false,
+      err => (err ? reject(err) : resolve())
+    )
+  })
+
+  await allReceived
+
+  const data = Buffer.concat(received)
+  const payload = data.subarray(4 + 2 + 2 + 4 + 2)
+
+  strictEqual(data.readInt32BE(0), expectedLength - 4)
+  strictEqual(payload.readInt32BE(0), 42)
+  ok(payload.subarray(4, 40004).equals(Buffer.alloc(40000, 1)))
+  strictEqual(payload.readInt32BE(40004), 43)
+  strictEqual(payload.readInt32BE(40008), 44)
+  ok(payload.subarray(40012, 60012).equals(Buffer.alloc(20000, 2)))
+  strictEqual(payload.readInt32BE(60012), 45)
+
+  // The pooled buffer can be used again once it has been written
+  for (let i = 0; i < 100 && idlePooledBytes() === 0; i++) {
+    await scheduler.wait(10)
+  }
+
+  strictEqual(idlePooledBytes(), 65536)
+  strictEqual(acquireBuffer(40000).buffer, pooledMemory)
 })
 
 test('Connection.send should time out eventually (custom timeout)', async t => {

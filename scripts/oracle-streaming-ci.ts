@@ -16,20 +16,90 @@ const execute = promisify(execFile)
 type Session = Awaited<ReturnType<typeof loginSession>>
 type RunStatus = { status: string; path: string; head_branch: string; event: string }
 
+const commandTimeout = 60_000
+const serviceErrorCodes = new Set([
+  'CannotParseRequest',
+  'Conflict',
+  'Forbidden',
+  'IncorrectState',
+  'InternalServerError',
+  'InvalidParameter',
+  'LimitExceeded',
+  'MissingParameter',
+  'NotAuthenticated',
+  'NotAuthorizedOrNotFound',
+  'NotFound',
+  'QuotaExceeded',
+  'ServiceUnavailable',
+  'TooManyRequests'
+])
+
+function commandFailure (args: string[], error: unknown): UserError {
+  const [service, scope, resource, action] = args
+  const operation =
+    service === 'streaming' &&
+    scope === 'admin' &&
+    (resource === 'stream-pool' || resource === 'stream') &&
+    (action === 'list' || action === 'create' || action === 'get' || action === 'delete')
+      ? `OCI streaming admin ${resource} ${action}`
+      : 'OCI Streaming resource command'
+  if (!(error instanceof Error)) {
+    return new UserError(`${operation} failed.`)
+  }
+
+  const { code, killed, signal, stderr } = error as Error & {
+    code?: string | number | null
+    killed?: boolean
+    signal?: string | null
+    stderr?: string
+  }
+  if (killed && signal === 'SIGTERM' && code === null) {
+    return new UserError(`${operation} timed out after ${commandTimeout / 1000}s.`)
+  }
+  if (code === 'ENOENT') {
+    return new UserError(`${operation} could not start: OCI CLI not found.`)
+  }
+  if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+    return new UserError(`${operation} exceeded the CLI output limit.`)
+  }
+  if (typeof code !== 'number') {
+    return new UserError(`${operation} failed.`)
+  }
+
+  // CLI output, arguments and the original error may contain credentials. Only expose allowlisted fields.
+  const details = [`exit ${code}`]
+  const envelope =
+    typeof stderr === 'string' ? stderr.match(/^ServiceError:[ \t]*\r?\n(\{[\s\S]*?^\})/m)?.[1] : undefined
+  if (envelope) {
+    try {
+      const serviceError = JSON.parse(envelope) as { status?: unknown; code?: unknown }
+      if (
+        typeof serviceError.status === 'number' &&
+        Number.isInteger(serviceError.status) &&
+        serviceError.status >= 400 &&
+        serviceError.status <= 599
+      ) {
+        details.push(`HTTP ${serviceError.status}`)
+      }
+      if (typeof serviceError.code === 'string' && serviceErrorCodes.has(serviceError.code)) {
+        details.push(serviceError.code)
+      }
+    } catch {
+      // A malformed envelope contributes no fields; the exit status still identifies the failure.
+    }
+  }
+  return new UserError(`${operation} failed (${details.join(', ')}).`)
+}
+
 export function renewingCommand (
   login: () => Promise<Session> = loginSession,
   run: (args: string[], environment: Session['environment']) => Promise<string> = async (args, environment) => {
-    try {
-      const { stdout } = await execute('oci', args, {
-        env: { ...process.env, ...environment },
-        timeout: 60_000,
-        maxBuffer: 4 * 1024 * 1024
-      })
-      return stdout.trim()
-    } catch {
-      // Never expose CLI output or transport errors, which can contain session credentials.
-      throw new UserError('Oracle Streaming CI resource command failed or timed out.')
-    }
+    const { stdout } = await execute('oci', args, {
+      env: { ...process.env, ...environment },
+      timeout: commandTimeout,
+      maxBuffer: 4 * 1024 * 1024
+    })
+    return stdout.trim()
   },
   now: () => number = Date.now
 ): Command {
@@ -42,7 +112,11 @@ export function renewingCommand (
         throw new UserError('Oracle Streaming WIF session is already expired.')
       }
     }
-    return run(args, session.environment)
+    try {
+      return await run(args, session.environment)
+    } catch (error) {
+      throw commandFailure(args, error)
+    }
   }
 }
 

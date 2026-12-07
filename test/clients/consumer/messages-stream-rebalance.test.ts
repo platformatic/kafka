@@ -149,14 +149,14 @@ function createConsumerMock (
       _minBytes: number,
       _maxBytes: number,
       _isolationLevel: number,
-      _sessionId: number,
-      _sessionEpoch: number,
+      sessionId: number,
+      sessionEpoch: number,
       topics: FetchRequestTopic[],
       _forgottenTopicsData: unknown[],
       _rackId: string,
       callback: CallbackWithPromise<FetchResponse>
     ) => {
-      fetch({ node: connection.instanceId, topics }, callback)
+      fetch({ node: connection.instanceId, topics, sessionId, sessionEpoch }, callback)
     }
 
     callback(null, api)
@@ -309,6 +309,54 @@ for (const isolationLevel of [FetchIsolationLevels.READ_COMMITTED, FetchIsolatio
     strictEqual(response.responses[0].partitions[1].records![0].records.length, 1)
   })
 }
+
+test('partial fetch errors preserve session epochs and filter aborted records', async t => {
+  const consumer = createConsumerMock(t, (options, callback) => {
+    const response = createFetchResponse(-1)
+    response.sessionId = 42
+    const partition = response.responses[0].partitions[0]
+    partition.abortedTransactions = [{ producerId: 5n, firstOffset: 0n }]
+    partition.records = [transactionalBatch(0n), abortMarker(1n)]
+    response.responses[0].partitions.push({
+      ...partition, partitionIndex: 1, errorCode: -1, records: []
+    })
+    if (options.sessionId === 42) {
+      strictEqual(options.sessionEpoch, 1)
+    } else {
+      strictEqual(options.sessionId, 0)
+    }
+    callback(new ResponseError(1, 17, { '/responses/0/partitions/1': [-1, null] }, response))
+  })
+  const pool = consumer[kCreateConnectionPool]()
+  t.after(() => pool.close())
+  mockConnectionPoolGet(pool, () => true, null, null, (_original, _broker, callback) => {
+    callback(null, { instanceId: 1, send () {} } as any)
+    return true
+  })
+  for (let i = 0; i < 2; i++) {
+    await new Promise<void>((resolve, reject) => {
+      consumer.fetch({
+        node: 1,
+        connectionPool: pool,
+        isolationLevel: FetchIsolationLevels.READ_COMMITTED,
+        topics: [{
+          topicId,
+          partitions: [
+            { partition: 0, fetchOffset: 0n, currentLeaderEpoch: -1, lastFetchedEpoch: -1, partitionMaxBytes: 1024 }
+          ]
+        }]
+      }, (error, response) => {
+        try {
+          strictEqual(error instanceof ResponseError, true)
+          strictEqual(response!.responses[0].partitions[0].records![0].records.length, 0)
+          resolve()
+        } catch (error) {
+          reject(error)
+        }
+      })
+    })
+  }
+})
 
 for (const records of [undefined, []]) {
   test(`should invalidate cached leader epochs after fenced fetches with ${records ? 'empty' : 'absent'} records`, async t => {
@@ -764,6 +812,91 @@ for (const releaseBeforeRebalance of [true, false]) {
     stream.destroy()
   })
 }
+
+function createKeptPositionStream () {
+  const consumer = createOffsetRefreshConsumerMock()
+  consumer.listCommittedOffsets = (_: object, callback: CallbackWithPromise<any>) => {
+    callback(null, new Map([[topic, [10n]]]))
+  }
+
+  let releaseFetch!: () => void
+  const firstFetch = new Promise<void>(resolve => {
+    consumer.fetch = (_: object, callback: CallbackWithPromise<FetchResponse>) => {
+      releaseFetch = () => {
+        const response = createFetchResponse(-1)
+        response.responses[0].partitions[0].records = [createRecordsBatch(10n, ['record-10'])]
+        callback(null, response)
+      }
+      resolve()
+    }
+  })
+
+  const stream = new MessagesStream(consumer, { ...committedStreamOptions, keepPositionsOnRebalance: true })
+  const received: bigint[] = []
+  stream.on('data', message => {
+    received.push(message.offset)
+  })
+  stream.on('error', error => {
+    throw error
+  })
+
+  return { consumer, stream, received, firstFetch, release: () => releaseFetch() }
+}
+
+for (const trigger of ['a group join', 'an assignment change'] as const) {
+  test(`keepPositionsOnRebalance should keep the position of a kept partition on ${trigger}`, { timeout: 5_000 }, async () => {
+    const { consumer, stream, received, firstFetch, release } = createKeptPositionStream()
+    await firstFetch
+    stream.pause()
+    release()
+    strictEqual(stream.offsetsToFetch.get(`${topic}:0`), 11n)
+
+    consumer.generationId = 2
+    const restored = new Promise<void>(resolve => stream.once('offsets', resolve))
+    if (trigger === 'a group join') {
+      consumer.emit('consumer:group:join')
+    } else {
+      stream[kRefreshOffsetsAndFetch]()
+    }
+    await restored
+
+    // The committed offset is still 10, but record 10 was already delivered
+    strictEqual(stream.offsetsToFetch.get(`${topic}:0`), 11n)
+    strictEqual(stream.offsetsCommitted.get(`${topic}:0`), 10n)
+
+    const nextRequest = new Promise<bigint>(resolve => {
+      consumer.fetch = (options: { topics: FetchRequestTopic[] }) => {
+        resolve(options.topics[0].partitions[0].fetchOffset)
+      }
+    })
+    stream.resume()
+    strictEqual(await nextRequest, 11n)
+    deepStrictEqual(received, [10n])
+    stream.destroy()
+  })
+}
+
+test('keepPositionsOnRebalance should restore the committed offset of a partition assigned back after a revocation', { timeout: 5_000 }, async () => {
+  const { consumer, stream, firstFetch, release } = createKeptPositionStream()
+  await firstFetch
+  stream.pause()
+  release()
+  strictEqual(stream.offsetsToFetch.get(`${topic}:0`), 11n)
+
+  consumer.assignments = []
+  stream[kForgetRevokedPartitions]()
+  strictEqual(stream.offsetsToFetch.has(`${topic}:0`), false)
+
+  consumer.assignments = [{ topic, partitions: [0] }]
+  consumer.generationId = 2
+  const restored = new Promise<void>(resolve => stream.once('offsets', resolve))
+  consumer.emit('consumer:group:join')
+  await restored
+
+  strictEqual(stream.offsetsToFetch.get(`${topic}:0`), 10n)
+  strictEqual(stream.offsetsCommitted.get(`${topic}:0`), 10n)
+  stream.destroy()
+})
 
 test('should discard a fetch still in deserialization when offsets are restored', { timeout: 5_000 }, async () => {
   const consumer = createOffsetRefreshConsumerMock()

@@ -71,7 +71,14 @@ const CRC: number[] = [
   0xbe2da0a5, 0x4c4623a6, 0x5f16d052, 0xad7d5351
 ]
 
+// eslint-disable-next-line camelcase -- Webpack injects this identifier.
+declare const __webpack_require__: unknown
+
 export function loadNativeCRC32C (): typeof jsCRC32C | null {
+  // Webpack would follow the require below into the .node binding and fail the build
+  // eslint-disable-next-line camelcase -- Webpack injects this identifier.
+  if (typeof __webpack_require__ !== 'undefined') return null
+
   try {
     const require = createRequire(import.meta.url)
     const { crc32c: nativeImplementation } = require('@node-rs/crc32')

@@ -6224,16 +6224,20 @@ test('keepPositionsOnRebalance should not deliver again the records of the parti
   await stream1.close()
 })
 
-for (const { rebalance, groupOptions, streamOptions } of [
+for (const { rebalance, groupOptions, streamOptions, testOptions } of [
   { rebalance: 'cooperative', groupOptions: { protocols: [{ name: COOPERATIVE_STICKY_ASSIGNOR, version: 3 }] } },
-  { rebalance: 'consumer protocol', groupOptions: { groupProtocol: 'consumer' as const } },
+  {
+    rebalance: 'consumer protocol',
+    groupOptions: { groupProtocol: 'consumer' as const },
+    testOptions: skipConsumerGroupProtocol
+  },
   {
     rebalance: 'eager',
     groupOptions: {},
     streamOptions: { waitForPendingCommitsOnRebalance: true }
   }
 ]) {
-  test(`commitLinger should commit the waiting messages before a ${rebalance} rebalance revokes partitions`, async t => {
+  test(`commitLinger should commit the waiting messages before a ${rebalance} rebalance revokes partitions`, testOptions ?? {}, async t => {
     const topic = await createTopic(t, true, 4)
     const groupId = createGroupId()
     const baseStreamOptions = {

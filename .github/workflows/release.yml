@@ -116,8 +116,11 @@ jobs:
           notes=$(gh release view "v$RELEASE_VERSION" --repo "$GITHUB_REPOSITORY" --json body --jq .body)
           range=$(sed -n 's|^\*\*Full Changelog\*\*: .*/compare/||p' <<< "$notes")
           if [[ "$range" == *"...v$RELEASE_VERSION" ]] && ! grep -qE '^[*-] ' <<< "$notes"; then
+            # The release tag does not exist until the draft is published.
+            base=${range%"...v$RELEASE_VERSION"}
+            head=$(git rev-parse HEAD)
             changes=$(gh api --paginate \
-              "repos/$GITHUB_REPOSITORY/compare/$range?per_page=100" \
+              "repos/$GITHUB_REPOSITORY/compare/$base...$head?per_page=100" \
               --jq '.commits[].commit.message | split("\n")[0] | select(startswith("chore: Bumped v") | not) | "* " + .')
             if [ -n "$changes" ]; then
               printf "## What's Changed\n%s\n\n%s\n" "$changes" "$notes" |

@@ -359,8 +359,7 @@ The producer supports automatic serialization through schema registries like [Co
 Example with Confluent Schema Registry:
 
 ```typescript
-import { Producer } from '@platformatic/kafka'
-import { ConfluentSchemaRegistry } from '@platformatic/kafka/registries'
+import { ConfluentSchemaRegistry, Producer } from '@platformatic/kafka'
 
 // Create a schema registry instance
 const registry = new ConfluentSchemaRegistry({

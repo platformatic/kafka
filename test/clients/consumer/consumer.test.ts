@@ -2543,6 +2543,237 @@ test('fetch should refresh metadata and reset leader epoch when leadership moves
   ])
 })
 
+// Fails the first Fetch request as a broker does when the leader moved, naming currentLeader for its partitions
+function failFirstFetchWithLeader (
+  consumer: Consumer<any, any, any, any>,
+  errorCode: number,
+  currentLeader: { leaderId: number; leaderEpoch: number } | undefined,
+  nodeEndpoints: { nodeId: number; host: string; port: number; rack: string | null }[] = []
+): void {
+  let failed = false
+
+  mockMethod(
+    consumer,
+    kGetApi,
+    () => true,
+    null,
+    undefined,
+    (original, name: string, callback: CallbackWithPromise<any>) => {
+      if (name !== 'Fetch' || failed) {
+        original(name, callback)
+        return true
+      }
+
+      original(name, (error: Error | null, api: any) => {
+        const fetch = (...args: any[]) => {
+          if (failed) {
+            api(...args)
+            return
+          }
+
+          failed = true
+          const topics = args[7] as { topicId: string; partitions: { partition: number }[] }[]
+          const errors: Record<string, [number, null]> = {}
+          const response = {
+            throttleTimeMs: 0,
+            errorCode: 0,
+            sessionId: 0,
+            nodeEndpoints,
+            responses: topics.map(({ topicId, partitions }, i) => ({
+              topicId,
+              partitions: partitions.map(({ partition }, j) => {
+                errors[`/responses/${i}/partitions/${j}`] = [errorCode, null]
+
+                return {
+                  partitionIndex: partition,
+                  errorCode,
+                  highWatermark: -1n,
+                  lastStableOffset: -1n,
+                  logStartOffset: -1n,
+                  currentLeader,
+                  abortedTransactions: null,
+                  preferredReadReplica: -1,
+                  records: null
+                }
+              })
+            }))
+          }
+
+          args.at(-1)(new ResponseError(1, api.version, errors, response), undefined)
+        }
+
+        fetch.version = api?.version
+        callback(error, fetch)
+      })
+
+      return true
+    }
+  )
+}
+
+// The leader is moved to a new node id, whose endpoint is the address of the real leader
+const movedLeaderId = 1000
+
+test('fetch should regroup at once when the broker names the new leader (KIP-951, NOT_LEADER_OR_FOLLOWER)', async t => {
+  const topic = await createTopic(t, true)
+  // Without the leader of the response, the request is retried after 60 seconds
+  const consumer = createConsumer(t, { retryDelay: 60_000 })
+  consumer.topics.track(topic)
+
+  const metadata = await consumer.metadata({ topics: [topic] })
+  const { id: topicId, partitions } = metadata.topics.get(topic)!
+  const { leader, leaderEpoch } = partitions[0]
+  const { host, port } = metadata.brokers.get(leader)!
+  let refreshes = 0
+
+  consumer.on('client:metadata', () => {
+    refreshes++
+  })
+
+  failFirstFetchWithLeader(consumer, 6, { leaderId: movedLeaderId, leaderEpoch: leaderEpoch + 1 }, [
+    { nodeId: movedLeaderId, host, port, rack: null }
+  ])
+
+  const partition = {
+    partition: 0,
+    currentLeaderEpoch: leaderEpoch,
+    fetchOffset: 0n,
+    lastFetchedEpoch: leaderEpoch,
+    partitionMaxBytes: 1048576
+  }
+
+  const started = Date.now()
+  const response = await consumer.fetch({ node: leader, topics: [{ topicId, partitions: [partition] }] })
+
+  ok(Date.now() - started < 10_000)
+  deepStrictEqual(response.responses, [])
+  strictEqual(refreshes, 0)
+  deepStrictEqual(consumer.currentMetadata!.brokers.get(movedLeaderId), { host, port, rack: null })
+  strictEqual(consumer.currentMetadata!.topics.get(topic)!.partitions[0].leader, movedLeaderId)
+  strictEqual(consumer.currentMetadata!.topics.get(topic)!.partitions[0].leaderEpoch, leaderEpoch + 1)
+  deepStrictEqual([partition.currentLeaderEpoch, partition.lastFetchedEpoch], [-1, -1])
+})
+
+test('fetch should fetch again at once when the broker names a newer epoch of its own (KIP-951, FENCED_LEADER_EPOCH)', async t => {
+  const topic = await createTopic(t, true)
+  // Without the leader of the response, the request is retried after 60 seconds
+  const consumer = createConsumer(t, { retryDelay: 60_000 })
+  consumer.topics.track(topic)
+
+  const metadata = await consumer.metadata({ topics: [topic] })
+  const { id: topicId, partitions } = metadata.topics.get(topic)!
+  const { leader, leaderEpoch } = partitions[0]
+  let refreshes = 0
+
+  consumer.on('client:metadata', () => {
+    refreshes++
+  })
+
+  failFirstFetchWithLeader(consumer, 74, { leaderId: leader, leaderEpoch: leaderEpoch + 1 })
+
+  const partition = {
+    partition: 0,
+    currentLeaderEpoch: leaderEpoch,
+    fetchOffset: 0n,
+    lastFetchedEpoch: leaderEpoch,
+    partitionMaxBytes: 1048576
+  }
+
+  const started = Date.now()
+  const response = await consumer.fetch({ node: leader, topics: [{ topicId, partitions: [partition] }] })
+
+  ok(Date.now() - started < 10_000)
+  deepStrictEqual(response.responses, [])
+  strictEqual(refreshes, 0)
+  strictEqual(consumer.currentMetadata!.topics.get(topic)!.partitions[0].leader, leader)
+  strictEqual(consumer.currentMetadata!.topics.get(topic)!.partitions[0].leaderEpoch, leaderEpoch + 1)
+  deepStrictEqual([partition.currentLeaderEpoch, partition.lastFetchedEpoch], [-1, -1])
+})
+
+for (const [description, getCurrentLeader] of [
+  ['names no leader', () => undefined],
+  ['does not know the leader', () => ({ leaderId: -1, leaderEpoch: -1 })],
+  ['names itself', (leader: number, leaderEpoch: number) => ({ leaderId: leader, leaderEpoch: leaderEpoch + 1 })]
+] as const) {
+  test(`fetch should refresh the metadata when the broker ${description}`, async t => {
+    const topic = await createTopic(t, true)
+    const producer = createProducer(t)
+    // The partition is readable before the fetch, so that the retry does not fail too
+    await producer.send({ messages: [{ topic, key: Buffer.from('key'), value: Buffer.from('value') }] })
+
+    const consumer = createConsumer(t, { retryDelay: 100 })
+    consumer.topics.track(topic)
+
+    const metadata = await consumer.metadata({ topics: [topic] })
+    const { id: topicId, partitions } = metadata.topics.get(topic)!
+    const { leader, leaderEpoch } = partitions[0]
+    const clearMetadata = t.mock.method(consumer, 'clearMetadata')
+
+    failFirstFetchWithLeader(consumer, 6, getCurrentLeader(leader, leaderEpoch))
+
+    await consumer.fetch({
+      node: leader,
+      topics: [
+        {
+          topicId,
+          partitions: [
+            {
+              partition: 0,
+              currentLeaderEpoch: leaderEpoch,
+              fetchOffset: 0n,
+              lastFetchedEpoch: leaderEpoch,
+              partitionMaxBytes: 1048576
+            }
+          ]
+        }
+      ]
+    })
+
+    ok(clearMetadata.mock.callCount() >= 1)
+    strictEqual(consumer.currentMetadata!.topics.get(topic)!.partitions[0].leaderEpoch, leaderEpoch)
+  })
+}
+
+test('consume should not wait for the retry delay when the broker names the new leader (KIP-951)', async t => {
+  const topic = await createTopic(t, true)
+  const producer = createProducer(t)
+
+  await producer.send({
+    messages: [0, 1, 2].map(i => ({ topic, key: Buffer.from(`key-${i}`), value: Buffer.from(`value-${i}`) }))
+  })
+
+  // Only the fetch retry is slow, so that it shows
+  const consumer = createConsumer(t, {
+    retryDelay: (_client: unknown, operationId: string) => (operationId === 'fetch' ? 60_000 : 100)
+  })
+  const metadata = await consumer.metadata({ topics: [topic] })
+  const { leader, leaderEpoch } = metadata.topics.get(topic)!.partitions[0]
+  const { host, port } = metadata.brokers.get(leader)!
+
+  failFirstFetchWithLeader(consumer, 6, { leaderId: movedLeaderId, leaderEpoch: leaderEpoch + 1 }, [
+    { nodeId: movedLeaderId, host, port, rack: null }
+  ])
+
+  const started = Date.now()
+  const stream = await consumer.consume({ topics: [topic], mode: MessagesStreamModes.EARLIEST, maxWaitTime: 500 })
+  const keys: string[] = []
+  const { promise, resolve } = Promise.withResolvers<void>()
+
+  stream.on('data', message => {
+    keys.push(message.key.toString())
+
+    if (keys.length === 3) {
+      resolve()
+    }
+  })
+
+  await promise
+  await stream.close()
+
+  ok(Date.now() - started < 30_000)
+  deepStrictEqual(keys, ['key-0', 'key-1', 'key-2'])
+})
+
 async function fetchAcrossLeadershipChange (
   t: TestContext,
   leadersBefore: number[],

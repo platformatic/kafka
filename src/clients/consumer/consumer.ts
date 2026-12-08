@@ -220,6 +220,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   #lastHeartbeatIntervalMs: number
   #lastHeartbeat: Date | null
   #heartbeatStallTimer: NodeJS.Timeout | null
+  #groupRejoinTimer: NodeJS.Timeout | null
   #heartbeatStallStart: number | null
   #heartbeatStalled: boolean
   #heartbeatStallError: Error | undefined
@@ -278,6 +279,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     this.#lastHeartbeatIntervalMs = 0
     this.#lastHeartbeat = null
     this.#heartbeatStallTimer = null
+    this.#groupRejoinTimer = null
     this.#heartbeatStallStart = null
     this.#heartbeatStalled = false
     this.#heartbeatStallError = undefined
@@ -353,6 +355,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
     this[kClosed] = true
     clearTimeout(this.#lagMonitoring!)
+    clearTimeout(this.#groupRejoinTimer!)
     this.#resetHeartbeatStall()
 
     const membershipActive = this.#membershipActive
@@ -2577,6 +2580,32 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       error,
       operation
     })
+
+    this.#scheduleGroupRejoin()
+  }
+
+  // With groupLostRejoinDelay, a lost membership is not final: join again after the delay, and keep trying at that
+  // interval until a join succeeds, the group is left or the consumer is closed.
+  #scheduleGroupRejoin (): void {
+    const delay = this[kOptions].groupLostRejoinDelay
+    if (!delay) {
+      return
+    }
+
+    clearTimeout(this.#groupRejoinTimer!)
+    this.#groupRejoinTimer = setTimeout(() => {
+      this.#groupRejoinTimer = null
+
+      if (this[kClosed] || !this.#membershipActive || this.#membershipEstablished) {
+        return
+      }
+
+      this.joinGroup({ ...this.#groupOptions }, error => {
+        if (error) {
+          this.#scheduleGroupRejoin()
+        }
+      })
+    }, delay)
   }
 
   #completeClassicSyncGroup (

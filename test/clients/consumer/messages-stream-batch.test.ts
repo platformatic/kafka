@@ -31,6 +31,7 @@ import {
   type RecordsBatch,
   TimestampTypes
 } from '../../../src/index.ts'
+import { MultipleErrors, NetworkError } from '../../../src/errors.ts'
 import { kForgetRevokedPartitions, kGetFetchNode } from '../../../src/symbols.ts'
 import { createConsumer, createProducer, createTopic } from '../../helpers.ts'
 
@@ -679,6 +680,241 @@ for (const backoff of [0, 50, 500]) {
     strictEqual(stream.destroyed, false)
   })
 }
+
+// A fetch which ran out of retries on connection errors, as the consumer reports it
+function retriableFetchError (): MultipleErrors {
+  return new MultipleErrors('fetch failed 4 times.', [new NetworkError('Connection closed')])
+}
+
+// Waits a bounded number of turns of the event loop, so that a broken stream fails the test instead of hanging it
+async function until (condition: () => boolean): Promise<void> {
+  for (let turns = 0; turns < 1000 && !condition(); turns++) {
+    await setImmediate()
+  }
+  strictEqual(condition(), true)
+}
+
+function recordsFor (options: TestFetchOptions): FetchResponse {
+  const partitions = options.topics
+    .flatMap(topic => topic.partitions)
+    .map(({ partition, fetchOffset }) => partitionResponse(partition, recordBatch(Number(fetchOffset), 1)))
+  return { throttleTimeMs: 0, errorCode: 0, sessionId: 0, responses: [{ topicId, partitions }] }
+}
+
+for (const fallbackMode of [MessagesStreamFallbackModes.LATEST, MessagesStreamFallbackModes.FAIL]) {
+  test(`recoverFetchErrors fetches again from the same offset after a fetch runs out of retries (fallback: ${fallbackMode})`, async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 })
+    const fake = new FakeConsumer()
+    fake.assignments = [{ topic, partitions: [0] }]
+    const error = retriableFetchError()
+    t.mock.method(fake, 'fetch', (options: TestFetchOptions, callback: Callback<FetchResponse>) => {
+      fake.fetches.push(options)
+      if (fake.fetches.length === 1) {
+        queueMicrotask(() => callback(error))
+      } else if (fake.fetches.length === 2) {
+        queueMicrotask(() => callback(null, recordsFor(options)))
+      }
+    })
+    const stream = createStream(t, fake, { recoverFetchErrors: true, fetchErrorBackoff: 50, fallbackMode })
+    const errors: Error[] = []
+    stream.on('fetchError', (error: Error) => errors.push(error))
+    const failed = once(stream, 'fetchError')
+    const received = once(stream, 'data')
+    await failed
+    await setImmediate()
+    deepStrictEqual(errors, [error])
+    strictEqual(stream.destroyed, false)
+    strictEqual(fake.fetches.length, 1)
+    t.mock.timers.tick(49)
+    await setImmediate()
+    strictEqual(fake.fetches.length, 1)
+    t.mock.timers.tick(1)
+    const [batch] = await received
+    strictEqual(batch.firstOffset, 0n)
+    strictEqual(fake.fetches[1].topics[0].partitions[0].fetchOffset, 0n)
+  })
+}
+
+test('without recoverFetchErrors a fetch which runs out of retries destroys the stream', async t => {
+  const fake = new FakeConsumer()
+  const error = retriableFetchError()
+  t.mock.method(fake, 'fetch', (options: TestFetchOptions, callback: Callback<FetchResponse>) => {
+    fake.fetches.push(options)
+    queueMicrotask(() => callback(error))
+  })
+  const stream = createStream(t, fake)
+  let recovered = false
+  stream.on('fetchError', () => {
+    recovered = true
+  })
+  stream.resume()
+  const [destroyedWith] = await once(stream, 'error')
+  strictEqual(destroyedWith, error)
+  strictEqual(recovered, false)
+})
+
+test('recoverFetchErrors still destroys the stream on an error which cannot be retried', async t => {
+  const fake = new FakeConsumer()
+  const error = new MultipleErrors('fetch failed 1 times.', [new UserError('Cannot find broker with node id 1')])
+  t.mock.method(fake, 'fetch', (options: TestFetchOptions, callback: Callback<FetchResponse>) => {
+    fake.fetches.push(options)
+    queueMicrotask(() => callback(error))
+  })
+  const stream = createStream(t, fake, { recoverFetchErrors: true, fetchErrorBackoff: 50 })
+  let recovered = false
+  stream.on('fetchError', () => {
+    recovered = true
+  })
+  stream.resume()
+  const [destroyedWith] = await once(stream, 'error')
+  strictEqual(destroyedWith, error)
+  strictEqual(recovered, false)
+})
+
+test('recoverFetchErrors backs off only the partitions of the failed request', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 })
+  const fake = new FakeConsumer()
+  fake.leaders = [1, 2]
+  const error = retriableFetchError()
+  t.mock.method(fake, 'fetch', (options: TestFetchOptions, callback: Callback<FetchResponse>) => {
+    fake.fetches.push(options)
+    const calls = fake.fetches.filter(fetch => fetch.node === options.node).length
+    if (options.node === 1 && calls === 1) {
+      queueMicrotask(() => callback(error))
+    } else if (calls === (options.node === 1 ? 2 : 1)) {
+      queueMicrotask(() => callback(null, recordsFor(options)))
+    }
+  })
+  const stream = createStream(t, fake, { recoverFetchErrors: true, fetchErrorBackoff: 50 })
+  const received: MessagesBatch[] = []
+  stream.on('data', (batch: MessagesBatch) => received.push(batch))
+  await once(stream, 'fetchError')
+  await until(() => received.length > 0)
+
+  // The partition of the other broker is delivered while the failed one waits
+  deepStrictEqual(received.map(batch => batch.partition), [1])
+  strictEqual(fake.fetches.filter(fetch => fetch.node === 1).length, 1)
+  t.mock.timers.tick(50)
+  await until(() => received.length > 1)
+
+  deepStrictEqual(received.map(batch => [batch.partition, batch.firstOffset]), [[1, 0n], [0, 0n]])
+  const retried = fake.fetches.filter(fetch => fetch.node === 1)[1]
+  deepStrictEqual(retried.topics[0].partitions.map(partition => [partition.partition, partition.fetchOffset]), [[0, 0n]])
+  strictEqual(stream.destroyed, false)
+})
+
+test('recoverFetchErrors fetches again at once when fetchErrorBackoff is 0', async t => {
+  const fake = new FakeConsumer()
+  fake.assignments = [{ topic, partitions: [0] }]
+  t.mock.method(fake, 'fetch', (options: TestFetchOptions, callback: Callback<FetchResponse>) => {
+    fake.fetches.push(options)
+    if (fake.fetches.length === 1) {
+      queueMicrotask(() => callback(retriableFetchError()))
+    } else if (fake.fetches.length === 2) {
+      queueMicrotask(() => callback(null, recordsFor(options)))
+    }
+  })
+  const stream = createStream(t, fake, { recoverFetchErrors: true, fetchErrorBackoff: 0 })
+  const failed = once(stream, 'fetchError')
+  const [batch] = await once(stream, 'data')
+  await failed
+  strictEqual(batch.firstOffset, 0n)
+  strictEqual(fake.fetches.length, 2)
+})
+
+test('recoverFetchErrors fetches again after the backoff when the metadata cannot be refreshed', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 })
+  const fake = new FakeConsumer()
+  fake.assignments = [{ topic, partitions: [0] }]
+  fake.responses.push([partitionResponse(0, recordBatch(0, 1))])
+  const error = new MultipleErrors('metadata failed 4 times.', [new NetworkError('Connection closed')])
+  const metadata = fake.metadata.bind(fake)
+  let failures = 2
+  t.mock.method(fake, 'metadata', (options: unknown, callback: Callback<unknown>) => {
+    if (failures-- > 0) {
+      callback(error)
+      return
+    }
+    metadata(options, callback)
+  })
+  const stream = createStream(t, fake, { recoverFetchErrors: true, fetchErrorBackoff: 50 })
+  let errors = 0
+  stream.on('fetchError', (failure: Error) => {
+    strictEqual(failure, error)
+    errors++
+  })
+  const received = once(stream, 'data')
+  await until(() => errors > 0)
+
+  // A second failure while the first one waits does not schedule another wakeup
+  stream.pause()
+  stream.resume()
+  await until(() => errors > 1)
+
+  strictEqual(fake.fetches.length, 0)
+  t.mock.timers.tick(50)
+  const [batch] = await received
+  strictEqual(batch.firstOffset, 0n)
+  strictEqual(errors, 2)
+  strictEqual(stream.destroyed, false)
+})
+
+test('destroying the stream cancels the fetch after a failed metadata refresh', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const fake = new FakeConsumer()
+  let calls = 0
+  t.mock.method(fake, 'metadata', (_options: unknown, callback: Callback<unknown>) => {
+    calls++
+    callback(new MultipleErrors('metadata failed 4 times.', [new NetworkError('Connection closed')]))
+  })
+  const stream = createStream(t, fake, { recoverFetchErrors: true, fetchErrorBackoff: 50 })
+  const failed = once(stream, 'fetchError')
+  stream.resume()
+  await failed
+  const closed = once(stream, 'close')
+  stream.destroy()
+  await closed
+  t.mock.timers.tick(100)
+  await setImmediate()
+  strictEqual(calls, 1)
+})
+
+test('recoverFetchErrors waits for pending deserialization hooks before fetching again', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 })
+  const fake = new FakeConsumer()
+  fake.leaders = [1, 2]
+  const started = Promise.withResolvers<void>()
+  const released = Promise.withResolvers<void>()
+  t.after(() => released.resolve())
+  t.mock.method(fake, 'fetch', (options: TestFetchOptions, callback: Callback<FetchResponse>) => {
+    fake.fetches.push(options)
+    const calls = fake.fetches.filter(fetch => fetch.node === options.node).length
+    if (options.node === 1 && calls === 1) {
+      queueMicrotask(() => callback(retriableFetchError()))
+    } else if (calls === (options.node === 1 ? 2 : 1)) {
+      queueMicrotask(() => callback(null, recordsFor(options)))
+    }
+  })
+  const stream = createStream(t, fake, {
+    recoverFetchErrors: true,
+    fetchErrorBackoff: 50,
+    async beforeDeserialization (_data, type, message) {
+      if (message.partition === 1 && type === 'value') {
+        started.resolve()
+        await released.promise
+      }
+    }
+  })
+  const batches = readBatches(stream, 2)
+  await started.promise
+  t.mock.timers.tick(50)
+  await setImmediate()
+  strictEqual(fake.fetches.filter(fetch => fetch.node === 1).length, 1)
+  released.resolve()
+  const received = await batches
+  deepStrictEqual(received.map(batch => batch.partition).sort(), [0, 1])
+  strictEqual(fake.fetches.filter(fetch => fetch.node === 1).length, 2)
+})
 
 test('the before-deserialization hook enriches batch messages and toJSON converts offsets', async t => {
   const fake = new FakeConsumer()

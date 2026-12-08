@@ -190,6 +190,7 @@ export interface ConsumeBaseOptions<Key, Value, HeaderKey, HeaderValue> {
   maxBytesPerPartition?: number
   maxWaitTime?: number
   fetchErrorBackoff?: number
+  recoverFetchErrors?: boolean
   isolationLevel?: number
   deserializers?: Partial<Deserializers<Key, Value, HeaderKey, HeaderValue>>
   highWaterMark?: number

@@ -32,7 +32,7 @@ import {
   TimestampTypes
 } from '../../../src/index.ts'
 import { MultipleErrors, NetworkError } from '../../../src/errors.ts'
-import { kForgetRevokedPartitions, kGetFetchNode } from '../../../src/symbols.ts'
+import { kForgetRevokedPartitions, kGetFetchNode, kResumeFetch } from '../../../src/symbols.ts'
 import { createConsumer, createProducer, createTopic } from '../../helpers.ts'
 
 const topic = 'test-topic'
@@ -743,14 +743,12 @@ test('without recoverFetchErrors a fetch which runs out of retries destroys the 
     queueMicrotask(() => callback(error))
   })
   const stream = createStream(t, fake)
-  let recovered = false
   stream.on('fetchError', () => {
-    recovered = true
+    stream.destroy(new Error('The error was recovered without recoverFetchErrors.'))
   })
   stream.resume()
   const [destroyedWith] = await once(stream, 'error')
   strictEqual(destroyedWith, error)
-  strictEqual(recovered, false)
 })
 
 test('recoverFetchErrors still destroys the stream on an error which cannot be retried', async t => {
@@ -761,14 +759,12 @@ test('recoverFetchErrors still destroys the stream on an error which cannot be r
     queueMicrotask(() => callback(error))
   })
   const stream = createStream(t, fake, { recoverFetchErrors: true, fetchErrorBackoff: 50 })
-  let recovered = false
   stream.on('fetchError', () => {
-    recovered = true
+    stream.destroy(new Error('An error which cannot be retried was recovered.'))
   })
   stream.resume()
   const [destroyedWith] = await once(stream, 'error')
   strictEqual(destroyedWith, error)
-  strictEqual(recovered, false)
 })
 
 test('recoverFetchErrors backs off only the partitions of the failed request', async t => {
@@ -871,12 +867,14 @@ test('destroying the stream cancels the fetch after a failed metadata refresh', 
   const failed = once(stream, 'fetchError')
   stream.resume()
   await failed
+  const resumed = t.mock.method(stream, kResumeFetch)
   const closed = once(stream, 'close')
   stream.destroy()
   await closed
   t.mock.timers.tick(100)
   await setImmediate()
   strictEqual(calls, 1)
+  strictEqual(resumed.mock.callCount(), 0)
 })
 
 test('recoverFetchErrors waits for pending deserialization hooks before fetching again', async t => {

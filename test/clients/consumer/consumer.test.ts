@@ -1595,6 +1595,19 @@ test('consume should validate the supplied options', async t => {
       strictEqual(error.message.includes('maxBytesPerPartition'), true)
     }
 
+    // Test with invalid fallbackDuration value
+    try {
+      await consumer.consume({
+        topics: [],
+        fallbackMode: MessagesStreamFallbackModes.DURATION,
+        fallbackDuration: -1
+      })
+      throw new Error('Expected error not thrown')
+    } catch (error) {
+      strictEqual(error instanceof UserError, true)
+      strictEqual(error.message.includes('fallbackDuration'), true)
+    }
+
     try {
       const registry = new ConfluentSchemaRegistry({ url: '' })
 

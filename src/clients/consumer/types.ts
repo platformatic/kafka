@@ -148,6 +148,7 @@ export type MessagesStreamModeValue = (typeof MessagesStreamModes)[keyof typeof 
 export const MessagesStreamFallbackModes = {
   LATEST: 'latest',
   EARLIEST: 'earliest',
+  DURATION: 'duration',
   FAIL: 'fail'
 } as const
 export const allowedMessagesStreamFallbackModes = Object.values(
@@ -202,6 +203,7 @@ export interface StreamOptions {
   context?: unknown
   mode?: MessagesStreamModeValue
   fallbackMode?: MessagesStreamFallbackModeValue
+  fallbackDuration?: number
   maxFetches?: number
   batch?: boolean | number
   offsets?: TopicWithPartitionAndOffset[]

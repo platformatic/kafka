@@ -141,6 +141,25 @@ async function produceTestMessages (
   }
 }
 
+// This helper produces test messages with the given timestamp
+async function produceTestMessagesAt (
+  t: TestContext,
+  topic: string,
+  timestamp: bigint,
+  count: number,
+  startIndex: number,
+  partition: number = 0
+) {
+  const producer = createProducer(t)
+
+  for (let i = startIndex; i < count + startIndex; i++) {
+    await producer.send({
+      messages: [{ topic, partition, key: `key-${i}`, value: `value-${i}`, timestamp }],
+      acks: ProduceAcks.LEADER
+    })
+  }
+}
+
 // This helper consumes messages from a topic using a stream
 async function consumeMessages<K = string, V = string, HK = string, HV = string> (
   t: TestContext,
@@ -247,6 +266,45 @@ test('should throw error when not specifying offsets with MANUAL mode', async t 
     error => {
       ok(error instanceof UserError)
       strictEqual(error.message, 'Must specify offsets when the stream mode is MANUAL.')
+      return true
+    }
+  )
+})
+
+test('should throw error when not specifying fallbackDuration with DURATION fallback mode', async t => {
+  const consumer = createConsumer(t)
+
+  throws(
+    () => {
+      return new MessagesStream(consumer, {
+        topics: [createTestTopic()],
+        mode: MessagesStreamModes.COMMITTED,
+        fallbackMode: MessagesStreamFallbackModes.DURATION
+      })
+    },
+    error => {
+      ok(error instanceof UserError)
+      strictEqual(error.message, 'Must specify fallbackDuration when the fallback mode is DURATION.')
+      return true
+    }
+  )
+})
+
+test('should throw error when specifying fallbackDuration with another fallback mode', async t => {
+  const consumer = createConsumer(t)
+
+  throws(
+    () => {
+      return new MessagesStream(consumer, {
+        topics: [createTestTopic()],
+        mode: MessagesStreamModes.COMMITTED,
+        fallbackMode: MessagesStreamFallbackModes.EARLIEST,
+        fallbackDuration: 1000
+      })
+    },
+    error => {
+      ok(error instanceof UserError)
+      strictEqual(error.message, 'Cannot specify fallbackDuration when the fallback mode is not DURATION.')
       return true
     }
   )
@@ -1017,6 +1075,110 @@ test('should support different fallback modes', async t => {
   strictEqual(earliestMessages.length, 3, 'With EARLIEST fallback, should consume all messages')
 })
 
+test('should start from the first message not older than fallbackDuration with DURATION fallback mode', async t => {
+  const topic = await createTopic(t, true)
+  const now = BigInt(Date.now())
+
+  await produceTestMessagesAt(t, topic, now - 7_200_000n, 3, 0)
+  await produceTestMessagesAt(t, topic, now - 60_000n, 3, 3)
+
+  const { messages } = await consumeMessages(t, createTestGroupId(), topic, {
+    deserializers: stringDeserializers,
+    mode: MessagesStreamModes.COMMITTED,
+    fallbackMode: MessagesStreamFallbackModes.DURATION,
+    fallbackDuration: 3_600_000
+  })
+
+  deepStrictEqual(
+    messages.map(message => message.key),
+    ['key-3', 'key-4', 'key-5']
+  )
+})
+
+test('should start from the latest offset with DURATION fallback mode when no message is recent enough', async t => {
+  const topic = await createTopic(t, true)
+
+  await produceTestMessagesAt(t, topic, BigInt(Date.now()) - 7_200_000n, 3, 0)
+
+  const consumer = createConsumer(t, createTestGroupId(), { deserializers: stringDeserializers })
+  await consumer.topics.trackAll(topic)
+  await consumer.joinGroup()
+
+  const stream = await consumer.consume({
+    topics: [topic],
+    mode: MessagesStreamModes.COMMITTED,
+    fallbackMode: MessagesStreamFallbackModes.DURATION,
+    fallbackDuration: 3_600_000,
+    maxWaitTime: 1000
+  })
+
+  await once(stream, 'offsets')
+  await produceTestMessages(t, topic, 1, {}, 3)
+
+  const [message] = await once(stream, 'data')
+
+  strictEqual(message.key, 'key-3')
+  await stream.close()
+})
+
+test('should prefer the committed offset over the DURATION fallback mode', async t => {
+  const topic = await createTopic(t, true)
+
+  await produceTestMessages(t, topic, 6)
+
+  const consumer = createConsumer(t, createTestGroupId(), { deserializers: stringDeserializers })
+  await consumer.topics.trackAll(topic)
+  await consumer.joinGroup()
+  await consumer.commit({ offsets: [{ topic, partition: 0, offset: 4n, leaderEpoch: -1 }] })
+
+  const stream = await consumer.consume({
+    topics: [topic],
+    mode: MessagesStreamModes.COMMITTED,
+    fallbackMode: MessagesStreamFallbackModes.DURATION,
+    fallbackDuration: 3_600_000,
+    maxWaitTime: 1000
+  })
+
+  const [message] = await once(stream, 'data')
+
+  strictEqual(message.key, 'key-4')
+  await stream.close()
+})
+
+test('should apply DURATION fallback mode to the partitions without manual offsets', async t => {
+  const topic = await createTopic(t, true, 2)
+  const now = BigInt(Date.now())
+
+  for (const partition of [0, 1]) {
+    await produceTestMessagesAt(t, topic, now - 7_200_000n, 3, partition * 10, partition)
+    await produceTestMessagesAt(t, topic, now - 60_000n, 3, partition * 10 + 3, partition)
+  }
+
+  const consumer = createConsumer(t, createTestGroupId(), { deserializers: stringDeserializers })
+
+  const stream = await consumer.consume({
+    topics: [topic],
+    mode: MessagesStreamModes.MANUAL,
+    offsets: [{ topic, partition: 0, offset: 1n }],
+    fallbackMode: MessagesStreamFallbackModes.DURATION,
+    fallbackDuration: 3_600_000,
+    maxWaitTime: 1000
+  })
+
+  const firstKeys = new Map<number, string>()
+  for await (const message of stream) {
+    if (!firstKeys.has(message.partition)) {
+      firstKeys.set(message.partition, message.key)
+    }
+
+    if (firstKeys.size === 2) {
+      break
+    }
+  }
+
+  deepStrictEqual(Object.fromEntries(firstKeys), { 0: 'key-1', 1: 'key-13' })
+})
+
 test('should consume messages from committed transaction, filtering out control markers', async t => {
   const groupId = createTestGroupId()
   const topic = await createTopic(t, true)
@@ -1689,6 +1851,86 @@ test('should apply fallback mode after offset out of range fetch errors', async 
   strictEqual(recoveredOffsets[0], 0n)
   await stream.close()
 })
+
+for (const { title, recentMessages, expected } of [
+  { title: 'the first message not older than fallbackDuration', recentMessages: 3, expected: 3n },
+  { title: 'the latest offset when no message is recent enough', recentMessages: 0, expected: 3n }
+]) {
+  test(`should recover from offset out of range fetch errors with DURATION fallback mode to ${title}`, async t => {
+    const topic = await createTopic(t, true)
+    const now = BigInt(Date.now())
+
+    await produceTestMessagesAt(t, topic, now - 7_200_000n, 3, 0)
+    if (recentMessages) {
+      await produceTestMessagesAt(t, topic, now - 60_000n, recentMessages, 3)
+    }
+
+    const consumer = createConsumer(t, createTestGroupId(), { deserializers: stringDeserializers })
+    await consumer.topics.trackAll(topic)
+    await consumer.joinGroup()
+    // Start from an offset which is neither the earliest, the latest nor the first recent one
+    await consumer.commit({ offsets: [{ topic, partition: 0, offset: 1n, leaderEpoch: -1 }] })
+
+    const { promise: recovered, resolve } = Promise.withResolvers<bigint>()
+    let calls = 0
+
+    mockMethod(
+      consumer,
+      'fetch',
+      () => true,
+      null,
+      undefined,
+      (original, options: any, callback: CallbackWithPromise<any>) => {
+        calls++
+
+        if (calls !== 1) {
+          resolve(options.topics[0].partitions[0].fetchOffset)
+          original(options, callback)
+          return true
+        }
+
+        const topicId = options.topics[0].topicId
+        const partition = options.topics[0].partitions[0].partition
+        const response = {
+          throttleTimeMs: 0,
+          errorCode: 0,
+          sessionId: 0,
+          responses: [
+            {
+              topicId,
+              partitions: [
+                {
+                  partitionIndex: partition,
+                  errorCode: 1,
+                  highWatermark: 0n,
+                  lastStableOffset: 0n,
+                  logStartOffset: 0n,
+                  abortedTransactions: [],
+                  preferredReadReplica: -1
+                }
+              ]
+            }
+          ]
+        }
+
+        callback(new ResponseError(1, 17, { '/responses/0/partitions/0': [1, null] }, response), undefined)
+        return true
+      }
+    )
+
+    const stream = await consumer.consume({
+      topics: [topic],
+      mode: MessagesStreamModes.COMMITTED,
+      fallbackMode: MessagesStreamFallbackModes.DURATION,
+      fallbackDuration: 3_600_000,
+      maxWaitTime: 1000
+    })
+    stream.resume()
+
+    strictEqual(await recovered, expected)
+    await stream.close()
+  })
+}
 
 test('should handle errors from Consumer.commit', async t => {
   const groupId = createTestGroupId()

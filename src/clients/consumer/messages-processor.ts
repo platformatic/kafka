@@ -24,6 +24,7 @@ export type MessagesProcessHandler<Key, Value, HeaderKey, HeaderValue> = (
 
 export interface ProcessableStream {
   [kPendingCommitTargets]?: Map<string, bigint>
+  readableHighWaterMark: number
   iterator (options: { destroyOnReturn: boolean }): AsyncIterableIterator<unknown>
   close (): Promise<void>
 }
@@ -37,9 +38,6 @@ const commitRetryDelay = 100
 // Records read ahead of the handlers, so that a key or partition which is busy does not stop the others
 const minimumPending = 64
 const pendingPerHandler = 4
-// While every message read waits behind a busy lane and a handler is free, reading goes on up to this many: the stream
-// delivers the messages of a fetch partition by partition, so the next lane can be hundreds of messages away
-const maximumStarvedPending = 8192
 
 interface Track<Key, Value, HeaderKey, HeaderValue> {
   entries: Entry<Key, Value, HeaderKey, HeaderValue>[]
@@ -134,7 +132,9 @@ export class MessagesProcessor<Key, Value, HeaderKey, HeaderValue> {
     this.#concurrency = options.concurrency
     this.#ordering = options.ordering
     this.#maxPending = Math.max(minimumPending, options.concurrency * pendingPerHandler)
-    this.#maxStarvedPending = Math.max(this.#maxPending, maximumStarvedPending)
+    // While every message read waits behind a busy lane and a handler is free, reading goes on up to the buffer of the
+    // stream: it delivers the messages of a fetch partition by partition, so the next lane can be a fetch away
+    this.#maxStarvedPending = Math.max(this.#maxPending, stream.readableHighWaterMark)
     this.#isAssigned = isAssigned
     this.#tracks = new Map()
     this.#lanes = new Map()

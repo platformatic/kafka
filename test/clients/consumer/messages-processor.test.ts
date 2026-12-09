@@ -12,6 +12,7 @@ import {
   stringSerializers,
   UserError
 } from '../../../src/index.ts'
+import { MessagesProcessor } from '../../../src/clients/consumer/messages-processor.ts'
 import { createConsumer, createProducer, createTopic, waitFor } from '../../helpers.ts'
 
 type StringMessage = Message<string, string, string, string>
@@ -352,4 +353,61 @@ test('process should stop, commit what is done and reject when the handler fails
   ok(started.length < 20, `started ${started.length} messages`)
   // The failed message and the ones after it are delivered again
   deepStrictEqual(await committed(consumer, topic, [0]), [5n])
+})
+
+test('process should not read ahead more messages than the buffer of the stream', async () => {
+  // The stream delivers a fetch partition by partition: partition 1 comes after 2,000 messages of partition 0
+  const messages = [
+    ...Array.from({ length: 2000 }, (_, i) => ({ partition: 0, offset: BigInt(i) })),
+    ...Array.from({ length: 10 }, (_, i) => ({ partition: 1, offset: BigInt(i) }))
+  ].map(({ partition, offset }) => ({
+    topic: 'topic',
+    partition,
+    offset,
+    key: null,
+    commit (callback: (error?: Error) => void) {
+      process.nextTick(callback)
+    }
+  }))
+
+  let read = 0
+  const stream = {
+    readableHighWaterMark: 100,
+    iterator () {
+      return (async function * () {
+        for (const message of messages) {
+          read++
+          yield message
+        }
+      })()
+    },
+    async close () {}
+  }
+
+  const { promise: gate, resolve: release } = Promise.withResolvers<void>()
+  const handled: number[] = []
+  const processor = new MessagesProcessor<string, string, string, string>(
+    stream,
+    async message => {
+      if (message.partition === 0) {
+        await gate
+      }
+
+      handled.push(message.partition)
+    },
+    { concurrency: 4, ordering: 'partition' },
+    () => true
+  )
+
+  const running = processor.run()
+  await sleep(100)
+
+  // Partition 0 is busy and every message read waits behind it: reading stops at the buffer of the stream
+  strictEqual(read, 100)
+  strictEqual(handled.length, 0)
+
+  release()
+  await running
+
+  strictEqual(handled.length, messages.length)
 })

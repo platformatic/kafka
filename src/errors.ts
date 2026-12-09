@@ -11,6 +11,7 @@ export const ERROR_PREFIX = 'PLT_KFK_'
 
 export const errorCodes = [
   'PLT_KFK_AUTHENTICATION',
+  'PLT_KFK_CORRUPTED_RECORDS_BATCH',
   'PLT_KFK_MULTIPLE',
   'PLT_KFK_NETWORK',
   'PLT_KFK_OUT_OF_BOUNDS',
@@ -293,6 +294,15 @@ export class UnsupportedApiError extends GenericError {
 
   constructor (message: string, properties: ErrorProperties = {}) {
     super(UnsupportedApiError.code, message, { canRetry: false, ...properties })
+  }
+}
+
+// A fetched records batch whose content does not match its CRC, see the checkCrcs option of the consumer
+export class CorruptedRecordsBatchError extends GenericError {
+  static code: ErrorCode = 'PLT_KFK_CORRUPTED_RECORDS_BATCH'
+
+  constructor (message: string, properties: ErrorProperties = {}) {
+    super(CorruptedRecordsBatchError.code, message, { canRetry: false, ...properties })
   }
 }
 

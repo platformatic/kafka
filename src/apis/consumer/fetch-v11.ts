@@ -206,7 +206,7 @@ export function parseResponse (
               if (records === null) {
                 partition.records = null
               } else if (records.length > 0) {
-                partition.records = readRecordsBatches(Reader.from(records))
+                partition.records = readRecordsBatches(Reader.from(records), reader.checkCrcs)
               } else {
                 partition.records = []
               }

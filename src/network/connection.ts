@@ -124,6 +124,8 @@ export interface ConnectionOptions {
   sasl?: SASLOptions
   ownerId?: number
   handleBackPressure?: boolean
+  // Verifies the CRC of the records batches of the Fetch responses
+  checkCrcs?: boolean
   context?: unknown
 }
 
@@ -1307,12 +1309,12 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
         this.#responseReader.skip(EMPTY_OR_SINGLE_COMPACT_LENGTH_SIZE)
       }
 
-      deserialized = parser(
-        correlationId,
-        apiKey,
-        apiVersion,
-        new Reader(this.#responseReader.buffer.subarray(this.#responseReader.position, this.#nextMessage + INT32_SIZE))
+      const reader = new Reader(
+        this.#responseReader.buffer.subarray(this.#responseReader.position, this.#nextMessage + INT32_SIZE)
       )
+      reader.checkCrcs = this.#options.checkCrcs === true
+
+      deserialized = parser(correlationId, apiKey, apiVersion, reader)
     } catch (error) {
       responseError = error
 

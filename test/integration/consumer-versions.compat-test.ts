@@ -1,6 +1,8 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
+import { once } from 'node:events'
+import { connect } from 'node:net'
 import test from 'node:test'
-import { ProduceAcks } from '../../src/index.ts'
+import { ProduceAcks, type SocketFactory } from '../../src/index.ts'
 import {
   createConsumer,
   createProducer,
@@ -67,6 +69,50 @@ test('Fetch delivers the same records at every broker-supported version', async 
       Array.from(expected).sort(),
       `Fetch v${version} did not deliver the same records as the other versions`
     )
+  })
+})
+
+// The option is passed to the records by the parser of each version, so each of them must be exercised
+test('Fetch rejects a corrupted batch at every broker-supported version when checkCrcs is set', async t => {
+  const marker = 'check-crcs-marker'
+  const topic = await createTopic(t, 1)
+  const producer = createProducer(t, { serializers: stringSerializers })
+  await producer.send({ messages: [{ topic, key: 'key', value: marker }], acks: ProduceAcks.ALL })
+
+  // Changes the first byte of the marker in what is received from the broker
+  const socketFactory: SocketFactory = ({ host, port }) => {
+    const socket = connect({ host, port })
+    const emit = socket.emit
+
+    socket.emit = function (this: typeof socket, event: string | symbol, ...args: unknown[]): boolean {
+      if (event === 'data') {
+        const chunk = args[0] as Buffer
+        const index = chunk.indexOf(marker)
+
+        if (index !== -1) {
+          chunk[index] ^= 0xff
+        }
+      }
+
+      return Reflect.apply(emit, this, [event, ...args])
+    } as typeof socket.emit
+
+    return socket
+  }
+
+  const probe = createConsumer(t)
+
+  await forEachVersion(t, probe, 'Fetch', async version => {
+    const consumer = await pinApiVersions(
+      createConsumer(t, { deserializers: stringDeserializers, socketFactory, checkCrcs: true }),
+      { Fetch: version }
+    )
+
+    const stream = await consumer.consume({ topics: [topic], mode: 'earliest', maxWaitTime: 500 })
+    stream.resume()
+
+    const [error] = await once(stream, 'error')
+    strictEqual(error.code, 'PLT_KFK_CORRUPTED_RECORDS_BATCH', `Fetch v${version} did not verify the CRC`)
   })
 })
 

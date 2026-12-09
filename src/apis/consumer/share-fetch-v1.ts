@@ -213,7 +213,10 @@ export function parseResponse (
           let recordsSize = r.readUnsignedVarInt()
           if (recordsSize > 1) {
             recordsSize--
-            records = readRecordsBatches(Reader.from(r.buffer.subarray(r.position, r.position + recordsSize)))
+            records = readRecordsBatches(
+              Reader.from(r.buffer.subarray(r.position, r.position + recordsSize)),
+              reader.checkCrcs
+            )
             r.skip(recordsSize)
           }
 

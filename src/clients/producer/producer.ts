@@ -540,6 +540,17 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
     const sendTimeout = this.#transaction ? undefined : (options.sendTimeout ?? this[kOptions].sendTimeout)
 
+    // Without subscribers there is nothing to trace, so that the context is not created
+    if (!producerSendsChannel.hasSubscribers) {
+      if (typeof sendTimeout === 'number') {
+        this.#sendWithTimeout(sendTimeout, options, callback)
+      } else {
+        this.#sendOperation(options, callback)
+      }
+
+      return callback[kCallbackPromise]
+    }
+
     producerSendsChannel.traceCallback(
       typeof sendTimeout === 'number' ? this.#sendWithTimeout.bind(this, sendTimeout) : this.#sendOperation,
       1,
@@ -1232,7 +1243,9 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     }
 
     // Build messages records out of messages
-    const topics = new Set<string>()
+    // Most calls are for a single topic, in which case no set is needed to collect them
+    let firstTopic: string | undefined
+    let topics: Set<string> | undefined
     const messages: MessageRecord[] = []
     for (const message of options.messages) {
       const topic = message.topic
@@ -1292,7 +1305,14 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
       const partition = this.#assignPartition(message, partitioner, key, topic)
 
-      topics.add(topic)
+      if (typeof firstTopic === 'undefined') {
+        firstTopic = topic
+      } else if (topics) {
+        topics.add(topic)
+      } else if (topic !== firstTopic) {
+        topics = new Set([firstTopic, topic])
+      }
+
       messages.push({
         key,
         value,
@@ -1303,7 +1323,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       })
     }
 
-    const topicsArray = Array.from(topics)
+    const topicsArray = topics ? Array.from(topics) : typeof firstTopic === 'undefined' ? [] : [firstTopic]
 
     if (this.#linger > 0) {
       /*
@@ -1511,6 +1531,36 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     let index = 0
 
     for (const send of sends) {
+      // A call with a single message has a single offset, and there is no partition to deduplicate
+      if (send.count === 1) {
+        const { topic, partition } = messages[index++]
+
+        let topicProduced = produced.get(topic)
+        if (!topicProduced) {
+          topicProduced = new Map()
+          produced.set(topic, topicProduced)
+        }
+
+        const position = topicProduced.get(partition!) ?? 0
+        topicProduced.set(partition!, position + 1)
+
+        const firstOffset = firstOffsets.get(topic)?.get(partition!)
+
+        /* c8 ignore next 4 - The broker always returns an offset for the partitions it was sent */
+        if (typeof firstOffset === 'undefined') {
+          send.callback(null, { offsets: [] })
+          continue
+        }
+
+        send.callback(null, {
+          offsets: [
+            { topic, partition: partition!, offset: firstOffset < 0n ? firstOffset : firstOffset + BigInt(position) }
+          ]
+        })
+
+        continue
+      }
+
       const offsets: NonNullable<ProduceResult['offsets']> = []
       const seen = new Map<string, Set<number>>()
 

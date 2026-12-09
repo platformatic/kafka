@@ -180,6 +180,40 @@ test('send should give each call the offset of its first message in each partiti
   deepStrictEqual(sortOffsets(third.offsets), [{ topic, partition: 0, offset: 4n }])
 })
 
+test('send should give the calls with a single message their offsets when the topics differ', async t => {
+  const producer = createProducer(t, { serializers: stringSerializers, linger: 50 })
+  const first = await createTopic(t, true)
+  const second = await createTopic(t, true)
+  await producer.metadata({ topics: [first, second] })
+
+  // The calls are merged, but the two topics can be on different brokers and then take a request each
+  const results = await Promise.all([
+    producer.send({ messages: [{ topic: first, value: 'a' }] }),
+    producer.send({ messages: [{ topic: second, value: 'b' }] }),
+    // A call for both topics, between the ones for a single message
+    producer.send({
+      messages: [
+        { topic: second, value: 'c' },
+        { topic: first, value: 'd' },
+        { topic: second, value: 'e' }
+      ]
+    }),
+    producer.send({ messages: [{ topic: first, value: 'f' }] }),
+    producer.send({ messages: [{ topic: second, value: 'g' }] })
+  ])
+
+  deepStrictEqual(results[0], { offsets: [{ topic: first, partition: 0, offset: 0n }] })
+  deepStrictEqual(results[1], { offsets: [{ topic: second, partition: 0, offset: 0n }] })
+  deepStrictEqual(results[2], {
+    offsets: [
+      { topic: second, partition: 0, offset: 1n },
+      { topic: first, partition: 0, offset: 1n }
+    ]
+  })
+  deepStrictEqual(results[3], { offsets: [{ topic: first, partition: 0, offset: 2n }] })
+  deepStrictEqual(results[4], { offsets: [{ topic: second, partition: 0, offset: 3n }] })
+})
+
 test('send should not wait for the linger time once batchMaxBytes are waiting', async t => {
   const producer = createProducer(t, { serializers: stringSerializers, linger: 60_000, batchMaxBytes: 100 })
   const topic = await createTopic(t, true)

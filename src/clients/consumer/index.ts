@@ -1,6 +1,7 @@
 export * from './consumer.ts'
 export * from './consumer-protocol.ts'
 export * from './messages-stream.ts'
+export * from './messages-processor.ts'
 export * from './options.ts'
 export * from './validators.ts'
 export * from './partitions-assigners.ts'

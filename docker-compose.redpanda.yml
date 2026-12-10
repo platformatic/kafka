@@ -2,7 +2,7 @@ name: kafka-redpanda
 
 services:
   redpanda:
-    image: redpandadata/redpanda:v25.2.1
+    image: redpandadata/redpanda:v26.3.2
     ports:
       - '${REDPANDA_PORT:-19092}:19092'
     command:

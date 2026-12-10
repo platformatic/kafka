@@ -583,6 +583,8 @@ Commits offsets for consumed messages.
 
 If a commit requires rejoining the group, it is retried only if every requested partition is still assigned to this consumer. Otherwise, the original commit error is returned (`PLT_KFK_PROTOCOL`, or `PLT_KFK_RESPONSE` for aggregated broker errors), without resending any offsets under the new generation. This also applies to in-flight stream commits.
 
+With the consumer protocol (`groupProtocol: 'consumer'`), a commit rejected with `STALE_MEMBER_EPOCH` is sent again once a heartbeat returns the current member epoch, up to `retries` times and under the same condition.
+
 The return value is `void`.
 
 Options:

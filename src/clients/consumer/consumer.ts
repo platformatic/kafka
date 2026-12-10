@@ -2179,14 +2179,45 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   }
 
   #joinGroupConsumerProtocol (options: Required<GroupOptions>, callback: CallbackWithPromise<void>): void {
+    this.#membershipActive = true
+
+    // A member which is already in the group changes its subscription with a regular heartbeat at its current epoch
+    // (KIP-848). A heartbeat with epoch 0 joins the group again, and before Kafka 4.2 (KAFKA-19233) the coordinator
+    // fences that once the member epoch has changed since the member joined.
+    if (this.memberId && this.#memberEpoch > 0) {
+      this.#updateSubscriptionConsumerProtocol(options, callback)
+      return
+    }
+
     this.#memberEpoch = 0
     this.#assignments = []
-    this.#membershipActive = true
     this.#consumerGroupHeartbeat(options, err => {
       if (this.memberId) {
         this.emitWithDebug('consumer', 'group:join', { groupId: this.groupId, memberId: this.memberId })
       }
       callback(err)
+    })
+  }
+
+  #updateSubscriptionConsumerProtocol (options: Required<GroupOptions>, callback: CallbackWithPromise<void>): void {
+    // This heartbeat is sent now, so the scheduled one is not needed
+    this.#cancelHeartbeat()
+    this.#consumerGroupHeartbeat(options, error => {
+      // A member which the coordinator fenced or no longer knows joins again from epoch 0
+      if (
+        error &&
+        (findErrorBy(error, 'apiId', 'FENCED_MEMBER_EPOCH') || findErrorBy(error, 'apiId', 'UNKNOWN_MEMBER_ID'))
+      ) {
+        this.#cancelHeartbeat()
+        this.#memberEpoch = 0
+        this.#joinGroupConsumerProtocol(options, callback)
+        return
+      }
+
+      if (this.memberId) {
+        this.emitWithDebug('consumer', 'group:join', { groupId: this.groupId, memberId: this.memberId })
+      }
+      callback(error)
     })
   }
 

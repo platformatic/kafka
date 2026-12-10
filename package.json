@@ -114,7 +114,7 @@
     "semver": "^7.8.5",
     "snappy": "^7.4.3",
     "table": "^6.9.0",
-    "typescript": "^6.0.3",
+    "typescript": "^7.0.0",
     "webpack": "^5.113.0"
   },
   "engines": {

@@ -76,7 +76,7 @@ jobs:
       - name: Use supported Node.js Version
         uses: actions/setup-node@v4
         with:
-          node-version: 24.x
+          node-version: 26.x
       - name: Restore cached dependencies
         uses: actions/cache@v3
         with:
@@ -112,7 +112,7 @@ jobs:
       - name: Use supported Node.js Version
         uses: actions/setup-node@v4
         with:
-          node-version: 24.x
+          node-version: 26.x
       - name: Restore cached dependencies
         uses: actions/cache@v3
         with:
@@ -139,7 +139,7 @@ jobs:
       - name: Use supported Node.js Version
         uses: actions/setup-node@v4
         with:
-          node-version: 24.x
+          node-version: 26.x
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
@@ -161,7 +161,7 @@ jobs:
       - name: Use supported Node.js Version
         uses: actions/setup-node@v4
         with:
-          node-version: 24.x
+          node-version: 26.x
       - name: Restore cached dependencies
         uses: actions/cache@v3
         with:

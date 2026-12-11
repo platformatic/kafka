@@ -2531,7 +2531,10 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     }
 
     if (this.memberId && !this.#isCooperativeProtocol() && this.assignments) {
-      const drain = this.#drainCommits(this.assignments, options.rebalanceTimeout)
+      // The coordinator waits rebalanceTimeout for the members from when the rebalance started, up to a heartbeat
+      // before this member heard of it: stop waiting early enough for JoinGroup to arrive in time.
+      const drainTimeout = Math.max(0, options.rebalanceTimeout - 2 * options.heartbeatInterval)
+      const drain = this.#drainCommits(this.assignments, drainTimeout)
       if (drain) {
         drain.then(() => this.#performJoinGroupAttempt(options, callback, 0, []))
         return

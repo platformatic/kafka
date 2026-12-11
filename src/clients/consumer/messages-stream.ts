@@ -798,8 +798,14 @@ export class MessagesStream<
       clearInterval(this.#autocommitInterval)
     }
 
-    // The commits waiting for commitLinger are sent now, so that their promises settle
-    this[kFlushLingeringCommits](noopCallback)
+    // The commits waiting for commitLinger are sent now, so that their promises settle. If the consumer is not active,
+    // they are rejected below with the other waiting manual commits, as without the linger.
+    if (!this[kHasLingeringCommits]() || this.#consumer.isActive()) {
+      this[kFlushLingeringCommits](noopCallback)
+    } else if (this.#commitLingerTimeout) {
+      clearTimeout(this.#commitLingerTimeout)
+      this.#commitLingerTimeout = null
+    }
 
     this.#consumer.removeListener('consumer:group:join', this.#onConsumerGroupJoin)
     this.#consumer.removeListener('client:broker:disconnect', this.#onBrokerDisconnect)

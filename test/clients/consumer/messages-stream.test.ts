@@ -1187,6 +1187,47 @@ test('manual commit callbacks must be called once when a stream with waiting com
   deepStrictEqual(calls, [`first: ${message}`, `third: ${message}`, `second: ${message}`])
 })
 
+for (const end of ['close', 'destroy'] as const) {
+  test(`commitLinger should reject the waiting commits on stream ${end} while the consumer is not active`, async t => {
+    const groupId = createTestGroupId()
+    const topic = await createTopic(t, true)
+
+    await produceTestMessages(t, topic)
+
+    const { consumer, stream, messages } = await consumeMessages(t, groupId, topic, {
+      mode: MessagesStreamModes.EARLIEST,
+      autocommit: false,
+      commitLinger: 600_000
+    })
+
+    strictEqual(messages.length, 3)
+
+    // As after consumer:group:lost: without the linger, the commit would wait for the next group join
+    t.mock.method(consumer, 'isActive', () => false)
+    let dispatchedCommits = 0
+    const originalCommit = consumer.commit.bind(consumer)
+    consumer.commit = ((options: CommitOptions, callback: CallbackWithPromise<void>) => {
+      dispatchedCommits++
+      originalCommit(options, callback)
+    }) as typeof consumer.commit
+
+    const rejected = rejects(messages[2].commit() as Promise<void>, (error: Error) => {
+      ok(error instanceof UserError)
+      strictEqual(error.message, 'The stream was closed before the offset could be committed.')
+      return true
+    })
+
+    if (end === 'close') {
+      await stream.close()
+    } else {
+      stream.destroy()
+    }
+
+    await rejected
+    strictEqual(dispatchedCommits, 0)
+  })
+}
+
 test('should expose the record batch leader epoch for manual batched commits', async t => {
   const groupId = createTestGroupId()
   const topic = await createTopic(t, true)

@@ -3,9 +3,13 @@ import { test, type TestContext } from 'node:test'
 import {
   type CommitOptions,
   type Consumer,
+  type ConsumerOptions,
+  type ConsumeOptions,
+  COOPERATIVE_STICKY_ASSIGNOR,
   type Message,
   type MessagesProcessOptions,
   type MessagesStream,
+  MessagesStreamFallbackModes,
   MessagesStreamModes,
   sleep,
   stringDeserializers,
@@ -13,9 +17,11 @@ import {
   UserError
 } from '../../../src/index.ts'
 import { MessagesProcessor } from '../../../src/clients/consumer/messages-processor.ts'
-import { createConsumer, createProducer, createTopic, waitFor } from '../../helpers.ts'
+import { createConsumer, createGroupId, createProducer, createTopic, isKafka, waitFor } from '../../helpers.ts'
 
 type StringMessage = Message<string, string, string, string>
+
+const skipConsumerGroupProtocol = { skip: isKafka(['7.5.0', '7.6.0', '7.7.0', '7.8.0', '7.9.0']) }
 
 async function produce (
   t: TestContext,
@@ -47,6 +53,32 @@ function spyCommits (consumer: Consumer<string, string, string, string>): bigint
 async function committed (consumer: Consumer<string, string, string, string>, topic: string, partitions: number[]) {
   const offsets = await consumer.listCommittedOffsets({ topics: [{ topic, partitions }] })
   return offsets.get(topic)!
+}
+
+// A stream of a single partition whose commits end with the given callback
+function fakeStream (count: number, commit: (offset: bigint, callback: (error?: Error) => void) => void) {
+  const messages = Array.from({ length: count }, (_, i) => ({
+    topic: 'topic',
+    partition: 0,
+    offset: BigInt(i),
+    key: null,
+    commit (callback: (error?: Error) => void) {
+      commit(BigInt(i), callback)
+    }
+  }))
+
+  return {
+    readableHighWaterMark: 100,
+    closed: false,
+    iterator () {
+      return (async function * () {
+        yield * messages
+      })()
+    },
+    async close () {
+      this.closed = true
+    }
+  }
 }
 
 // Ends the stream once the expected number of messages is handled
@@ -410,4 +442,241 @@ test('process should not read ahead more messages than the buffer of the stream'
   await running
 
   strictEqual(handled.length, messages.length)
+})
+
+test('process should run the messages of a partition at once with the none ordering', async t => {
+  const topic = await createTopic(t, true)
+  await produce(
+    t,
+    topic,
+    Array.from({ length: 20 }, (_, i) => ({ key: 'same', value: String(i) }))
+  )
+
+  const { consumer, stream } = await consume(t, topic)
+  const done = closeAfter(stream, 20)
+  let active = 0
+  let maxActive = 0
+
+  await stream.process(
+    async () => {
+      maxActive = Math.max(maxActive, ++active)
+      await sleep(20)
+      active--
+      done()
+    },
+    { concurrency: 4, ordering: 'none' }
+  )
+
+  // Neither the partition nor the key holds the messages back
+  strictEqual(maxActive, 4)
+  deepStrictEqual(await committed(consumer, topic, [0]), [20n])
+})
+
+test('process should reject when a commit fails, without sending it again', async () => {
+  const failure = new Error('Commit failed.')
+  const commits: bigint[] = []
+  const stream = fakeStream(3, (offset, callback) => {
+    commits.push(offset)
+    setTimeout(() => callback(failure), 10)
+  })
+
+  const processor = new MessagesProcessor<string, string, string, string>(
+    stream,
+    async () => {},
+    { concurrency: 1, ordering: 'partition' },
+    () => true
+  )
+
+  await rejects(processor.run(), error => error === failure)
+  ok(stream.closed)
+  // The client retries a commit before failing it: process() does not send it again
+  strictEqual(commits.filter(offset => offset === 2n).length, 1)
+})
+
+test('process should ignore a failed commit of a partition which is no longer assigned', async () => {
+  let assigned = true
+  const stream = fakeStream(1, (_, callback) => {
+    // The partition is revoked while the commit is in flight
+    assigned = false
+    setTimeout(() => callback(new Error('Commit failed.')), 10)
+  })
+
+  const processor = new MessagesProcessor<string, string, string, string>(
+    stream,
+    async () => {},
+    { concurrency: 1, ordering: 'partition' },
+    () => assigned
+  )
+
+  await processor.run()
+  strictEqual(stream.closed, false)
+})
+
+test('process should reject, not hang, when the stream is closed while the consumer is not active', async t => {
+  const topic = await createTopic(t, true)
+  await produce(t, topic, [{ value: '0' }])
+
+  const { consumer, stream } = await consume(t, topic)
+  const { promise: gate, resolve: open } = Promise.withResolvers<void>()
+  let started = false
+
+  const rejected = rejects(
+    stream.process(async () => {
+      started = true
+      await gate
+    }),
+    (error: Error) => {
+      ok(error instanceof UserError)
+      strictEqual(error.message, 'The stream was closed before the offset could be committed.')
+      return true
+    }
+  )
+
+  await waitFor(() => strictEqual(started, true))
+
+  // As after consumer:group:lost: the commit would wait for the next group join, which a closed stream does not see
+  t.mock.method(consumer, 'isActive', () => false)
+  await stream.close()
+  open()
+
+  await rejected
+})
+
+const rebalances: {
+  name: string
+  consumerOptions: Partial<ConsumerOptions<string, string, string, string>>
+  consumeOptions: Partial<ConsumeOptions<string, string, string, string>>
+  testOptions: { skip?: boolean }
+}[] = [
+  { name: 'eager', consumerOptions: {}, consumeOptions: {}, testOptions: {} },
+  {
+    name: 'cooperative',
+    consumerOptions: { protocols: [{ name: COOPERATIVE_STICKY_ASSIGNOR, version: 3 }] },
+    // Without it, the kept partitions go back to their committed offset and their messages are handled again
+    consumeOptions: { keepPositionsOnRebalance: true },
+    testOptions: {}
+  },
+  {
+    name: 'consumer protocol',
+    consumerOptions: { groupProtocol: 'consumer' },
+    consumeOptions: {},
+    testOptions: skipConsumerGroupProtocol
+  }
+]
+
+for (const { name, consumerOptions, consumeOptions, testOptions } of rebalances) {
+  test(
+    `process should hand over the revoked partitions without losing or overlapping messages (${name})`,
+    { ...testOptions, timeout: 60_000 },
+    async t => {
+      const topic = await createTopic(t, true, 4)
+      const groupId = createGroupId()
+      const batch = (from: number, length: number) =>
+        Array.from({ length }, (_, i) => ({ partition: (from + i) % 4, key: `key-${(from + i) % 40}`, value: String(from + i) }))
+
+      const handled = new Map<string, number>()
+      const running = new Map<string, string>()
+      let overlaps = 0
+
+      async function start (member: string) {
+        const consumer = createConsumer<string, string, string, string>(t, {
+          groupId,
+          deserializers: stringDeserializers,
+          heartbeatInterval: 200,
+          ...consumerOptions
+        })
+        const stream = await consumer.consume({
+          topics: [topic],
+          mode: MessagesStreamModes.COMMITTED,
+          fallbackMode: MessagesStreamFallbackModes.EARLIEST,
+          autocommit: false,
+          ...consumeOptions
+        })
+        const counts = { handled: 0 }
+
+        const processing = stream.process(
+          async message => {
+            const key = `${message.partition}:${message.key}`
+            // The key ordering keeps a key on one handler of a member: another one running means the other member
+            if (running.has(key)) {
+              overlaps++
+            }
+
+            running.set(key, member)
+            await sleep(20)
+            if (running.get(key) === member) {
+              running.delete(key)
+            }
+
+            counts.handled++
+            handled.set(message.value, (handled.get(message.value) ?? 0) + 1)
+          },
+          { concurrency: 4, ordering: 'key' }
+        )
+
+        return { consumer, stream, processing, counts }
+      }
+
+      await produce(t, topic, batch(0, 400))
+      const first = await start('first')
+      await waitFor(() => ok(first.counts.handled >= 50))
+
+      // The second member joins while the first one has messages read and running
+      const second = await start('second')
+      await waitFor(() => ok((second.consumer.assignments?.[0]?.partitions.length ?? 0) > 0), { timeout: 30_000 })
+      await waitFor(() => strictEqual(handled.size, 400), { timeout: 30_000 })
+
+      const secondBefore = second.counts.handled
+      await produce(t, topic, batch(400, 200))
+      await waitFor(() => strictEqual(handled.size, 600), { timeout: 30_000 })
+
+      await Promise.all([first.stream.close(), second.stream.close()])
+      await Promise.all([first.processing, second.processing])
+
+      // Both members handle their own partitions after the rebalance
+      ok(second.counts.handled > secondBefore)
+      strictEqual(overlaps, 0)
+      deepStrictEqual(
+        [...handled].filter(([, count]) => count > 1),
+        []
+      )
+      deepStrictEqual(await committed(first.consumer, topic, [0, 1, 2, 3]), [150n, 150n, 150n, 150n])
+    }
+  )
+}
+
+test('process should rejoin in time when an eager revocation waits for a slow handler', { timeout: 60_000 }, async t => {
+  const topic = await createTopic(t, true, 2)
+  const options = { groupId: createGroupId(), heartbeatInterval: 200, sessionTimeout: 10000, rebalanceTimeout: 10000 }
+  await produce(t, topic, [
+    { partition: 0, value: '0' },
+    { partition: 1, value: '1' }
+  ])
+
+  const first = createConsumer<string, string, string, string>(t, { ...options, deserializers: stringDeserializers })
+  const stream = await first.consume({ topics: [topic], mode: MessagesStreamModes.EARLIEST, autocommit: false })
+  const { promise: gate, resolve: open } = Promise.withResolvers<void>()
+  let started = 0
+
+  // The handlers outlast the rebalance timeout, so the revocation waits until its timeout
+  const processing = stream.process(
+    async () => {
+      started++
+      await gate
+    },
+    { concurrency: 2, ordering: 'partition' }
+  )
+  await waitFor(() => strictEqual(started, 2))
+
+  const second = createConsumer(t, options)
+  await second.topics.trackAll(topic)
+  await second.joinGroup()
+
+  // The first member is not left out of the group
+  strictEqual(second.assignments?.[0]?.partitions.length, 1)
+  await waitFor(() => strictEqual(first.assignments?.[0]?.partitions.length, 1))
+
+  open()
+  await stream.close()
+  await processing
 })

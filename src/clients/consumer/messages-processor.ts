@@ -31,10 +31,6 @@ export interface ProcessableStream {
 
 function noop (): void {}
 
-// A commit which fails is sent again, as the stream keeps its offset: for instance with a stale member epoch
-const commitAttempts = 5
-const commitRetryDelay = 100
-
 // Records read ahead of the handlers, so that a key or partition which is busy does not stop the others
 const minimumPending = 64
 const pendingPerHandler = 4
@@ -348,42 +344,32 @@ export class MessagesProcessor<Key, Value, HeaderKey, HeaderValue> {
 
     if (last) {
       track.committable = last.message
-      this.#commit(entry.key, track, last.message, 1)
+      this.#commit(entry.key, track, last.message)
     }
   }
 
   #commit (
     key: string,
     track: Track<Key, Value, HeaderKey, HeaderValue>,
-    message: Message<Key, Value, HeaderKey, HeaderValue>,
-    attempt: number
+    message: Message<Key, Value, HeaderKey, HeaderValue>
   ): void {
     this.#commits++
 
     message.commit(error => {
-      // Nothing to send again once the partition is revoked or a later commit is on its way
+      this.#commits--
+
+      // A failure does not matter once the partition is revoked or a later commit is on its way. Otherwise the
+      // client has already retried it, and on a closed stream of an inactive consumer it is never sent.
       if (
-        !error ||
-        track !== this.#tracks.get(key) ||
-        track.committable !== message ||
-        !this.#isAssigned(message.topic, message.partition)
+        error &&
+        track === this.#tracks.get(key) &&
+        track.committable === message &&
+        this.#isAssigned(message.topic, message.partition)
       ) {
-        this.#commits--
-        this.#notify()
-        return
-      }
-
-      if (attempt >= commitAttempts) {
-        this.#commits--
         this.#setFailure(error)
-        this.#notify()
-        return
       }
 
-      setTimeout(() => {
-        this.#commits--
-        this.#commit(key, track, message, attempt + 1)
-      }, commitRetryDelay * 2 ** (attempt - 1))
+      this.#notify()
     })
   }
 

@@ -36,7 +36,7 @@ Waits until the connection becomes usable or fails while waiting.
 
 Gracefully closes the socket and resolves once the connection is fully closed.
 
-#### `send(apiKey, apiVersion, createPayload, responseParser, hasRequestHeaderTaggedFields, hasResponseHeaderTaggedFields, callback)`
+#### `send(apiKey, apiVersion, createPayload, responseParser, hasRequestHeaderTaggedFields, hasResponseHeaderTaggedFields, callback[, context])`
 
 Sends a low-level Kafka protocol request over the connection.
 
@@ -47,8 +47,11 @@ Sends a low-level Kafka protocol request over the connection.
 - `hasRequestHeaderTaggedFields`: whether the request header includes tagged fields.
 - `hasResponseHeaderTaggedFields`: whether the response header includes tagged fields.
 - `callback`: completion callback receiving the parsed response.
+- `context`: optional opaque value stored on this request and passed as the last argument to `responseParser(correlationId, apiKey, apiVersion, reader, context)`.
 
 The request and response codecs of each version of each Kafka API are exported from `@platformatic/kafka/apis`, named after the API and the version. The clients only load the versions they negotiate with the broker.
+
+Use `api.call(context, connection, ...args)` or `api.async.call(context, connection, ...args)` to supply context for one invocation. The API itself is not modified, so concurrent requests can carry different contexts.
 
 Importing the codecs from the main entry point still works, but it is deprecated and will be removed in the next major version. Those exports load the codec the first time it is used, and emit a `DeprecationWarning` with code `PLT_KFK_DEP_APIS` once per process.
 

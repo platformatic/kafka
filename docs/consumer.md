@@ -624,9 +624,12 @@ Options:
 | minBytes       | `number`              | `1`       | Minimum amount of data the brokers should return. The value might not be respected by Kafka.                                                                                                                                                                                          |
 | maxBytes       | `number`              | 50MB      | Maximum amount of data the brokers should return. The value might not be respected by Kafka. This is a key throughput and memory tuning parameter: increase it to allow larger fetch responses and reduce fetch round trips, or decrease it to cap response size and memory pressure. |
 | maxWaitTime    | `number`              | 5 seconds | Maximum amount of time in milliseconds the broker will wait before sending a response to a fetch request.                                                                                                                                                                             |
+| rawRecords     | `boolean`             | `false`   | Set to `true` for this fetch to return each batch with the unchanged, still-compressed `rawRecords: Buffer`, `recordsCount: number` and `records: []`, without decompressing or decoding records. |
 | isolationLevel | `number`              | `1`       | Kind of isolation applied to fetch requests. It can be used to only read producers-committed messages.<br/><br/> The valid values are defined in the `FetchIsolationLevels` enumeration.                                                                                              |
 
 Note that all the partitions must be hosted on the node otherwise the operation will fail.
+
+`rawRecords` is only a `fetch()` option, not a consumer or `consume()` option. Raw and decoded fetches can be used on the same consumer. In raw mode, read-committed filtering does not decode control records or remove aborted payloads from `rawRecords`; callers must handle those records when decoding.
 
 ### `commit(options[, callback])`
 

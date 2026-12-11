@@ -179,6 +179,12 @@ export interface RecordsBatch {
   producerEpoch: number
   firstSequence: number
   records: KafkaRecord[]
+  rawRecords?: Buffer
+  recordsCount?: number
+}
+
+export interface RecordsContext {
+  rawRecords?: boolean
 }
 
 export const messageSchema = {
@@ -686,9 +692,9 @@ export async function createRecordsBatchAsync (
 }
 
 // TODO: Early bail out if there are not enough bytes to read all the records as it might be truncated
-export function readRecordsBatch (reader: Reader): RecordsBatch {
+export function readRecordsBatch (reader: Reader, rawRecords: boolean = false): RecordsBatch {
   const initialPosition = reader.position
-  const batch = {
+  const batch: RecordsBatch = {
     firstOffset: reader.readInt64(),
     length: reader.readInt32(),
     partitionLeaderEpoch: reader.readInt32(),
@@ -709,6 +715,16 @@ export function readRecordsBatch (reader: Reader): RecordsBatch {
   }
 
   const recordsLength = reader.readInt32()
+
+  // Preserve the wire payload without decompressing or allocating individual records.
+  if (rawRecords) {
+    const recordsEnd = initialPosition + BATCH_HEAD + batch.length
+    batch.rawRecords = reader.buffer.slice(reader.position, recordsEnd)
+    batch.recordsCount = recordsLength
+    reader.position = recordsEnd
+    return batch
+  }
+
   const compression = batch.attributes & IS_COMPRESSED
 
   const algorithm = compression !== 0 ? compressionsAlgorithmsByBitmask[compression] : undefined
@@ -731,14 +747,14 @@ export function readRecordsBatch (reader: Reader): RecordsBatch {
   return batch
 }
 
-export function readRecordsBatches (reader: Reader): RecordsBatch[] {
+export function readRecordsBatches (reader: Reader, rawRecords: boolean = false): RecordsBatch[] {
   const batches: RecordsBatch[] = []
 
   while (
     reader.remaining >= BATCH_HEAD &&
     reader.remaining - BATCH_HEAD >= reader.peekInt32(reader.position + INT64_SIZE)
   ) {
-    batches.push(readRecordsBatch(reader))
+    batches.push(readRecordsBatch(reader, rawRecords))
   }
 
   return batches

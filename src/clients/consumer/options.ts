@@ -158,6 +158,7 @@ export const fetchOptionsSchema = {
       }
     },
     connectionPool: { type: 'object' },
+    rawRecords: { type: 'boolean' },
     ...groupOptionsProperties,
     ...consumeOptionsProperties
   },

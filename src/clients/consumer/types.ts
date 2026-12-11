@@ -245,6 +245,7 @@ export type FetchOptions<Key, Value, HeaderKey, HeaderValue> = Pick<
   node: number
   topics: FetchRequestTopic[]
   connectionPool?: ConnectionPool
+  rawRecords?: boolean
 }
 
 export interface CommitOptionsPartition extends TopicWithPartitionAndOffset {

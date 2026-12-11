@@ -103,6 +103,7 @@ export const consumeOptionsSchema = {
     ...groupOptionsProperties,
     ...consumeOptionsProperties,
     batch: { oneOf: [{ type: 'boolean' }, { type: 'integer', minimum: 1 }] },
+    commitLinger: { type: 'number', minimum: 0, maximum: 2147483647 },
     keepPositionsOnRebalance: { type: 'boolean' },
     waitForPendingCommitsOnRebalance: { type: 'boolean' }
   },
@@ -120,6 +121,7 @@ export const consumerOptionsSchema = {
     groupLostRejoinDelay: { type: 'number', minimum: 0, maximum: 2_147_483_647 },
     ...groupOptionsProperties,
     ...consumeOptionsProperties,
+    commitLinger: { type: 'number', minimum: 0, maximum: 2147483647 },
     keepPositionsOnRebalance: { type: 'boolean' },
     waitForPendingCommitsOnRebalance: { type: 'boolean' }
   },

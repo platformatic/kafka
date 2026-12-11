@@ -28,7 +28,9 @@ import { runAsyncSeries } from '../../registries/abstract.ts'
 import {
   kAutocommit,
   kDeserializationError,
+  kFlushLingeringCommits,
   kForgetRevokedPartitions,
+  kHasLingeringCommits,
   kGetFetchNode,
   kInstance,
   kPendingCommitTargets,
@@ -168,6 +170,9 @@ export class MessagesStream<
   #autocommitEnabled: boolean
   #processing: boolean = false
   #keepPositionsOnRebalance: boolean
+  #commitLinger: number
+  #commitLingerTimeout: NodeJS.Timeout | null
+  #flushingLingeringCommits: boolean
   #autocommitInterval: NodeJS.Timeout | null
   #autocommitInflight: boolean
   #closed: boolean
@@ -213,6 +218,7 @@ export class MessagesStream<
       autocommit,
       waitForPendingCommitsOnRebalance,
       keepPositionsOnRebalance,
+      commitLinger,
       mode,
       fallbackMode,
       fallbackDuration,
@@ -296,6 +302,9 @@ export class MessagesStream<
     this.#headerValueDeserializer = deserializers?.headerValue ?? (noopDeserializer as Deserializer<HeaderValue>)
     this.#autocommitEnabled = !!options.autocommit
     this.#keepPositionsOnRebalance = !!keepPositionsOnRebalance
+    this.#commitLinger = commitLinger ?? 0
+    this.#commitLingerTimeout = null
+    this.#flushingLingeringCommits = false
     this.#autocommitInflight = false
     this.#closed = false
     this.#closeCallbacks = []
@@ -720,6 +729,15 @@ export class MessagesStream<
 
     if (this.#autocommitInterval) {
       clearInterval(this.#autocommitInterval)
+    }
+
+    // The commits waiting for commitLinger are sent now, so that their promises settle. If the consumer is not active,
+    // they are rejected below with the other waiting manual commits, as without the linger.
+    if (!this[kHasLingeringCommits]() || this.#consumer.isActive()) {
+      this[kFlushLingeringCommits](noopCallback)
+    } else if (this.#commitLingerTimeout) {
+      clearTimeout(this.#commitLingerTimeout)
+      this.#commitLingerTimeout = null
     }
 
     this.#consumer.removeListener('consumer:group:join', this.#onConsumerGroupJoin)
@@ -1764,9 +1782,62 @@ export class MessagesStream<
     }
     waiters.push({ offset, callback: callback! })
 
+    // With commitLinger, the commits made in the meantime are sent in the same request
+    if (this.#commitLinger > 0 && !this.destroyed) {
+      this.#scheduleCommit()
+      return callback[kCallbackPromise]!
+    }
+
     this[kAutocommit]()
 
     return callback[kCallbackPromise]!
+  }
+
+  #scheduleCommit (): void {
+    if (this.#commitLingerTimeout) {
+      return
+    }
+
+    this.#commitLingerTimeout = setTimeout(() => {
+      this.#commitLingerTimeout = null
+      this[kAutocommit]()
+    }, this.#commitLinger)
+  }
+
+  [kHasLingeringCommits] (): boolean {
+    return this.#commitLinger > 0 && this.#offsetsToCommit.size > 0
+  }
+
+  // Sends the commits waiting for commitLinger at once, before the stream or the consumer is closed and before an
+  // eager rejoin, as they would have been sent already without the linger. The caller is closing or rejoining, so a
+  // rejoin-required error does not destroy the stream. With dropOnError, the offsets whose commit failed are not
+  // tried again: their promises have already been rejected.
+  [kFlushLingeringCommits] (callback: Callback<void>, dropOnError: boolean = false): void {
+    if (this.#commitLingerTimeout) {
+      clearTimeout(this.#commitLingerTimeout)
+      this.#commitLingerTimeout = null
+    }
+
+    if (!this[kHasLingeringCommits]()) {
+      callback(null)
+      return
+    }
+
+    this.#flushingLingeringCommits = true
+    this[kAutocommit](error => {
+      this.#flushingLingeringCommits = false
+
+      if (error && dropOnError) {
+        // The commits made during the flush still wait for theirs
+        for (const key of this.#offsetsToCommit.keys()) {
+          if (!this.#commitWaiters.has(key)) {
+            this.#offsetsToCommit.delete(key)
+          }
+        }
+      }
+
+      callback(error)
+    })
   }
 
   // Settles every waiter whose requested offset is covered by a commit that just landed for
@@ -1895,6 +1966,12 @@ export class MessagesStream<
             }
           }
           this.#commitWaiters.clear()
+          if (this.#flushingLingeringCommits) {
+            this.#offsetsToCommit.clear()
+            callback?.(error)
+            return
+          }
+
           if (this[kPendingCommitTargets] && this.#consumer[kRevokingPartitions]) {
             // The outer rebalance is recovering membership. Do not replay rejected commits after it.
             this.#offsetsToCommit.clear()
@@ -1941,6 +2018,11 @@ export class MessagesStream<
       // was not part of the snapshot above, so drive another flush now instead of leaving it
       // stranded until the next autocommit tick.
       if (this.#commitWaiters.size > 0) {
+        if (this.#commitLinger > 0 && !this.destroyed) {
+          this.#scheduleCommit()
+          return
+        }
+
         this[kAutocommit]()
       }
     })

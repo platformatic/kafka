@@ -1420,6 +1420,58 @@ const triggers = {
     stream[kRefreshOffsetsAndFetch]()
 }
 
+for (const method of ['listOffsets', 'listCommittedOffsets']) {
+  for (const pending of [false, true]) {
+    test(
+      `should fail the stream when ${method} fails on partition gain${pending ? ' with a pending refresh' : ''}`,
+      { timeout: 5_000 },
+      async t => {
+        const consumer = createOffsetRefreshConsumerMock()
+        const firstFetch = Promise.withResolvers<void>()
+        let fetches = 0
+        consumer.fetch = () => {
+          fetches++
+          firstFetch.resolve()
+        }
+
+        const stream = new MessagesStream(consumer, committedStreamOptions)
+        t.after(() => stream.destroy())
+        stream.resume()
+        await firstFetch.promise
+        strictEqual(stream.offsetsToFetch.get(`${topic}:0`), 10n)
+
+        // A revoked partition has no position when it is assigned back.
+        assign(consumer, stream, [])
+        strictEqual(stream.offsetsToFetch.has(`${topic}:0`), false)
+        assign(consumer, stream, [0])
+
+        const refreshCallback = Promise.withResolvers<CallbackWithPromise<Map<string, bigint[]>>>()
+        consumer[method] = (_options: object, callback: CallbackWithPromise<Map<string, bigint[]>>) => {
+          refreshCallback.resolve(callback)
+        }
+        const failed = once(stream, 'error')
+        const closed = new Promise<void>(resolve => stream.once('close', resolve))
+        const fetchesBeforeRefresh = fetches
+        stream[kRefreshOffsetsAndFetch]()
+        const callback = await refreshCallback.promise
+        if (pending) {
+          stream[kRefreshOffsetsAndFetch]()
+        }
+
+        const error = new ProtocolError('COORDINATOR_NOT_AVAILABLE')
+        callback(error)
+        strictEqual(stream.destroyed, true)
+        const [emittedError] = await failed
+        await closed
+
+        strictEqual(emittedError, error)
+        strictEqual(stream.offsetsToFetch.has(`${topic}:0`), false)
+        strictEqual(fetches, fetchesBeforeRefresh)
+      }
+    )
+  }
+}
+
 for (const [name, trigger] of Object.entries(triggers)) {
   test(
     `should restart a revoked partition without committed offsets from the fallback offset on reassignment (${name})`,

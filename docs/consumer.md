@@ -213,6 +213,10 @@ Options:
 
 It also accepts all options of the constructor except `deserializers` and `groupId`.
 
+When a rebalance assigns partitions to a stream, it refreshes their fetch positions. If that refresh fails
+after the consumer's configured retries, the stream emits `error` and is destroyed instead of silently
+leaving the gained partitions without a position. This applies to both group protocols.
+
 For `consume()`, `maxBytesPerPartition` controls the per-partition fetch limit used by the created `MessagesStream`. If omitted, it uses the consumer constructor `maxBytesPerPartition`; if that is also omitted, it uses 1MB or the effective `maxBytes` value for the `consume()` call, whichever is lower.
 
 Larger values reduce the number of fetch round trips and can increase throughput when records are small, at the cost of higher memory usage and longer pauses of the event loop while each response is decoded.

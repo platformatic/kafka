@@ -117,6 +117,7 @@ export const consumerOptionsSchema = {
     context: true,
     streamContext: true,
     leaveGroupTimeout: { type: 'number', minimum: 0 },
+    groupLostRejoinDelay: { type: 'number', minimum: 0, maximum: 2_147_483_647 },
     ...groupOptionsProperties,
     ...consumeOptionsProperties,
     commitLinger: { type: 'number', minimum: 0, maximum: 2147483647 },

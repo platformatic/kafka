@@ -41,6 +41,11 @@ The operation is `joinGroup` or `syncGroup`, identifying the step that exhausted
 commit, or offset fetch triggered the rejoin. The error preserves the underlying cause, including all attempts
 when retries are exhausted. The member ID can be `null` if the broker rejected the previous membership.
 
+After `consumer:group:lost`, the consumer does not join the group again on its own: it stays out of the group until
+`joinGroup()` is called. Set the `groupLostRejoinDelay` constructor option to have it join again after that many
+milliseconds, and keep trying at that interval until a join succeeds, the group is left, or the consumer is closed.
+Each try makes up to `retries` attempts. Do not also call `joinGroup()` from the event when the option is set.
+
 This event fires at most once per established membership. A successful `joinGroup()` re-arms it.
 An initial join failure, a voluntary `leaveGroup()`, and shutdown do not emit it. No loss event is emitted
 after `close()` starts. Existing callback and promise errors remain unchanged, and a failed heartbeat-triggered
@@ -82,6 +87,7 @@ Options:
 | partitionAssignerTopicsSelector | `GroupPartitionsAssignerTopicsSelector`                      |                           | Selects the topic metadata required by a custom `partitionAssigner`. By default, metadata for every member's subscribed topics is required. Return `[]` to request no topic metadata for assignment. Not supported for `groupProtocol=consumer`.                                                                                                                                                     |
 | streamContext                   | `unknown`                                                    |                           | Default opaque user data for `MessagesStream` instances created by this consumer. It is forwarded to stream-owned `ConnectionPool` and `Connection` instances. Kafka never reads, mutates, or interprets this value.                                                                                                                                                                                 |
 | leaveGroupTimeout               | `number`                                                     | Unset                     | Maximum time in milliseconds to wait for a leave request during [`close()`](#closeforce-callback). `0` skips the request, including the temporary leave heartbeat for static members. Defaults to `requestTimeout`. |
+| groupLostRejoinDelay            | `number`                                                     | `0`                       | Time in milliseconds after `consumer:group:lost` before the consumer joins the group again, then between further tries until one succeeds. `0` does not join again. Classic group protocol only. See [Events](#events). |
 
 It also supports all the constructor options of `Base`.
 

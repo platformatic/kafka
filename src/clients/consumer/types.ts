@@ -233,6 +233,7 @@ export type ConsumerOptions<Key, Value, HeaderKey, HeaderValue> = BaseOptions & 
   context?: unknown
   streamContext?: unknown
   leaveGroupTimeout?: number
+  groupLostRejoinDelay?: number
 } & (GroupOptions | ConsumerGroupOptions) &
   ConsumeBaseOptions<Key, Value, HeaderKey, HeaderValue>
 

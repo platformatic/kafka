@@ -2,30 +2,38 @@ import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { test, type TestContext } from 'node:test'
-import { kClosed, kConnections, kMetadata } from '../../../src/clients/base/base.ts'
+import { kClosed, kConnections, kGetApi, kMetadata } from '../../../src/clients/base/base.ts'
 import { consumerGroupHeartbeatV0, offsetCommitV9 } from '../../../src/apis/index.ts'
 import {
+  MessagesStreamModes,
   MultipleErrors,
   ProduceAcks,
+  protocolErrors,
   ProtocolError,
   ResponseError,
   sleep,
   TimeoutError,
   UnsupportedApiError,
   UserError,
+  type API,
+  type Callback,
   type CallbackWithPromise,
   type ClusterMetadata,
+  type Consumer,
+  type MessagesStream,
   type MessageToProduce,
   type ProducerOptions
 } from '../../../src/index.ts'
 import {
   createConsumer,
+  createGroupId,
   createProducer,
   createTopic,
   isKafka,
   mockAPI,
   mockedErrorMessage,
   mockMetadata,
+  mockMethod,
   mockUnavailableAPI,
   waitFor
 } from '../../helpers.ts'
@@ -464,3 +472,230 @@ test('#updateAssignments should handle metadata error', skipConsumerGroupProtoco
   // The error was handled rather than thrown, and the assignment was unchanged at delivery.
   await stream.close()
 })
+
+interface TracedConsumerGroupHeartbeat {
+  epoch: number
+  topics: string[]
+  ownedPartitions: number
+  responseEpoch?: number
+  error?: Error
+}
+
+// Records the ConsumerGroupHeartbeat requests of a consumer. When intercept returns an error, the request is not sent
+// and fails with that error.
+function traceConsumerGroupHeartbeats (
+  consumer: Consumer<Buffer, Buffer, Buffer, Buffer>,
+  intercept?: (request: TracedConsumerGroupHeartbeat) => Error | undefined
+): TracedConsumerGroupHeartbeat[] {
+  const requests: TracedConsumerGroupHeartbeat[] = []
+
+  mockMethod(
+    consumer,
+    kGetApi,
+    () => true,
+    null,
+    null,
+    (original, ...args) => {
+      const [name, callback] = args as [string, Callback<API<unknown[], { memberEpoch: number }>>]
+
+      if (name !== 'ConsumerGroupHeartbeat') {
+        original(...args)
+        return true
+      }
+
+      original(name, (error: Error | null, api: API<unknown[], { memberEpoch: number }>) => {
+        if (error) {
+          callback(error)
+          return
+        }
+
+        const traced = (...apiArgs: unknown[]) => {
+          const request: TracedConsumerGroupHeartbeat = {
+            epoch: apiArgs[3] as number,
+            topics: [...(apiArgs[7] as string[])],
+            ownedPartitions: ((apiArgs[10] as { partitions: number[] }[] | null) ?? []).reduce(
+              (total, { partitions }) => total + partitions.length,
+              0
+            )
+          }
+          requests.push(request)
+
+          const apiCallback = apiArgs.at(-1) as Callback<{ memberEpoch: number }>
+          const injected = intercept?.(request)
+          if (injected) {
+            request.error = injected
+            apiCallback(injected, undefined as unknown as { memberEpoch: number })
+            return
+          }
+
+          apiArgs[apiArgs.length - 1] = (error: Error | null, response: { memberEpoch: number }) => {
+            if (error) {
+              request.error = error
+            } else {
+              request.responseEpoch = response.memberEpoch
+            }
+
+            apiCallback(error, response)
+          }
+
+          api(...(apiArgs as Parameters<typeof api>))
+        }
+
+        callback(null, Object.assign(traced, { version: api.version }) as unknown as typeof api)
+      })
+
+      return true
+    }
+  )
+
+  return requests
+}
+
+async function consumeOneMessage (
+  t: TestContext,
+  stream: MessagesStream<Buffer, Buffer, Buffer, Buffer>,
+  topic: string
+): Promise<void> {
+  const received = once(stream, 'data')
+  await produceTestMessages({ t, messages: [{ topic, key: 'key', value: 'value' }] })
+  await received
+}
+
+// Before Kafka 4.2 (KAFKA-19233) the coordinator fences a heartbeat with epoch 0 from a member which it knows, once the
+// member epoch has changed since the member joined. The first heartbeat of the consumer must be its only join.
+function assertSingleJoin (requests: TracedConsumerGroupHeartbeat[]): void {
+  deepStrictEqual(
+    requests.filter(request => request.epoch === 0).length,
+    1,
+    'only the first heartbeat should use epoch 0'
+  )
+  deepStrictEqual(
+    requests.filter(request => request.error).map(request => request.error!.message),
+    []
+  )
+}
+
+test(
+  'consume of a new topic should change the subscription of a member at its current epoch',
+  skipConsumerGroupProtocol,
+  async t => {
+    const consumer = createConsumer(t, { groupProtocol: 'consumer' })
+    const topics = [await createTopic(t, true), await createTopic(t, true), await createTopic(t, true)]
+    const requests = traceConsumerGroupHeartbeats(consumer)
+
+    for (const [i, topic] of topics.entries()) {
+      const stream = await consumer.consume({ topics: [topic], mode: MessagesStreamModes.EARLIEST })
+      await consumeOneMessage(t, stream, topic)
+
+      // Except for the first call, the topic is subscribed with an epoch above 0 and with the partitions already owned
+      const subscription = requests.find(request => request.topics.includes(topic))!
+      if (i > 0) {
+        ok(subscription.epoch > 0, 'the subscription change should keep the member epoch')
+        ok(subscription.ownedPartitions > 0, 'the subscription change should report the owned partitions')
+      }
+    }
+
+    strictEqual(consumer.isActive(), true)
+    assertSingleJoin(requests)
+  }
+)
+
+test(
+  'consume of a topic whose stream was closed should not join the group again',
+  skipConsumerGroupProtocol,
+  async t => {
+    const consumer = createConsumer(t, { groupProtocol: 'consumer' })
+    const topic = await createTopic(t, true)
+    const requests = traceConsumerGroupHeartbeats(consumer)
+
+    const first = await consumer.consume({ topics: [topic] })
+    await first.close()
+
+    // The heartbeats with the now empty subscription move the member to a new epoch
+    await waitFor(() => ok(requests.some(request => request.topics.length === 0 && (request.responseEpoch ?? 0) > 1)), {
+      timeout: 5000
+    })
+
+    const stream = await consumer.consume({ topics: [topic], mode: MessagesStreamModes.EARLIEST })
+    await consumeOneMessage(t, stream, topic)
+
+    strictEqual(consumer.isActive(), true)
+    assertSingleJoin(requests)
+  }
+)
+
+test(
+  'consume of a new topic should not join the group again after another member joined',
+  skipConsumerGroupProtocol,
+  async t => {
+    const groupId = createGroupId()
+    const topicA = await createTopic(t, true)
+    const topicB = await createTopic(t, true)
+    const consumer1 = createConsumer(t, { groupId, groupProtocol: 'consumer' })
+    const consumer2 = createConsumer(t, { groupId, groupProtocol: 'consumer' })
+    const requests = traceConsumerGroupHeartbeats(consumer1)
+
+    await consumer1.consume({ topics: [topicA] })
+    await consumer2.consume({ topics: [topicA] })
+
+    // The join of the second member moves the first one to a new epoch
+    await waitFor(() => ok(requests.some(request => (request.responseEpoch ?? 0) > 1)), { timeout: 5000 })
+
+    const stream = await consumer1.consume({ topics: [topicB], mode: MessagesStreamModes.EARLIEST })
+    await consumeOneMessage(t, stream, topicB)
+
+    strictEqual(consumer1.isActive(), true)
+    assertSingleJoin(requests)
+  }
+)
+
+for (const errorId of ['UNKNOWN_MEMBER_ID', 'FENCED_MEMBER_EPOCH'] as const) {
+  test(
+    `consume should join the group again from epoch 0 when its subscription change fails with ${errorId}`,
+    skipConsumerGroupProtocol,
+    async t => {
+      const consumer = createConsumer(t, { groupProtocol: 'consumer' })
+      const topicA = await createTopic(t, true)
+      const topicB = await createTopic(t, true)
+
+      // The error as the broker returns it, so that the heartbeat handler sees it too
+      const errorCode = protocolErrors[errorId].code
+      let failing = false
+      const requests = traceConsumerGroupHeartbeats(consumer, request => {
+        if (failing && request.epoch > 0 && request.topics.includes(topicB)) {
+          failing = false
+          return new ResponseError(
+            consumerGroupHeartbeatV0.api.key,
+            1,
+            { '/': [errorCode, null] },
+            {
+              throttleTimeMs: 0,
+              errorCode,
+              errorMessage: errorId,
+              memberId: null,
+              memberEpoch: 0,
+              heartbeatIntervalMs: 0,
+              assignment: null
+            }
+          )
+        }
+      })
+
+      await consumer.consume({ topics: [topicA] })
+
+      failing = true
+      const stream = await consumer.consume({ topics: [topicB], mode: MessagesStreamModes.EARLIEST })
+      await consumeOneMessage(t, stream, topicB)
+
+      const failed = requests.findIndex(request => request.error)
+      ok(failed > 0, 'the subscription change should have failed')
+      ok(
+        requests
+          .slice(failed + 1)
+          .some(request => request.epoch === 0 && request.topics.includes(topicB) && !request.error),
+        'the member should join again from epoch 0'
+      )
+      strictEqual(consumer.isActive(), true)
+    }
+  )
+}

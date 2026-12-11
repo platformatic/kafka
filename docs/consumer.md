@@ -365,8 +365,7 @@ The consumer supports automatic deserialization through schema registries like [
 Example with Confluent Schema Registry:
 
 ```typescript
-import { Consumer } from '@platformatic/kafka'
-import { ConfluentSchemaRegistry } from '@platformatic/kafka/registries'
+import { ConfluentSchemaRegistry, Consumer } from '@platformatic/kafka'
 
 // Create a schema registry instance
 const registry = new ConfluentSchemaRegistry({

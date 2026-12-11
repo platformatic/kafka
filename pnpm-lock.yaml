@@ -79,8 +79,8 @@ importers:
         specifier: ^12.0.0
         version: 12.0.0
       cleaner-spec-reporter:
-        specifier: ^2.0.1
-        version: 2.0.1
+        specifier: ^3.0.0
+        version: 3.0.1
       cronometro:
         specifier: ^7.0.1
         version: 7.0.1
@@ -1553,9 +1553,9 @@ packages:
   cjs-module-lexer@2.3.0:
     resolution: {integrity: sha512-lmNyBzi6iYiqyrExTctfmjd8tInx+dHu9PBomTfH5RXS53c27JMFJgzNv5TyAnm3PgGf+MLy0+Ws41/HlVxdKQ==}
 
-  cleaner-spec-reporter@2.0.1:
-    resolution: {integrity: sha512-ayqqK85LkMwAZIRnL0WiLG8HU5gjmq9XNKpUK4F8xE1ydnJM/E6qbaYflOyhSUmxleC0wFJnzCHE8VNh5npnIA==}
-    engines: {node: '>= 22.21.0'}
+  cleaner-spec-reporter@3.0.1:
+    resolution: {integrity: sha512-rufikKjPug56jOgr17HMv2HyAudEKCSs6USzmq/s218uDjGdWlDCDUi2WxMg4xDS9vf1MO7gPbVyx+o/JRZ39A==}
+    engines: {node: '>= 24.0.0'}
 
   cliui@9.0.1:
     resolution: {integrity: sha512-k7ndgKhwoQveBL+/1tqGJYNz097I7WOvwbmmU2AR5+magtbjPWQTS1C5vzGkBC8Ym8UWRzfKUzUUqFLypY4Q+w==}
@@ -4520,7 +4520,7 @@ snapshots:
 
   cjs-module-lexer@2.3.0: {}
 
-  cleaner-spec-reporter@2.0.1: {}
+  cleaner-spec-reporter@3.0.1: {}
 
   cliui@9.0.1:
     dependencies:

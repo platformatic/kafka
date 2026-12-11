@@ -16,6 +16,7 @@ export interface ScramAlgorithmDefinition {
   keyLength: number
   algorithm: string
   minIterations: number
+  maxIterations: number
 }
 
 export interface ScramCryptoModule {
@@ -30,13 +31,15 @@ export const ScramAlgorithms = {
     id: 'SHA-256',
     keyLength: 32,
     algorithm: 'sha256',
-    minIterations: 4096
+    minIterations: 4096,
+    maxIterations: 16384
   },
   'SHA-512': {
     id: 'SHA-512',
     keyLength: 64,
     algorithm: 'sha512',
-    minIterations: 4096
+    minIterations: 4096,
+    maxIterations: 16384
   }
 } as const
 export type ScramAlgorithm = keyof typeof ScramAlgorithms
@@ -135,7 +138,7 @@ function performAuthentication (
 
     // Extract some parameters
     const salt = Buffer.from(firstData.s, 'base64')
-    const iterations = parseInt(firstData.i, 10)
+    const iterations = Number(firstData.i)
     const serverNonce = firstData.r
     const serverFirstMessage = firstData.__original
 
@@ -143,10 +146,21 @@ function performAuthentication (
     if (!serverNonce.startsWith(clientNonce)) {
       callback(new AuthenticationError('Server nonce does not start with client nonce.'))
       return
+    } else if (!/^\d+$/.test(firstData.i) || !Number.isInteger(iterations)) {
+      callback(new AuthenticationError(`Invalid SCRAM iteration count: ${firstData.i}`))
+      return
     } else if (definition.minIterations > iterations) {
       callback(
         new AuthenticationError(
           `Algorithm ${algorithm} requires at least ${definition.minIterations} iterations, while ${iterations} were requested.`
+        )
+      )
+
+      return
+    } else if (iterations > definition.maxIterations) {
+      callback(
+        new AuthenticationError(
+          `Algorithm ${algorithm} allows at most ${definition.maxIterations} iterations, while ${iterations} were requested.`
         )
       )
 

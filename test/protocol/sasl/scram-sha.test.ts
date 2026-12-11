@@ -15,11 +15,13 @@ test('ScramAlgorithms should have correct definitions', () => {
   strictEqual(ScramAlgorithms['SHA-256'].keyLength, 32)
   strictEqual(ScramAlgorithms['SHA-256'].algorithm, 'sha256')
   strictEqual(ScramAlgorithms['SHA-256'].minIterations, 4096)
+  strictEqual(ScramAlgorithms['SHA-256'].maxIterations, 16384)
 
   // SHA-512
   strictEqual(ScramAlgorithms['SHA-512'].keyLength, 64)
   strictEqual(ScramAlgorithms['SHA-512'].algorithm, 'sha512')
   strictEqual(ScramAlgorithms['SHA-512'].minIterations, 4096)
+  strictEqual(ScramAlgorithms['SHA-512'].maxIterations, 16384)
 })
 
 // Test createNonce function
@@ -227,6 +229,95 @@ test('authenticate should check for minimum required iterations', async () => {
     }
   )
 })
+
+for (const algorithm of ['SHA-256', 'SHA-512'] as const) {
+  for (const iterations of ['16385', 'abc', '', '4096.5', '4096abc']) {
+    test(`authenticate should reject ${algorithm} iteration count ${JSON.stringify(iterations)} before hi`, async t => {
+      const hi = t.mock.fn(async () => Buffer.alloc(ScramAlgorithms[algorithm].keyLength))
+      const api = t.mock.fn((
+        _: Connection,
+        payload: Buffer | null,
+        callback: CallbackWithPromise<SaslAuthenticateResponse>
+      ) => {
+        const clientNonce = payload!.toString().split('r=')[1]
+
+        callback(null, {
+          errorCode: 0,
+          errorMessage: null,
+          authBytes: Buffer.from(`r=${clientNonce}server,s=c2FsdA==,i=${iterations}`),
+          sessionLifetimeMs: 3600000n
+        })
+      })
+
+      await rejects(
+        authenticate(
+          api as unknown as saslAuthenticateV2.SASLAuthenticationAPI,
+          {} as Connection,
+          algorithm,
+          'testuser',
+          'testpass',
+          { ...defaultCrypto, hi }
+        ),
+        (error: Error) => {
+          ok(error instanceof AuthenticationError)
+          strictEqual(error.code, 'PLT_KFK_AUTHENTICATION')
+          strictEqual(
+            error.message,
+            iterations === '16385'
+              ? `Algorithm ${algorithm} allows at most 16384 iterations, while 16385 were requested.`
+              : `Invalid SCRAM iteration count: ${iterations}`
+          )
+          return true
+        }
+      )
+      strictEqual(hi.mock.callCount(), 0)
+      strictEqual(api.mock.callCount(), 1)
+    })
+  }
+
+  for (const iterations of [4096, 16384]) {
+    test(`authenticate should accept ${algorithm} with ${iterations} iterations`, async t => {
+      const hi = t.mock.fn(defaultCrypto.hi)
+      const serverSignature = Buffer.alloc(ScramAlgorithms[algorithm].keyLength)
+      const api = t.mock.fn((
+        _: Connection,
+        payload: Buffer | null,
+        callback: CallbackWithPromise<SaslAuthenticateResponse>
+      ) => {
+        const clientNonce = payload!.toString().split('r=')[1]
+
+        callback(null, {
+          errorCode: 0,
+          errorMessage: null,
+          authBytes: Buffer.from(
+            api.mock.callCount() === 0
+              ? `r=${clientNonce}server,s=c2FsdA==,i=${iterations}`
+              : `v=${serverSignature.toString('base64')}`
+          ),
+          sessionLifetimeMs: 3600000n
+        })
+      })
+
+      const response = await authenticate(
+        api as unknown as saslAuthenticateV2.SASLAuthenticationAPI,
+        {} as Connection,
+        algorithm,
+        'testuser',
+        'testpass',
+        {
+          ...defaultCrypto,
+          hi,
+          hmac: () => serverSignature
+        }
+      )
+
+      strictEqual(response.errorCode, 0)
+      strictEqual(hi.mock.callCount(), 1)
+      strictEqual(hi.mock.calls[0].arguments[3], iterations)
+      strictEqual(api.mock.callCount(), 2)
+    })
+  }
+}
 
 // Test error handling for unsupported algorithms
 test('authenticate should throw for unsupported algorithm', async () => {

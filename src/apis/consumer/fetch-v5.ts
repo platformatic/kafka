@@ -1,6 +1,6 @@
 import { ResponseError } from '../../errors.ts'
 import { Reader } from '../../protocol/reader.ts'
-import { readRecordsBatches, type RecordsBatch } from '../../protocol/records.ts'
+import { readRecordsBatches, type RecordsBatch, type RecordsContext } from '../../protocol/records.ts'
 import { Writer } from '../../protocol/writer.ts'
 import { createAPI, type ResponseErrorWithLocation } from '../definitions.ts'
 
@@ -123,7 +123,8 @@ export function parseResponse (
   _correlationId: number,
   apiKey: number,
   apiVersion: number,
-  reader: Reader
+  reader: Reader,
+  context?: unknown
 ): FetchResponse {
   const errors: ResponseErrorWithLocation[] = []
   const response: FetchResponse = {
@@ -158,7 +159,7 @@ export function parseResponse (
             if (records === null) {
               partition.records = null
             } else if (records.length > 0) {
-              partition.records = readRecordsBatches(Reader.from(records))
+              partition.records = readRecordsBatches(Reader.from(records), (context as RecordsContext | undefined)?.rawRecords)
             } else {
               partition.records = []
             }

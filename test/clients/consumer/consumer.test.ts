@@ -74,6 +74,7 @@ import {
   type ProducerOptions,
   ProtocolError,
   Reader,
+  readRecord,
   type RecordsBatch,
   ResponseError,
   sleep,
@@ -1957,6 +1958,46 @@ test('consumer should properly consume messages with maxBytesPerPartition limit'
   }
 
   strictEqual(receivedMessages, publishMessages)
+})
+
+test('fetch should return compressed raw records when decoding is disabled', async t => {
+  const consumer = createConsumer(t)
+  const producer = createProducer(t, { compression: 'gzip' })
+  const topic = await createTopic(t, true)
+  await producer.send({ messages: [{ topic, partition: 0, value: Buffer.from('raw-value') }] })
+
+  const metadata = await consumer.metadata({ topics: [topic] })
+  const topicInfo = metadata.topics.get(topic)!
+  const options = {
+    node: topicInfo.partitions[0].leader,
+    maxWaitTime: 0,
+    minBytes: 0,
+    topics: [{
+      topicId: topicInfo.id,
+      partitions: [{
+        partition: 0,
+        currentLeaderEpoch: -1,
+        fetchOffset: 0n,
+        lastFetchedEpoch: -1,
+        partitionMaxBytes: 1048576
+      }]
+    }]
+  }
+  const [response, decoded] = await Promise.all([
+    consumer.fetch({ ...options, rawRecords: true }),
+    consumer.fetch(options)
+  ])
+
+  const batch = response.responses[0].partitions[0].records![0]
+  deepStrictEqual(batch.records, [])
+  strictEqual(batch.recordsCount, 1)
+  ok(Buffer.isBuffer(batch.rawRecords))
+  strictEqual(batch.attributes & 0b111, 1)
+  const record = readRecord(Reader.from(zlib.gunzipSync(batch.rawRecords)))
+  strictEqual(record.value!.toString(), 'raw-value')
+  const decodedBatch = decoded.responses[0].partitions[0].records![0]
+  strictEqual(decodedBatch.records[0].value!.toString(), 'raw-value')
+  strictEqual('rawRecords' in decodedBatch, false)
 })
 
 test('fetch should return data and support diagnostic channels', async t => {

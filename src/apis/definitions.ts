@@ -14,17 +14,20 @@ export type ResponseParser<ReturnType> = (
   correlationId: number,
   apiKey: number,
   apiVersion: number,
-  reader: Reader
+  reader: Reader,
+  context?: unknown
 ) => ReturnType | Promise<ReturnType>
 
 export type ResponseErrorWithLocation = [string, [number, NullableString]]
 
 export type APIWithCallback<RequestArguments extends Array<unknown>, ResponseType> = (
+  this: unknown,
   connection: Connection,
   ...args: [...RequestArguments, ...Partial<CallbackArguments<ResponseType>>]
 ) => void
 
 export type APIWithPromise<RequestArguments extends Array<unknown>, ResponseType> = (
+  this: unknown,
   connection: Connection,
   ...args: RequestArguments
 ) => Promise<ResponseType>
@@ -44,11 +47,13 @@ export function createAPI<RequestArguments extends Array<unknown>, ResponseType>
   hasResponseHeaderTaggedFields: boolean = true
 ): API<RequestArguments, ResponseType> {
   const api = function api (
+    this: unknown,
     connection: Connection,
     ...args: [...RequestArguments, ...Partial<CallbackArguments<ResponseType>>]
   ): void {
     const cb = typeof args[args.length - 1] === 'function' ? (args.pop() as Callback<ResponseType>) : () => {}
 
+    // The invocation receiver is opaque context for this request, not state on the shared API.
     connection.send(
       apiKey,
       apiVersion,
@@ -56,7 +61,8 @@ export function createAPI<RequestArguments extends Array<unknown>, ResponseType>
       parseResponse,
       hasRequestHeaderTaggedFields,
       hasResponseHeaderTaggedFields,
-      cb
+      cb,
+      this
     )
   }
 

@@ -1124,6 +1124,29 @@ test('constructor should validate leaveGroupTimeout', async t => {
   }
 })
 
+test('constructor should validate groupLostRejoinDelay', async t => {
+  for (const groupLostRejoinDelay of [-1, NaN, Infinity, 2_147_483_648, 'invalid']) {
+    throws(
+      () =>
+        new Consumer({
+          clientId: 'test-client',
+          bootstrapBrokers: kafkaBootstrapServers,
+          groupId: 'test-group',
+          // @ts-expect-error - Intentionally passing an invalid option.
+          groupLostRejoinDelay,
+          strict: true
+        }),
+      (error: Error) =>
+        error instanceof UserError && error.code === UserError.code && error.message.includes('groupLostRejoinDelay')
+    )
+  }
+
+  for (const groupLostRejoinDelay of [undefined, 0, 20, 2_147_483_647]) {
+    const consumer = createConsumer(t, { groupLostRejoinDelay, strict: true })
+    await consumer.close()
+  }
+})
+
 for (const groupProtocol of ['classic', 'consumer'] as const) {
   const options = groupProtocol === 'consumer' ? skipConsumerGroupProtocol : {}
 
@@ -8003,6 +8026,122 @@ test('group loss should not report an initial join failure or voluntary leave', 
   await rejects(consumer.joinGroup(), UnsupportedApiError)
 
   strictEqual(losses.length, 0)
+})
+
+// Answers JoinGroup with COORDINATOR_NOT_AVAILABLE while failing() is true, and counts the JoinGroup requests.
+function failJoinGroupWhile (consumer: Consumer, failing: () => boolean): { joins: number } {
+  const counter = { joins: 0 }
+
+  mockMethod(
+    consumer,
+    kGetApi,
+    () => true,
+    null,
+    null,
+    (original, ...args) => {
+      const [name, callback] = args
+      if (name === 'JoinGroup') {
+        counter.joins++
+
+        if (failing()) {
+          callback(new ProtocolError('COORDINATOR_NOT_AVAILABLE'))
+          return true
+        }
+      }
+
+      original(...args)
+      return true
+    }
+  )
+
+  return counter
+}
+
+// A heartbeat asks for a rejoin, and the rejoin fails at once, so the membership is lost.
+async function loseGroup (consumer: Consumer, failing: () => boolean): Promise<{ joins: number }> {
+  await consumer.joinGroup()
+  consumer[kOptions].retries = 0
+
+  const counter = failJoinGroupWhile(consumer, failing)
+  const lost = once(consumer, 'consumer:group:lost')
+  mockAPI(consumer[kConnections], heartbeatV4.api.key, new ProtocolError('REBALANCE_IN_PROGRESS'))
+  await lost
+
+  strictEqual(consumer.isActive(), false)
+  return counter
+}
+
+test('group loss should not join again without groupLostRejoinDelay', async t => {
+  const consumer = createConsumer(t, { heartbeatInterval: 300 })
+  consumer.on('error', () => {})
+
+  let failing = true
+  const counter = await loseGroup(consumer, () => failing)
+  failing = false
+  await sleep(1000)
+
+  strictEqual(counter.joins, 1)
+  strictEqual(consumer.isActive(), false)
+})
+
+test('group loss should join again after groupLostRejoinDelay until a join succeeds', async t => {
+  const consumer = createConsumer(t, { heartbeatInterval: 300, groupLostRejoinDelay: 200 })
+  consumer.on('error', () => {})
+  const losses: ConsumerGroupLostPayload[] = []
+  consumer.on('consumer:group:lost', payload => losses.push(payload))
+
+  let failing = true
+  const counter = await loseGroup(consumer, () => failing)
+
+  // Each failed join is followed by another one, without another consumer:group:lost
+  await waitFor(() => ok(counter.joins >= 3), { timeout: 5000 })
+  strictEqual(consumer.isActive(), false)
+  strictEqual(losses.length, 1)
+
+  failing = false
+  await once(consumer, 'consumer:group:join')
+  await waitFor(() => strictEqual(consumer.isActive(), true), { timeout: 5000 })
+
+  // Once joined, it stops joining again
+  const joins = counter.joins
+  await sleep(600)
+  strictEqual(counter.joins, joins)
+  strictEqual(losses.length, 1)
+})
+
+test('group loss should join again after groupLostRejoinDelay on every loss', async t => {
+  const consumer = createConsumer(t, { heartbeatInterval: 300, groupLostRejoinDelay: 200 })
+  consumer.on('error', () => {})
+
+  for (let episode = 0; episode < 2; episode++) {
+    let failing = true
+    const counter = await loseGroup(consumer, () => failing)
+    failing = false
+
+    await once(consumer, 'consumer:group:join')
+    await waitFor(() => strictEqual(consumer.isActive(), true), { timeout: 5000 })
+    ok(counter.joins >= 2)
+  }
+})
+
+test('group loss should not join again after groupLostRejoinDelay once the group is left or the consumer closed', async t => {
+  for (const stop of ['leaveGroup', 'close'] as const) {
+    const consumer = createConsumer(t, { heartbeatInterval: 300, groupLostRejoinDelay: 300 })
+    consumer.on('error', () => {})
+
+    let failing = true
+    const counter = await loseGroup(consumer, () => failing)
+    failing = false
+    if (stop === 'leaveGroup') {
+      await consumer.leaveGroup()
+    } else {
+      await consumer.close(true)
+    }
+    await sleep(1000)
+
+    strictEqual(counter.joins, 1, stop)
+    strictEqual(consumer.isActive(), false, stop)
+  }
 })
 
 test('a late UNKNOWN_MEMBER_ID from OffsetCommit should preserve the rejoined membership', async t => {

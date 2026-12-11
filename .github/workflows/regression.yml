@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         kafka-version: [7.5.0, 7.6.0, 7.7.0, 7.8.0, 7.9.0, 8.0.0, 8.1.0, 8.2.0]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment: regression
     timeout-minutes: 180
     env:
@@ -51,8 +51,7 @@ jobs:
 
       - name: Install System Dependencies
         run: |
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y krb5-user
+          ./.github/scripts/apt-install.sh krb5-user
 
       - name: Install NPM Dependencies
         run: pnpm install --frozen-lockfile
@@ -101,7 +100,7 @@ jobs:
 
   redpanda-regression:
     name: Regression / Redpanda
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment: regression
     timeout-minutes: 30
     env:
@@ -148,7 +147,7 @@ jobs:
   eventhubs-regression:
     name: Regression / Azure Event Hubs
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment: eventhubs
     timeout-minutes: 45
     env:
@@ -218,7 +217,7 @@ jobs:
   oracle-authentication:
     name: Regression / Oracle Streaming
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment: oracle
     timeout-minutes: 65
     env:
@@ -308,7 +307,7 @@ jobs:
 
   legacy-regression:
     name: Regression / Apache Kafka 1.1.0
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment: regression
     timeout-minutes: 180
     env:
@@ -440,7 +439,7 @@ jobs:
         performance
       ]
     if: ${{ always() }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Download regression artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093

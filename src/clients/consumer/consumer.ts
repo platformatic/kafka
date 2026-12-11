@@ -214,6 +214,8 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   #membershipActive: boolean
   #membershipEstablished: boolean
   #isLeader: boolean
+  #groupSubscriptionPartitions: Map<string, number>
+  #subscriptionChanged: boolean
   #protocol: string | null
   #coordinatorId: number | null
   #heartbeatInterval: NodeJS.Timeout | null
@@ -272,6 +274,8 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     this.#membershipActive = false
     this.#membershipEstablished = false
     this.#isLeader = false
+    this.#groupSubscriptionPartitions = new Map()
+    this.#subscriptionChanged = false
     this.#protocol = null
     this.#coordinatorId = null
     this.#heartbeatInterval = null
@@ -1712,10 +1716,10 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           return
         }
 
-        if (error) {
+        if (error || this.#subscriptionChanged) {
           this.#cancelHeartbeat()
 
-          if (this.#getRejoinError(error, sent)) {
+          if ((!error && this.#subscriptionChanged) || (error && this.#getRejoinError(error, sent))) {
             if (drain) {
               // The cooperative sync already owns the next rejoin.
               this.#finishDrain?.()
@@ -1728,7 +1732,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
             this.#resetHeartbeatStall()
             this.#trackHeartbeatStall(
               options,
-              error,
+              error ?? undefined,
               options.rebalanceTimeout + this.#heartbeatStallTimeoutFor(options)
             )
 
@@ -1765,7 +1769,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           }, options.heartbeatInterval)
 
           this.emitWithDebug('consumer:heartbeat', 'error', { ...eventPayload, error })
-          this.#trackHeartbeatStall(options, error)
+          this.#trackHeartbeatStall(options, error ?? undefined)
         } else {
           this.#lastHeartbeat = new Date()
           this.#resetHeartbeatStall()
@@ -2478,6 +2482,8 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           this.memberId = response!.memberId!
           this.generationId = response!.generationId
           this.#isLeader = response!.leader === this.memberId
+          this.#groupSubscriptionPartitions = new Map()
+          this.#subscriptionChanged = false
           this.#protocol = response!.protocolName!
 
           this.#members = new Map()
@@ -2933,10 +2939,21 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
             return
           }
 
-          this[kMetadata]({ topics: this.topics.current }, (error, metadata) => {
+          // The classic leader must watch every topic used to compute the group assignment,
+          // including subscriptions of other members and topics with no local fetches.
+          const watchSubscription = operationId === 'heartbeat' && this.#isLeader
+          const subscription = this.#groupSubscriptionPartitions
+          const topics = watchSubscription ? [...subscription.keys()] : this.topics.current
+          this[kMetadata]({ topics }, (error, metadata) => {
             if (error) {
               retryCallback(this.#handleError(error))
               return
+            }
+
+            if (watchSubscription && subscription === this.#groupSubscriptionPartitions) {
+              this.#subscriptionChanged = topics.some(
+                topic => metadata!.topics.get(topic)?.partitionsCount !== subscription.get(topic)
+              )
             }
 
             this[kGetConnection](metadata!.brokers.get(coordinatorId!)!, (error, connection) => {
@@ -3112,6 +3129,11 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     partitionsAssigner: GroupPartitionsAssigner | null,
     metadata: ClusterMetadata
   ): SyncGroupRequestAssignment[] {
+    // Keep an independent snapshot: metadata caches can be refreshed by streams between heartbeats.
+    this.#groupSubscriptionPartitions = new Map(
+      [...metadata.topics].map(([topic, metadata]) => [topic, metadata.partitionsCount])
+    )
+
     const partitionTracker: Map<string, { next: number; max: number }> = new Map()
 
     // First of all, layout topics-partitions in a list

@@ -71,7 +71,7 @@ jobs:
           printf 'run-id=%s\n' "$run_id" >> "$GITHUB_OUTPUT"
           printf 'run-url=%s\n' "$run_url" >> "$GITHUB_OUTPUT"
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: latest
       - name: Use supported Node.js Version

@@ -43,7 +43,7 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
         with:
-          version: 11.1.0
+          version: 12.28.0
       - name: Install Kerberos development libraries
         run: |
           sudo apt-get update

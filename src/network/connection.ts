@@ -146,6 +146,14 @@ export interface Request {
 
 type PendingRequest = Request & { runInAsyncScope: AsyncResource['runInAsyncScope'] }
 
+function isCertificateVerificationError (error: NodeJS.ErrnoException): boolean {
+  const code = error.code ?? ''
+  return (
+    /^(UNABLE_TO_|SELF_SIGNED_|CERT_)/.test(code) ||
+    ['DEPTH_ZERO_SELF_SIGNED_CERT', 'ERR_TLS_CERT_ALTNAME_INVALID', 'HOSTNAME_MISMATCH'].includes(code)
+  )
+}
+
 /*
   Returns a function which invokes fn in the async context of the resource.
 
@@ -1049,7 +1057,11 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
 
   #onConnectionError (host: string, port: number, diagnosticContext: DiagnosticContext, cause: Error): void {
     this.#endFactoryAttempt()
-    const error = new NetworkError(`Connection to ${host}:${port} failed.`, { cause, broker: { host, port } })
+    const error = new NetworkError(`Connection to ${host}:${port} failed.`, {
+      cause,
+      broker: { host, port },
+      canRetry: !this.#options.tls || !isCertificateVerificationError(cause)
+    })
     this.#status = ConnectionStatuses.ERROR
     clearTimeout(this.#reauthenticationTimeout)
 

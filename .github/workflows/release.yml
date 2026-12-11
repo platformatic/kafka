@@ -27,7 +27,7 @@ jobs:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Require successful regression
         if: ${{ inputs.skip_regression != true }}
         id: regression

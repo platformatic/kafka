@@ -280,6 +280,7 @@ export class MessagesStream<
   #partitionBackoffs: Map<string, NodeJS.Timeout>
   #pendingDeserializations: number
   #backoffFetchPending: boolean
+  #fetchErrorTimer: NodeJS.Timeout | undefined
   #keyDeserializer: DeserializerWithHeaders<Key, HeaderKey, HeaderValue>
   #valueDeserializer: DeserializerWithHeaders<Value, HeaderKey, HeaderValue>
   #headerKeyDeserializer: Deserializer<HeaderKey>
@@ -407,6 +408,7 @@ export class MessagesStream<
     this.#partitionBackoffs = new Map()
     this.#pendingDeserializations = 0
     this.#backoffFetchPending = false
+    this.#fetchErrorTimer = undefined
     this.#keyDeserializer =
       deserializers?.key ?? (noopDeserializer as DeserializerWithHeaders<Key, HeaderKey, HeaderValue>)
     this.#valueDeserializer =
@@ -680,6 +682,7 @@ export class MessagesStream<
   addListener (event: 'autocommit', listener: (err: Error, offsets: CommitOptionsPartition[]) => void): this
   addListener (event: 'fetch', listener: () => void): this
   addListener (event: 'partitionError', listener: (error: PartitionFetchError) => void): this
+  addListener (event: 'fetchError', listener: (error: Error) => void): this
   addListener (event: 'offsets', listener: () => void): this
   addListener (event: 'data', listener: (item: Item) => void): this
   addListener (event: 'close', listener: () => void): this
@@ -696,6 +699,7 @@ export class MessagesStream<
   on (event: 'autocommit', listener: (err: Error, offsets: CommitOptionsPartition[]) => void): this
   on (event: 'fetch', listener: () => void): this
   on (event: 'partitionError', listener: (error: PartitionFetchError) => void): this
+  on (event: 'fetchError', listener: (error: Error) => void): this
   on (event: 'offsets', listener: () => void): this
   on (event: 'data', listener: (item: Item) => void): this
   on (event: 'close', listener: () => void): this
@@ -712,6 +716,7 @@ export class MessagesStream<
   once (event: 'autocommit', listener: (err: Error, offsets: CommitOptionsPartition[]) => void): this
   once (event: 'fetch', listener: () => void): this
   once (event: 'partitionError', listener: (error: PartitionFetchError) => void): this
+  once (event: 'fetchError', listener: (error: Error) => void): this
   once (event: 'offsets', listener: () => void): this
   once (event: 'data', listener: (item: Item) => void): this
   once (event: 'close', listener: () => void): this
@@ -728,6 +733,7 @@ export class MessagesStream<
   prependListener (event: 'autocommit', listener: (err: Error, offsets: CommitOptionsPartition[]) => void): this
   prependListener (event: 'fetch', listener: () => void): this
   prependListener (event: 'partitionError', listener: (error: PartitionFetchError) => void): this
+  prependListener (event: 'fetchError', listener: (error: Error) => void): this
   prependListener (event: 'offsets', listener: () => void): this
   prependListener (event: 'data', listener: (item: Item) => void): this
   prependListener (event: 'close', listener: () => void): this
@@ -744,6 +750,7 @@ export class MessagesStream<
   prependOnceListener (event: 'autocommit', listener: (err: Error, offsets: CommitOptionsPartition[]) => void): this
   prependOnceListener (event: 'fetch', listener: () => void): this
   prependOnceListener (event: 'partitionError', listener: (error: PartitionFetchError) => void): this
+  prependOnceListener (event: 'fetchError', listener: (error: Error) => void): this
   prependOnceListener (event: 'offsets', listener: () => void): this
   prependOnceListener (event: 'data', listener: (item: Item) => void): this
   prependOnceListener (event: 'close', listener: () => void): this
@@ -784,6 +791,8 @@ export class MessagesStream<
     }
     this.#partitionBackoffs.clear()
     this.#backoffFetchPending = false
+    clearTimeout(this.#fetchErrorTimer)
+    this.#fetchErrorTimer = undefined
 
     if (this.#autocommitInterval) {
       clearInterval(this.#autocommitInterval)
@@ -811,6 +820,51 @@ export class MessagesStream<
     if (this.readableLength === 0 || this.readableLength < this.readableHighWaterMark) {
       process.nextTick(() => this.#fetch())
     }
+  }
+
+  // With recoverFetchErrors, a fetch which failed only because the client ran out of retries keeps the stream
+  // open: the partitions of the request, or all of them when the metadata could not be refreshed, are fetched
+  // again from the same offsets after fetchErrorBackoff. An error which cannot be retried still destroys it.
+  #recoverFetchError (error: Error, requests: FetchRequestTopic[], topicIds: Map<string, string>): boolean {
+    if (!this.#options.recoverFetchErrors || findErrorBy(error, 'canRetry', false)) {
+      return false
+    }
+
+    const backoff = this.#options.fetchErrorBackoff ?? defaultConsumerOptions.fetchErrorBackoff
+    const resume = () => {
+      // A retry wakeup must not refetch offsets still being processed by asynchronous hooks.
+      if (this.#pendingDeserializations > 0) {
+        this.#backoffFetchPending = true
+      } else {
+        this[kResumeFetch]()
+      }
+    }
+
+    if (backoff === 0) {
+      resume()
+    } else if (requests.length === 0) {
+      this.#fetchErrorTimer ??= setTimeout(() => {
+        this.#fetchErrorTimer = undefined
+        resume()
+      }, backoff)
+    } else {
+      for (const topic of requests) {
+        for (const { partition } of topic.partitions) {
+          const key = partitionKey(topicIds.get(topic.topicId)!, partition)
+
+          if (!this.#partitionBackoffs.has(key)) {
+            const timer = setTimeout(() => {
+              this.#partitionBackoffs.delete(key)
+              resume()
+            }, backoff)
+            this.#partitionBackoffs.set(key, timer)
+          }
+        }
+      }
+    }
+
+    this.emit('fetchError', error)
+    return true
   }
 
   #maxFetchesReached (): boolean {
@@ -865,6 +919,10 @@ export class MessagesStream<
         /* c8 ignore next 4 - Hard to test */
         if (this.#closed || this.closed || this.destroyed) {
           this.push(null)
+          return
+        }
+
+        if (this.#recoverFetchError(error, [], new Map())) {
           return
         }
 
@@ -1015,8 +1073,16 @@ export class MessagesStream<
                   return
                 }
 
+                if (this.#recoverFetchError(error, nodeRequests, topicIds)) {
+                  return
+                }
+
                 this.destroy(error)
               })
+              return
+            }
+
+            if (this.#recoverFetchError(error, nodeRequests, topicIds)) {
               return
             }
 

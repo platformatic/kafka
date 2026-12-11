@@ -23,7 +23,7 @@ jobs:
   runner-health-check:
     name: Check regression runner health
     if: github.event.action == 'requested'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # The environment wait timer keeps this job pending without allocating a runner.
     environment: regression-runner-health-check
     steps:

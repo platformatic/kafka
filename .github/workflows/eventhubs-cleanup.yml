@@ -21,7 +21,7 @@ concurrency:
 jobs:
   cleanup:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment: eventhubs
     timeout-minutes: 45
     steps:

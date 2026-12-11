@@ -80,7 +80,7 @@ jobs:
           node-version: 26
           registry-url: 'https://registry.npmjs.org'
       - name: Restore cached dependencies
-        uses: actions/cache@v3
+        uses: actions/cache@v6
         with:
           path: ~/.pnpm-store
           key: node-modules-${{ hashFiles('package.json') }}

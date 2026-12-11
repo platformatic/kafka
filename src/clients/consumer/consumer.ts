@@ -85,6 +85,7 @@ import { emitExperimentalApiWarning } from '../../utils.ts'
 import {
   Base,
   type BaseEvents,
+  type PartitionLeader,
   kAfterCreate,
   kCheckNotClosed,
   kClosed,
@@ -99,6 +100,7 @@ import {
   kPerformDeduplicated,
   kPerformWithRetry,
   kPrometheus,
+  kUpdateLeaders,
   kValidateOptions
 } from '../base/base.ts'
 import { type ClusterMetadata } from '../base/types.ts'
@@ -998,6 +1000,42 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     return true
   }
 
+  /*
+    Applies the leaders which a failed Fetch response names for its partitions (KIP-951). False when a partition failed
+    for another reason or without a leader, or when the cached metadata does not take every leader.
+  */
+  #updateFetchLeaders (response: FetchResponse | undefined, topicIds: Map<string, string>, node: number): boolean {
+    if (!response || response.errorCode !== 0) {
+      return false
+    }
+
+    const leaders: PartitionLeader[] = []
+
+    for (const { topicId, partitions } of response.responses) {
+      const topic = topicIds.get(topicId)
+
+      for (const { partitionIndex, errorCode, currentLeader } of partitions) {
+        if (errorCode === 0) {
+          continue
+        }
+
+        // NOT_LEADER_OR_FOLLOWER and FENCED_LEADER_EPOCH
+        if (!topic || (errorCode !== 6 && errorCode !== 74) || !currentLeader) {
+          return false
+        }
+
+        // Fetching again at once from a broker which refused to lead and names itself would fail again
+        if (errorCode === 6 && currentLeader.leaderId === node) {
+          return false
+        }
+
+        leaders.push({ topic, partition: partitionIndex, ...currentLeader })
+      }
+    }
+
+    return this[kUpdateLeaders](leaders, response.nodeEndpoints ?? [])
+  }
+
   #fetch (
     options: FetchOptions<Key, Value, HeaderKey, HeaderValue>,
     callback: CallbackWithPromise<FetchResponse>
@@ -1192,6 +1230,21 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                       findErrorBy(error, 'apiId', 'FETCH_SESSION_TOPIC_ID_ERROR')
                     ) {
                       this.#fetchSessions.delete(node)
+                    }
+
+                    // The broker named the new leaders (KIP-951): answer empty so that the caller regroups the
+                    // partitions at once, rather than after the retry delay and a Metadata request
+                    if (this.#updateFetchLeaders(response, topicIds, node)) {
+                      this.#fetchSessions.delete(node)
+                      for (const topic of options.topics) {
+                        for (const partition of topic.partitions) {
+                          partition.currentLeaderEpoch = -1
+                          partition.lastFetchedEpoch = -1
+                        }
+                      }
+
+                      retryCallback(null, { throttleTimeMs: 0, errorCode: 0, sessionId: 0, responses: [], nodeEndpoints: [] })
+                      return
                     }
 
                     // NOT_LEADER_OR_FOLLOWER/LEADER_NOT_AVAILABLE mean leadership just moved (broker

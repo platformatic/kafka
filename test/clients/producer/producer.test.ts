@@ -3317,3 +3317,118 @@ test('send should not resend the appended partitions after recovering the idempo
     { topic: testTopic, partition: 1, offset: 20n }
   ])
 })
+
+// Fails the first Produce request as a broker does when the leader moved, naming currentLeader for its partition
+function failFirstProduceWithLeader (
+  producer: Producer<any, any, any, any>,
+  currentLeader: { leaderId: number; leaderEpoch: number } | undefined,
+  nodeEndpoints: { nodeId: number; host: string; port: number; rack: string | null }[] = []
+): void {
+  let failed = false
+
+  mockMethod(producer, kGetApi, () => true, null, undefined, (original, name: string, callback: Callback<any>) => {
+    if (name !== 'Produce' || failed) {
+      original(name, callback)
+      return true
+    }
+
+    original(name, (error: Error | null, api: any) => {
+      const produce = (...args: any[]) => {
+        if (failed) {
+          api(...args)
+          return
+        }
+
+        failed = true
+        const [{ topic, partition }] = args[3] as MessageRecord[]
+        const response: ProduceResponse = {
+          throttleTimeMs: 0,
+          nodeEndpoints,
+          responses: [
+            {
+              name: topic,
+              partitionResponses: [
+                {
+                  index: partition!,
+                  errorCode: 6,
+                  baseOffset: -1n,
+                  logAppendTimeMs: -1n,
+                  logStartOffset: -1n,
+                  recordErrors: [],
+                  errorMessage: null,
+                  currentLeader
+                }
+              ]
+            }
+          ]
+        }
+
+        args.at(-1)(new ResponseError(0, api.version, { '/responses/0/partition_responses/0': [6, null] }, response))
+      }
+
+      produce.version = api?.version
+      callback(error, produce)
+    })
+
+    return true
+  })
+}
+
+test('send should produce again to the leader named by the broker without a Metadata request (KIP-951)', async t => {
+  const topic = await createTopic(t, true)
+  const producer = createProducer(t)
+  const message = { topic, key: Buffer.from('key'), value: Buffer.from('value'), partition: 0 }
+
+  await producer.send({ messages: [message] })
+
+  // The leader is moved to a new node id, whose endpoint is the address of the real leader
+  const { leader, leaderEpoch } = producer.currentMetadata!.topics.get(topic)!.partitions[0]
+  const { host, port } = producer.currentMetadata!.brokers.get(leader)!
+  const clearMetadata = t.mock.method(producer, 'clearMetadata')
+  let refreshes = 0
+
+  producer.on('client:metadata', () => {
+    refreshes++
+  })
+
+  failFirstProduceWithLeader(producer, { leaderId: 1000, leaderEpoch: leaderEpoch + 1 }, [
+    { nodeId: 1000, host, port, rack: null }
+  ])
+
+  const result = await producer.send({ messages: [message] })
+
+  deepStrictEqual(result.offsets, [{ topic, partition: 0, offset: 1n }])
+  strictEqual(clearMetadata.mock.callCount(), 0)
+  strictEqual(refreshes, 0)
+  strictEqual(producer.currentMetadata!.topics.get(topic)!.partitions[0].leader, 1000)
+  strictEqual(producer.currentMetadata!.topics.get(topic)!.partitions[0].leaderEpoch, leaderEpoch + 1)
+})
+
+for (const [description, getCurrentLeader] of [
+  ['names no leader', () => undefined],
+  ['names itself', (leader: number, leaderEpoch: number) => ({ leaderId: leader, leaderEpoch: leaderEpoch + 1 })]
+] as const) {
+  test(`send should refresh the metadata when the broker ${description}`, async t => {
+    const topic = await createTopic(t, true)
+    const producer = createProducer(t)
+    const message = { topic, key: Buffer.from('key'), value: Buffer.from('value'), partition: 0 }
+
+    await producer.send({ messages: [message] })
+
+    const { leader, leaderEpoch } = producer.currentMetadata!.topics.get(topic)!.partitions[0]
+    const clearMetadata = t.mock.method(producer, 'clearMetadata')
+    let refreshes = 0
+
+    producer.on('client:metadata', () => {
+      refreshes++
+    })
+
+    failFirstProduceWithLeader(producer, getCurrentLeader(leader, leaderEpoch))
+
+    const result = await producer.send({ messages: [message] })
+
+    deepStrictEqual(result.offsets, [{ topic, partition: 0, offset: 1n }])
+    strictEqual(clearMetadata.mock.callCount(), 1)
+    strictEqual(refreshes, 1)
+  })
+}

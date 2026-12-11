@@ -792,6 +792,12 @@ export class MessagesStream<
     this.#consumer.removeListener('consumer:group:join', this.#onConsumerGroupJoin)
     this.#consumer.removeListener('client:broker:disconnect', this.#onBrokerDisconnect)
 
+    // Without the listener above, the manual commits still waiting are sent now or, if the consumer is not active,
+    // rejected. A commit in flight settles them when it completes.
+    if (this.#commitWaiters.size > 0) {
+      this[kAutocommit]()
+    }
+
     this[kConnections].close(closeError => {
       callback(closeError ?? error)
     })
@@ -1805,6 +1811,23 @@ export class MessagesStream<
     }
   }
 
+  #rejectCommitWaiters (): void {
+    const error = new UserError('The stream was closed before the offset could be committed.')
+
+    // Detach the waiters before calling them: a callback can commit again, which queues a new waiter and rejects it
+    const pending = Array.from(this.#commitWaiters)
+    this.#commitWaiters.clear()
+
+    for (const [key, waiters] of pending) {
+      // The offset must not be sent later, as its commits have been rejected
+      this.#offsetsToCommit.delete(key)
+
+      for (const { callback } of waiters) {
+        callback(error)
+      }
+    }
+  }
+
   [kAutocommit] (callback?: Callback<void>): void {
     // A commit is already running: report its outcome to the caller rather than
     // starting a second one, so a cooperative rebalance waits for the in-flight
@@ -1851,12 +1874,19 @@ export class MessagesStream<
     // each such failure calls joinGroup again. With a short autocommit interval and many
     // consumers in the group, this can fire fresh JoinGroups fast enough that the group never
     // completes a rebalance round. Leave the offsets queued; they are committed once the
-    // consumer becomes active again (next tick, or the final flush on close/destroy).
+    // consumer becomes active again (next tick, or the final flush on close/destroy). On a
+    // destroyed stream the manual commits are rejected instead, see below.
     // A caller-supplied callback means an explicitly requested flush (the cooperative rebalance
     // commits before revoking partitions) rather than a timer tick: it awaits this commit
     // instead of rejoining on failure, so it must not be skipped or the revoked offsets are lost.
     const draining = this[kPendingCommitTargets] && this.#consumer[kRevokingPartitions]
     if (!callback && !this.#consumer.isActive() && !draining) {
+      // A destroyed stream no longer listens for consumer:group:join, so nothing would send the manual commits still
+      // waiting: reject them, so that the callers know that their offsets were not committed.
+      if (this.destroyed) {
+        this.#rejectCommitWaiters()
+      }
+
       return
     }
 

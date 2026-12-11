@@ -856,6 +856,102 @@ test('manual commit queued during a failed, non-rejoin flush gets its own follow
   deepStrictEqual(afterOffsets.get(topic), [3n], 'The high-offset commit must land via its own follow-up flush')
 })
 
+for (const end of ['close', 'destroy'] as const) {
+  test(
+    `manual commit queued while the consumer is not active must reject, not hang, on stream ${end}`,
+    { timeout: 30_000 },
+    async t => {
+      const groupId = createTestGroupId()
+      const topic = await createTopic(t, true)
+
+      await produceTestMessages(t, topic)
+
+      const { consumer, stream, messages } = await consumeMessages(t, groupId, topic, {
+        mode: MessagesStreamModes.EARLIEST,
+        autocommit: false
+      })
+
+      strictEqual(messages.length, 3, 'Should consume 3 messages')
+
+      // The membership is not active, as after consumer:group:lost: the commit waits for the next group join
+      t.mock.method(consumer, 'isActive', () => false)
+      let dispatchedCommits = 0
+      const originalCommit = consumer.commit.bind(consumer)
+      consumer.commit = ((options: CommitOptions, callback: CallbackWithPromise<void>) => {
+        dispatchedCommits++
+        originalCommit(options, callback)
+      }) as typeof consumer.commit
+
+      let settled = false
+      const commit = messages[0].commit() as Promise<void>
+      commit.then(
+        () => {
+          settled = true
+        },
+        () => {
+          settled = true
+        }
+      )
+
+      await sleep(100)
+      strictEqual(settled, false, 'the commit must wait for the next group join')
+
+      // The stream no longer listens for the join, so nothing would ever send the commit
+      if (end === 'close') {
+        await stream.close()
+      } else {
+        stream.destroy()
+      }
+
+      const checkError = (error: Error) => {
+        ok(error instanceof UserError)
+        strictEqual(error.message, 'The stream was closed before the offset could be committed.')
+        return true
+      }
+
+      await rejects(commit, checkError)
+
+      // A commit made after the stream was closed is rejected at once
+      await rejects(messages[1].commit() as Promise<void>, checkError)
+
+      strictEqual(dispatchedCommits, 0)
+    }
+  )
+}
+
+test('manual commit callbacks must be called once when a stream with waiting commits is destroyed', async t => {
+  const groupId = createTestGroupId()
+  const topic = await createTopic(t, true)
+
+  await produceTestMessages(t, topic)
+
+  const { consumer, stream, messages } = await consumeMessages(t, groupId, topic, {
+    mode: MessagesStreamModes.EARLIEST,
+    autocommit: false
+  })
+
+  strictEqual(messages.length, 3, 'Should consume 3 messages')
+  t.mock.method(consumer, 'isActive', () => false)
+
+  const calls: string[] = []
+  messages[0].commit(error => {
+    calls.push(`first: ${error?.message}`)
+
+    // Commit again from the callback, as a retry would
+    messages[2].commit(error => {
+      calls.push(`third: ${error?.message}`)
+    })
+  })
+  messages[1].commit(error => {
+    calls.push(`second: ${error?.message}`)
+  })
+
+  stream.destroy()
+
+  const message = 'The stream was closed before the offset could be committed.'
+  deepStrictEqual(calls, [`first: ${message}`, `third: ${message}`, `second: ${message}`])
+})
+
 test('should expose the record batch leader epoch for manual batched commits', async t => {
   const groupId = createTestGroupId()
   const topic = await createTopic(t, true)

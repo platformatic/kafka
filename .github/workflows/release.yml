@@ -77,7 +77,7 @@ jobs:
       - name: Use supported Node.js Version
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 26
           registry-url: 'https://registry.npmjs.org'
       - name: Restore cached dependencies
         uses: actions/cache@v3

@@ -31,7 +31,7 @@ jobs:
           path: ~/.pnpm-store
           key: node-modules-${{ matrix.node-version }}-${{ hashFiles('package.json', 'pnpm-lock.yaml') }}
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: latest
       - name: Install kinit for Kerberos
@@ -82,7 +82,7 @@ jobs:
           path: ~/.pnpm-store
           key: node-modules-24.x-${{ hashFiles('package.json', 'pnpm-lock.yaml') }}
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: latest
       - name: Install dependencies
@@ -118,7 +118,7 @@ jobs:
           path: ~/.pnpm-store
           key: node-modules-24.x-${{ hashFiles('package.json', 'pnpm-lock.yaml') }}
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: latest
       - name: Install dependencies
@@ -140,7 +140,7 @@ jobs:
         with:
           node-version: 26.x
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: latest
       - name: Install dependencies
@@ -167,7 +167,7 @@ jobs:
           path: ~/.pnpm-store
           key: node-modules-24.x-${{ hashFiles('package.json', 'pnpm-lock.yaml') }}
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: latest
       - name: Install dependencies

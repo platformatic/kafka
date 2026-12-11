@@ -44,6 +44,7 @@ export const baseOptionsSchema = {
     },
     maxRetryErrors: { type: 'integer', minimum: 1 },
     maxInflights: { type: 'number', minimum: 0 },
+    maxResponseBytes: { type: 'number', minimum: 1 },
     keepAlive: {
       type: 'object',
       properties: {

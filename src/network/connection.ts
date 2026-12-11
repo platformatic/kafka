@@ -118,6 +118,8 @@ export interface ConnectionOptions {
   connectTimeout?: number
   requestTimeout?: number
   maxInflights?: number
+  // Refuses a response whose declared size is larger than this many bytes
+  maxResponseBytes?: number
   keepAlive?: KeepAliveOptions
   connectionsMaxIdle?: number
   tls?: TLSConnectionOptions
@@ -1288,6 +1290,10 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
     while (this.#responseBuffer.length > INT32_SIZE) {
       if (this.#nextMessage < 1) {
         this.#nextMessage = this.#responseReader.readInt32()
+
+        if (this.#refuseOversizedResponse()) {
+          return
+        }
       }
 
       // Less data than the message size, wait for more data
@@ -1464,6 +1470,26 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
     this.emit('close')
 
     this.#failPendingRequests(new NetworkError('Connection closed', brokerProperties))
+  }
+
+  // The declared size does not include the size prefix. Refuse the response before buffering more of it.
+  #refuseOversizedResponse (): boolean {
+    const limit = this.#options.maxResponseBytes
+
+    if (limit === undefined || this.#nextMessage <= limit) {
+      return false
+    }
+
+    const error = new NetworkError(`Response of ${this.#nextMessage} bytes is larger than maxResponseBytes (${limit}).`, {
+      canRetry: false,
+      responseTooLarge: true,
+      ...this.#brokerProperties
+    })
+
+    this.#status = ConnectionStatuses.ERROR
+    this.#failPendingRequests(error)
+    this.#socket.destroy()
+    return true
   }
 
   #failPendingRequests (error: Error): void {

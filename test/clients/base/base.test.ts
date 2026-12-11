@@ -271,6 +271,26 @@ test('constructor validates socketFactory', t => {
   t.after(() => client.close())
 })
 
+test('constructor validates maxResponseBytes', t => {
+  const options = {
+    clientId: 'test-client',
+    bootstrapBrokers: ['localhost:9092'],
+    strict: true
+  }
+
+  throws(() => new Base({ ...options, maxResponseBytes: 0 }), {
+    code: 'PLT_KFK_USER',
+    message: '/options/maxResponseBytes must be >= 1.'
+  })
+  throws(() => new Base({ ...options, maxResponseBytes: -1 }), { code: 'PLT_KFK_USER' })
+  throws(() => new Base({ ...options, maxResponseBytes: 'x' as unknown as number }), { code: 'PLT_KFK_USER' })
+
+  for (const maxResponseBytes of [1, 1048576]) {
+    const client = new Base({ ...options, maxResponseBytes })
+    t.after(() => client.close())
+  }
+})
+
 test('close should properly terminate client', async t => {
   const client = createBase(t)
 

@@ -1550,6 +1550,150 @@ test('Connection.send should enqueue request and process response', async t => {
   verifyTracingChannel()
 })
 
+const maxResponseBytesLimit = 100
+
+function maxResponseBytesPayload (): Writer {
+  return Writer.create().appendInt32(42)
+}
+
+function maxResponseBytesParser (_apiKey: number, _apiVersion: number, _correlationId: number, reader: Reader) {
+  return { first: reader.readInt32(), remaining: reader.remaining }
+}
+
+function sendForMaxResponseBytes (connection: Connection): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    connection.send(1, 1, maxResponseBytesPayload, maxResponseBytesParser, true, true, (err, data) =>
+      err ? reject(err) : resolve(data)
+    )
+  })
+}
+
+// Writes a complete response of the given declared size: correlation id, tagged fields and a body
+function completeResponse (correlationId: number, size: number): Buffer {
+  const response = Buffer.alloc(4 + size)
+  response.writeInt32BE(size, 0)
+  response.writeInt32BE(correlationId, 4)
+  response.writeUInt8(0, 8) // tagged fields
+  response.writeInt32BE(7, 9)
+  return response
+}
+
+test('Connection should refuse a response larger than maxResponseBytes', { timeout: 5000 }, async t => {
+  const { server, port } = await createServer(t)
+  const connection = new Connection('test-client', { maxResponseBytes: maxResponseBytesLimit })
+  t.after(() => connection.close())
+
+  const serverSocket = once(server, 'connection')
+  await connection.connect('localhost', port)
+  const [socket] = (await serverSocket) as [Socket]
+  const serverClosed = once(socket, 'close')
+
+  // Only the size prefix and the correlation id: the body is never sent
+  socket.on('data', data => {
+    const response = Buffer.alloc(8)
+    response.writeInt32BE(maxResponseBytesLimit + 1, 0)
+    response.writeInt32BE(data.readInt32BE(4 + 2 + 2), 4)
+    socket.write(response)
+  })
+
+  const closed = once(connection, 'close')
+
+  await rejects(sendForMaxResponseBytes(connection), (error: NetworkError) => {
+    strictEqual(error.code, 'PLT_KFK_NETWORK')
+    strictEqual(error.canRetry, false)
+    strictEqual(error.responseTooLarge, true)
+    deepStrictEqual(error.broker, { host: 'localhost', port })
+    strictEqual(NetworkError.isRetryable(error), false)
+    strictEqual(
+      error.message,
+      `Response of ${maxResponseBytesLimit + 1} bytes is larger than maxResponseBytes (${maxResponseBytesLimit}).`
+    )
+    return true
+  })
+
+  await serverClosed
+  await closed
+  strictEqual(connection.status, 'closed')
+})
+
+test('Connection should fail every pending request when a response is larger than maxResponseBytes', { timeout: 5000 }, async t => {
+  const { server, port } = await createServer(t)
+  const connection = new Connection('test-client', { maxResponseBytes: maxResponseBytesLimit, maxInflights: 2 })
+  t.after(() => connection.close())
+
+  const serverSocket = once(server, 'connection')
+  await connection.connect('localhost', port)
+  const [socket] = (await serverSocket) as [Socket]
+
+  let received = Buffer.alloc(0)
+  let answered = false
+  socket.on('data', data => {
+    received = Buffer.concat([received, data])
+
+    // Count the complete request frames by walking their size prefixes
+    let frames = 0
+    let offset = 0
+    while (received.length - offset >= 4 && received.length - offset >= 4 + received.readInt32BE(offset)) {
+      offset += 4 + received.readInt32BE(offset)
+      frames++
+    }
+
+    // Answer the first request only once both have arrived
+    if (answered || frames < 2) {
+      return
+    }
+
+    answered = true
+    const response = Buffer.alloc(8)
+    response.writeInt32BE(maxResponseBytesLimit + 1, 0)
+    response.writeInt32BE(received.readInt32BE(4 + 2 + 2), 4)
+    socket.write(response)
+  })
+
+  const results = await Promise.allSettled([sendForMaxResponseBytes(connection), sendForMaxResponseBytes(connection)])
+
+  const [first, second] = results as PromiseRejectedResult[]
+  strictEqual(first.status, 'rejected')
+  strictEqual(second.status, 'rejected')
+  strictEqual(first.reason.responseTooLarge, true)
+  strictEqual(first.reason, second.reason)
+})
+
+test('Connection should parse a response exactly at maxResponseBytes', { timeout: 5000 }, async t => {
+  const { server, port } = await createServer(t)
+  const connection = new Connection('test-client', { maxResponseBytes: maxResponseBytesLimit })
+  t.after(() => connection.close())
+
+  server.on('connection', socket => {
+    socket.on('data', data => {
+      socket.write(completeResponse(data.readInt32BE(4 + 2 + 2), maxResponseBytesLimit))
+    })
+  })
+
+  await connection.connect('localhost', port)
+
+  // The body is 4 + 91 bytes after the correlation id and the tagged fields
+  deepStrictEqual(await sendForMaxResponseBytes(connection), { first: 7, remaining: maxResponseBytesLimit - 9 })
+})
+
+test('Connection should not limit the size of a response when maxResponseBytes is unset', { timeout: 5000 }, async t => {
+  const { server, port } = await createServer(t)
+  const connection = new Connection('test-client')
+  t.after(() => connection.close())
+
+  const size = 64 * 1024
+
+  server.on('connection', socket => {
+    socket.on('data', data => {
+      socket.write(completeResponse(data.readInt32BE(4 + 2 + 2), size))
+    })
+  })
+
+  await connection.connect('localhost', port)
+
+  deepStrictEqual(await sendForMaxResponseBytes(connection), { first: 7, remaining: size - 9 })
+})
+
 test('Connection.send should await payloads without reordering requests', async t => {
   const { port } = await createServer(t)
   const connection = new Connection('test-client')

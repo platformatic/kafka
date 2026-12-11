@@ -36,9 +36,18 @@
       "groupSlug": "all-minor-patch"
     },
     {
-      "matchPackageNames": ["@opentelemetry/**"],
+      "matchPackageNames": [
+        "@opentelemetry/**"
+      ],
       "groupName": "opentelemetry packages",
       "groupSlug": "opentelemetry"
+    },
+    {
+      "description": "typescript-eslint does not support TypeScript 7 yet",
+      "matchPackageNames": [
+        "typescript"
+      ],
+      "allowedVersions": "<7"
     }
   ],
   "lockFileMaintenance": {

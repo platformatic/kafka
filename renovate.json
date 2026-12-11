@@ -15,9 +15,17 @@
     "**/fixtures/**"
   ],
   "rangeStrategy": "update-lockfile",
+  "minimumReleaseAge": "1 day",
   "prHourlyLimit": 3,
   "prConcurrentLimit": 10,
   "packageRules": [
+    {
+      "description": "Matches pnpm-workspace.yaml minimumReleaseAgeExclude for @platformatic/*",
+      "matchPackageNames": [
+        "@platformatic/*"
+      ],
+      "minimumReleaseAge": null
+    },
     {
       "matchUpdateTypes": [
         "minor",

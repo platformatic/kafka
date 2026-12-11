@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         kafka-version: [7.5.0, 7.6.0, 7.7.0, 7.8.0, 7.9.0, 8.0.0, 8.1.0, 8.2.0]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment: regression
     timeout-minutes: 180
     env:
@@ -36,12 +36,12 @@ jobs:
       - name: Use supported Node.js Version
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: 24.x
+          node-version: 26.x
 
       - name: Setup pnpm
         uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
         with:
-          version: 11.1.0
+          version: 12.28.0
 
       - name: Restore cached dependencies
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
@@ -51,8 +51,7 @@ jobs:
 
       - name: Install System Dependencies
         run: |
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y krb5-user
+          ./.github/scripts/apt-install.sh krb5-user
 
       - name: Install NPM Dependencies
         run: pnpm install --frozen-lockfile
@@ -101,7 +100,7 @@ jobs:
 
   redpanda-regression:
     name: Regression / Redpanda
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment: regression
     timeout-minutes: 30
     env:
@@ -114,11 +113,11 @@ jobs:
       - name: Use supported Node.js Version
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: 24.x
+          node-version: 26.x
       - name: Setup pnpm
         uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
         with:
-          version: 11.1.0
+          version: 12.28.0
       - name: Restore cached dependencies
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
@@ -148,7 +147,7 @@ jobs:
   eventhubs-regression:
     name: Regression / Azure Event Hubs
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment: eventhubs
     timeout-minutes: 45
     env:
@@ -160,11 +159,11 @@ jobs:
       - name: Use supported Node.js Version
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: 24.x
+          node-version: 26.x
       - name: Setup pnpm
         uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
         with:
-          version: 11.1.0
+          version: 12.28.0
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Sign in to Azure using OIDC
@@ -218,7 +217,7 @@ jobs:
   oracle-authentication:
     name: Regression / Oracle Streaming
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment: oracle
     timeout-minutes: 65
     env:
@@ -234,11 +233,11 @@ jobs:
       - name: Use supported Node.js Version
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: 24.x
+          node-version: 26.x
       - name: Setup pnpm
         uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
         with:
-          version: 11.1.0
+          version: 12.28.0
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Install the validated OCI CLI version
@@ -308,7 +307,7 @@ jobs:
 
   legacy-regression:
     name: Regression / Apache Kafka 1.1.0
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment: regression
     timeout-minutes: 180
     env:
@@ -328,11 +327,11 @@ jobs:
       - name: Use supported Node.js Version
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: 24.x
+          node-version: 26.x
       - name: Setup pnpm
         uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
         with:
-          version: 11.1.0
+          version: 12.28.0
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Start legacy Kafka cluster
@@ -387,11 +386,11 @@ jobs:
       - name: Use supported Node.js Version
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: 24.x
+          node-version: 26.x
       - name: Setup pnpm
         uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
         with:
-          version: 11.1.0
+          version: 12.28.0
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Build
@@ -440,7 +439,7 @@ jobs:
         performance
       ]
     if: ${{ always() }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: Download regression artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093

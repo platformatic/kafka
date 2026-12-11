@@ -260,6 +260,7 @@ export class MessagesStream<
   #consumer: Consumer<Key, Value, HeaderKey, HeaderValue>
   #mode: string
   #fallbackMode: string
+  #fallbackDuration: number
   #paused: boolean
   #refreshOffsetsInflight: boolean
   #refreshOffsetsPending: boolean
@@ -340,6 +341,7 @@ export class MessagesStream<
       commitLinger,
       mode,
       fallbackMode,
+      fallbackDuration,
       maxFetches,
       batch,
       offsets,
@@ -368,6 +370,14 @@ export class MessagesStream<
       throw new UserError('Must specify offsets when the stream mode is MANUAL.')
     }
 
+    if (fallbackDuration === undefined && fallbackMode === MessagesStreamFallbackModes.DURATION) {
+      throw new UserError('Must specify fallbackDuration when the fallback mode is DURATION.')
+    }
+
+    if (fallbackDuration !== undefined && fallbackMode !== MessagesStreamFallbackModes.DURATION) {
+      throw new UserError('Cannot specify fallbackDuration when the fallback mode is not DURATION.')
+    }
+
     const batchSize = batch === true ? defaultBatchSize : batch || 0
     /* c8 ignore next - Unless is initialized directly, highWaterMark is always defined */
     const messagesHighWaterMark = options.highWaterMark ?? defaultConsumerOptions.highWaterMark
@@ -381,6 +391,7 @@ export class MessagesStream<
     this.#consumer = consumer
     this.#mode = mode ?? MessagesStreamModes.LATEST
     this.#fallbackMode = fallbackMode ?? MessagesStreamFallbackModes.LATEST
+    this.#fallbackDuration = fallbackDuration ?? 0
     this.#offsetsToCommit = new Map()
     this.#offsetsCommitted = new Map()
     if (autocommit === false && waitForPendingCommitsOnRebalance) {
@@ -793,6 +804,12 @@ export class MessagesStream<
     this.#consumer.removeListener('consumer:group:join', this.#onConsumerGroupJoin)
     this.#consumer.removeListener('client:broker:disconnect', this.#onBrokerDisconnect)
 
+    // Without the listener above, the manual commits still waiting are sent now or, if the consumer is not active,
+    // rejected. A commit in flight settles them when it completes.
+    if (this.#commitWaiters.size > 0) {
+      this[kAutocommit]()
+    }
+
     this[kConnections].close(closeError => {
       callback(closeError ?? error)
     })
@@ -1059,6 +1076,7 @@ export class MessagesStream<
 
     const recoveredOffsets: [string, bigint][] = []
     const partitionsToRefresh = new Map<string, number[]>()
+    const durationPartitions = new Map<string, number[]>()
 
     for (const topicResponse of response.responses) {
       const topic = topicIds.get(topicResponse.topicId)
@@ -1075,6 +1093,16 @@ export class MessagesStream<
         if (partitionResponse.errorCode !== protocolErrors.OFFSET_OUT_OF_RANGE.code) {
           callback(null, false)
           return
+        }
+
+        if (this.#fallbackMode === MessagesStreamFallbackModes.DURATION) {
+          let partitions = durationPartitions.get(topic)
+          if (!partitions) {
+            partitions = []
+            durationPartitions.set(topic, partitions)
+          }
+          partitions.push(partitionResponse.partitionIndex)
+          continue
         }
 
         const offset =
@@ -1096,12 +1124,75 @@ export class MessagesStream<
       }
     }
 
+    if (durationPartitions.size > 0) {
+      this.#recoverOffsetsWithFallbackDuration(durationPartitions, recoveredOffsets, callback)
+      return
+    }
+
     if (partitionsToRefresh.size > 0) {
       this.#refreshOutOfRangeOffsets(partitionsToRefresh, recoveredOffsets, callback)
       return
     }
 
     callback(null, this.#applyRecoveredOffsets(recoveredOffsets))
+  }
+
+  #recoverOffsetsWithFallbackDuration (
+    durationPartitions: Map<string, number[]>,
+    recoveredOffsets: [string, bigint][],
+    callback: Callback<boolean>
+  ): void {
+    this.#listFallbackDurationOffsets(durationPartitions, (error, offsets) => {
+      if (error) {
+        callback(error)
+        return
+      }
+
+      // A partition without a record recent enough starts from its latest offset.
+      const partitionsToRefresh = new Map<string, number[]>()
+
+      for (const [topic, partitions] of durationPartitions) {
+        const topicOffsets = offsets!.get(topic)
+
+        for (const partition of partitions) {
+          const offset = topicOffsets?.[partition]
+
+          if (typeof offset === 'bigint' && offset >= 0n) {
+            recoveredOffsets.push([partitionKey(topic, partition), offset])
+            continue
+          }
+
+          let latestPartitions = partitionsToRefresh.get(topic)
+          if (!latestPartitions) {
+            latestPartitions = []
+            partitionsToRefresh.set(topic, latestPartitions)
+          }
+          latestPartitions.push(partition)
+        }
+      }
+
+      if (partitionsToRefresh.size > 0) {
+        this.#refreshOutOfRangeOffsets(partitionsToRefresh, recoveredOffsets, callback)
+        return
+      }
+
+      callback(null, this.#applyRecoveredOffsets(recoveredOffsets))
+    })
+  }
+
+  // Lists, for each partition, the offset of the first record whose timestamp is not older than fallbackDuration.
+  // The offset is -1 for a partition with no such record.
+  #listFallbackDurationOffsets (partitions: Map<string, number[]>, callback: Callback<Offsets>): void {
+    this.#consumer.listOffsets(
+      {
+        topics: Array.from(partitions.keys()),
+        partitions: Object.fromEntries(partitions),
+        timestamp: BigInt(Math.max(0, Date.now() - this.#fallbackDuration))
+      },
+      (error, offsets) => {
+        callback(error, offsets)
+      }
+    )
   }
 
   #refreshOutOfRangeOffsets (
@@ -1785,6 +1876,23 @@ export class MessagesStream<
     }
   }
 
+  #rejectCommitWaiters (): void {
+    const error = new UserError('The stream was closed before the offset could be committed.')
+
+    // Detach the waiters before calling them: a callback can commit again, which queues a new waiter and rejects it
+    const pending = Array.from(this.#commitWaiters)
+    this.#commitWaiters.clear()
+
+    for (const [key, waiters] of pending) {
+      // The offset must not be sent later, as its commits have been rejected
+      this.#offsetsToCommit.delete(key)
+
+      for (const { callback } of waiters) {
+        callback(error)
+      }
+    }
+  }
+
   [kAutocommit] (callback?: Callback<void>): void {
     // A commit is already running: report its outcome to the caller rather than
     // starting a second one, so a cooperative rebalance waits for the in-flight
@@ -1831,12 +1939,19 @@ export class MessagesStream<
     // each such failure calls joinGroup again. With a short autocommit interval and many
     // consumers in the group, this can fire fresh JoinGroups fast enough that the group never
     // completes a rebalance round. Leave the offsets queued; they are committed once the
-    // consumer becomes active again (next tick, or the final flush on close/destroy).
+    // consumer becomes active again (next tick, or the final flush on close/destroy). On a
+    // destroyed stream the manual commits are rejected instead, see below.
     // A caller-supplied callback means an explicitly requested flush (the cooperative rebalance
     // commits before revoking partitions) rather than a timer tick: it awaits this commit
     // instead of rejoining on failure, so it must not be skipped or the revoked offsets are lost.
     const draining = this[kPendingCommitTargets] && this.#consumer[kRevokingPartitions]
     if (!callback && !this.#consumer.isActive() && !draining) {
+      // A destroyed stream no longer listens for consumer:group:join, so nothing would send the manual commits still
+      // waiting: reject them, so that the callers know that their offsets were not committed.
+      if (this.destroyed) {
+        this.#rejectCommitWaiters()
+      }
+
       return
     }
 
@@ -1965,6 +2080,14 @@ export class MessagesStream<
         }
 
         if (this.#mode !== MessagesStreamModes.COMMITTED) {
+          if (
+            this.#mode === MessagesStreamModes.MANUAL &&
+            this.#fallbackMode === MessagesStreamFallbackModes.DURATION
+          ) {
+            this.#assignOffsetsWithFallbackDuration(offsets!, new Map(), callback)
+            return
+          }
+
           this.#assignOffsets(offsets!, new Map(), callback)
           return
         }
@@ -1998,6 +2121,11 @@ export class MessagesStream<
             }
 
             callback(error)
+            return
+          }
+
+          if (this.#fallbackMode === MessagesStreamFallbackModes.DURATION) {
+            this.#assignOffsetsWithFallbackDuration(offsets!, commits!, callback)
             return
           }
 
@@ -2122,6 +2250,70 @@ export class MessagesStream<
     }
 
     return assigned
+  }
+
+  // The offsets listed for the DURATION fallback mode are the latest ones. A partition which would start from them,
+  // because it has no committed offset and no position, starts instead from the first record whose timestamp is
+  // not older than fallbackDuration. It keeps the latest offset if it has no such record.
+  #assignOffsetsWithFallbackDuration (offsets: Offsets, commits: Offsets, callback: Callback<void>) {
+    const assigned = this.#mode === MessagesStreamModes.COMMITTED ? this.#assignedPartitionKeys() : undefined
+    const durationPartitions = new Map<string, number[]>()
+
+    for (const [topic, partitions] of offsets) {
+      const topicCommits = commits.get(topic)
+
+      for (let i = 0; i < partitions.length; i++) {
+        const key = partitionKey(topic, i)
+
+        if ((assigned && !assigned.has(key)) || this.#offsetsToFetch.has(key) || (topicCommits?.[i] ?? -1n) >= 0n) {
+          continue
+        }
+
+        let topicPartitions = durationPartitions.get(topic)
+        if (!topicPartitions) {
+          topicPartitions = []
+          durationPartitions.set(topic, topicPartitions)
+        }
+        topicPartitions.push(i)
+      }
+    }
+
+    if (durationPartitions.size === 0) {
+      this.#assignOffsets(offsets, commits, callback)
+      return
+    }
+
+    this.#listFallbackDurationOffsets(durationPartitions, (error, durationOffsets) => {
+      if (error) {
+        /* c8 ignore next 4 - Hard to test */
+        if (this.#closed || this.closed || this.destroyed) {
+          callback(null)
+          return
+        }
+
+        callback(error)
+        return
+      }
+
+      const resolved: Offsets = new Map(offsets)
+
+      for (const [topic, partitions] of durationPartitions) {
+        const topicOffsets = [...offsets.get(topic)!]
+        const found = durationOffsets!.get(topic)
+
+        for (const partition of partitions) {
+          const offset = found?.[partition]
+
+          if (typeof offset === 'bigint' && offset >= 0n) {
+            topicOffsets[partition] = offset
+          }
+        }
+
+        resolved.set(topic, topicOffsets)
+      }
+
+      this.#assignOffsets(resolved, commits, callback)
+    })
   }
 
   #assignOffsets (offsets: Offsets, commits: Offsets, callback: Callback<void>) {

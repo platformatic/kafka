@@ -191,6 +191,7 @@ Options:
 | `topics`                 | `string[]`                      |          | Topics to consume.                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `mode`                   | `string`                        | `LATEST` | Where to start fetching new messages.<br/><br/> The valid values are defined in the `MessagesStreamModes` enumeration (see below).                                                                                                                                                                                                                                                                                                                           |
 | `fallbackMode`           | `string`                        | `LATEST` | Where to start fetching new messages when offset information is lacking for the consumer group.<br/><br/> The valid values are defined in the `MessagesStreamFallbackModes` enumeration (see below).                                                                                                                                                                                                                                                         |
+| `fallbackDuration`       | `number`                        |          | With the `DURATION` fallback mode, how far back to start, in milliseconds: the stream starts from the first message whose timestamp is not older than this, or from the latest offset if there is none. It is required with the `DURATION` fallback mode and not allowed with the others. |
 | `maxFetches`             | `number`                        | `0`      | Number of fetch responses to process before automatically closing the stream. `0` disables automatic closing. When specified, this also overrides the stream's `highWaterMark`, measured in batches in batch mode and messages otherwise. |
 | `batch`                  | `boolean \| number`             | `false`  | `false` emits individual messages. `true` emits batches of up to 100 messages, and a positive integer sets the maximum batch size. Available only on `consume()`. With manual commits, call `batch.commit()`; `message.commit()` is a no-op on messages in a batch. |
 | `offsets`                | `TopicWithPartitionAndOffset[]` |          | When manual offset mode is specified, a list of topic-partition-offset triplets.                                                                                                                                                                                                                                                                                                                                                                             |
@@ -335,6 +336,7 @@ the message metadata, so applications can report it at whatever rate they choose
 | ---------- | ----------------------------------------------------------- |
 | `LATEST`   | Consume messages received after the started streaming.      |
 | `EARLIEST` | Consume messages from the earliest available on the broker. |
+| `DURATION` | Consume messages not older than `fallbackDuration`.         |
 | `FAIL`     | Throw an exception.                                         |
 
 ### `close([force][, callback])`
@@ -364,8 +366,7 @@ The consumer supports automatic deserialization through schema registries like [
 Example with Confluent Schema Registry:
 
 ```typescript
-import { Consumer } from '@platformatic/kafka'
-import { ConfluentSchemaRegistry } from '@platformatic/kafka/registries'
+import { ConfluentSchemaRegistry, Consumer } from '@platformatic/kafka'
 
 // Create a schema registry instance
 const registry = new ConfluentSchemaRegistry({
@@ -583,6 +584,8 @@ Note that all the partitions must be hosted on the node otherwise the operation 
 Commits offsets for consumed messages.
 
 If a commit requires rejoining the group, it is retried only if every requested partition is still assigned to this consumer. Otherwise, the original commit error is returned (`PLT_KFK_PROTOCOL`, or `PLT_KFK_RESPONSE` for aggregated broker errors), without resending any offsets under the new generation. This also applies to in-flight stream commits.
+
+With the consumer protocol (`groupProtocol: 'consumer'`), a commit rejected with `STALE_MEMBER_EPOCH` is sent again once a heartbeat returns the current member epoch, up to `retries` times and under the same condition.
 
 The return value is `void`.
 

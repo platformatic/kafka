@@ -1609,6 +1609,19 @@ test('consume should validate the supplied options', async t => {
       }
     }
 
+    // Test with invalid fallbackDuration value
+    try {
+      await consumer.consume({
+        topics: [],
+        fallbackMode: MessagesStreamFallbackModes.DURATION,
+        fallbackDuration: -1
+      })
+      throw new Error('Expected error not thrown')
+    } catch (error) {
+      strictEqual(error instanceof UserError, true)
+      strictEqual(error.message.includes('fallbackDuration'), true)
+    }
+
     try {
       const registry = new ConfluentSchemaRegistry({ url: '' })
 
@@ -1743,6 +1756,73 @@ test('consume should handle errors from joinGroup', async t => {
     strictEqual(error.message, mockedErrorMessage)
   }
 })
+
+for (const groupProtocol of ['classic', 'consumer'] as const) {
+  // The consumer group protocol joins through ConsumerGroupHeartbeat
+  const joinApi = groupProtocol === 'consumer' ? 'ConsumerGroupHeartbeat' : 'JoinGroup'
+
+  test(
+    `consume should untrack its topics when its join fails, so that the next consume joins again (${groupProtocol})`,
+    groupProtocol === 'consumer' ? skipConsumerGroupProtocol : {},
+    async t => {
+      const consumer = createConsumer(t, { groupProtocol })
+      const topic = await createTopic(t, true)
+
+      // Join, then close the stream, as an application does before calling consume() again
+      const first = await consumer.consume({ topics: [topic] })
+      await first.close()
+
+      // Every join fails until failing is reset
+      let failing = true
+      let joins = 0
+      consumer[kOptions].retries = 0
+      mockMethod(
+        consumer,
+        kGetApi,
+        () => true,
+        null,
+        null,
+        (original, ...args) => {
+          const [name, callback] = args
+
+          if (name === joinApi) {
+            joins++
+
+            if (failing) {
+              callback(new ProtocolError('COORDINATOR_NOT_AVAILABLE'))
+              return true
+            }
+          }
+
+          original(...args)
+          return true
+        }
+      )
+
+      await rejects(consumer.consume({ topics: [topic] }))
+      strictEqual(consumer.isActive(), false)
+      deepStrictEqual(consumer.topics.current, [])
+
+      // With the consumer group protocol a join sends member epoch 0 for a member which the coordinator still knows.
+      // Before Kafka 4.2 (KAFKA-19233) the coordinator fences that once the member epoch has changed since it joined,
+      // and a heartbeat with the now empty subscription, sent after the stream closed or as the retry of the failed
+      // join, changes it.
+      // So only the classic protocol checks the next consume() here.
+      if (groupProtocol === 'consumer') {
+        return
+      }
+
+      // The next consume() must join the group again rather than fetch without a membership
+      failing = false
+      const joinsBefore = joins
+      const stream = await consumer.consume({ topics: [topic] })
+      ok(joins > joinsBefore, 'consume should send a join')
+      strictEqual(consumer.isActive(), true)
+
+      await stream.close()
+    }
+  )
+}
 
 test('consume should integrate with custom deserializers', async t => {
   // Define custom string deserializers

@@ -10,34 +10,33 @@ on:
 jobs:
   ci:
     strategy:
-      # A single flaky job should not cancel the other 23 and hide their results.
+      # A single flaky job should not cancel the other 15 and hide their results.
       fail-fast: false
       matrix:
-        node-version: [22.x, 24.x, 26.x]
+        node-version: [24.x, 26.x]
         confluent-kafka-version: [7.5.0, 7.6.0, 7.7.0, 7.8.0, 7.9.0, 8.0.0, 8.1.0, 8.2.0]
     name: 'Node.js ${{ matrix.node-version }} / Confluent Kafka ${{ matrix.confluent-kafka-version }}'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Use supported Node.js Version
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node-version }}
       - name: Restore cached dependencies
-        uses: actions/cache@v3
+        uses: actions/cache@v6
         with:
           path: ~/.pnpm-store
           key: node-modules-${{ matrix.node-version }}-${{ hashFiles('package.json', 'pnpm-lock.yaml') }}
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: latest
       - name: Install kinit for Kerberos
         run: |
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y krb5-user
+          ./.github/scripts/apt-install.sh krb5-user
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --store-dir ~/.pnpm-store
       - name: Start Kafka (${{ matrix.confluent-kafka-version }}) Cluster
@@ -68,22 +67,22 @@ jobs:
           - confluent-kafka-version: 8.2.0
             compose-files: '-f docker-compose.yml -f docker-compose.delegation-tokens.yml'
     name: 'API compatibility / Confluent Kafka ${{ matrix.confluent-kafka-version }}'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Use supported Node.js Version
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 24.x
+          node-version: 26.x
       - name: Restore cached dependencies
-        uses: actions/cache@v3
+        uses: actions/cache@v6
         with:
           path: ~/.pnpm-store
           key: node-modules-24.x-${{ hashFiles('package.json', 'pnpm-lock.yaml') }}
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: latest
       - name: Install dependencies
@@ -102,24 +101,24 @@ jobs:
   # ApiVersions maxes out at v1. Pre-KRaft, so it needs its own ZooKeeper based stack.
   legacy-compatibility:
     name: 'API compatibility / Apache Kafka 1.1.0'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
       COMPOSE_FILE: docker-compose.legacy.yml
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Use supported Node.js Version
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 24.x
+          node-version: 26.x
       - name: Restore cached dependencies
-        uses: actions/cache@v3
+        uses: actions/cache@v6
         with:
           path: ~/.pnpm-store
           key: node-modules-24.x-${{ hashFiles('package.json', 'pnpm-lock.yaml') }}
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: latest
       - name: Install dependencies
@@ -131,17 +130,17 @@ jobs:
 
   client-upgrade:
     name: 'Client upgrade E2E / KafkaJS and previous releases'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Use supported Node.js Version
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 24.x
+          node-version: 26.x
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: latest
       - name: Install dependencies
@@ -153,22 +152,22 @@ jobs:
 
   redpanda:
     name: 'Redpanda E2E smoke test'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Use supported Node.js Version
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 24.x
+          node-version: 26.x
       - name: Restore cached dependencies
-        uses: actions/cache@v3
+        uses: actions/cache@v6
         with:
           path: ~/.pnpm-store
           key: node-modules-24.x-${{ hashFiles('package.json', 'pnpm-lock.yaml') }}
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: latest
       - name: Install dependencies

@@ -27,6 +27,7 @@ import {
   producerTransactionsChannel
 } from '../../diagnostic.ts'
 import {
+  BufferFullError,
   findErrorBy,
   type GenericError,
   NetworkError,
@@ -250,6 +251,10 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   #streams: Set<ProducerStream<Key, Value, HeaderKey, HeaderValue>>
   #linger: number
   #batchMaxBytes: number
+  #maxBufferedMessages: number
+  #maxBufferedBytes: number
+  #bufferedMessages: number
+  #bufferedBytes: number
   #pendingSends: PendingSends | undefined
   #lingerInflight: number
   // For each partition with operations which have not completed, the last of them
@@ -311,6 +316,10 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     this.#partitionTails = new Map()
     this.#orderedSends = options.orderedSends ?? false
     this.#batchMaxBytes = options.batchMaxBytes ?? defaultBatchMaxBytes
+    this.#maxBufferedMessages = options.maxBufferedMessages ?? Number.POSITIVE_INFINITY
+    this.#maxBufferedBytes = options.maxBufferedBytes ?? Number.POSITIVE_INFINITY
+    this.#bufferedMessages = 0
+    this.#bufferedBytes = 0
     this.#lingerInflight = 0
     this[kOptions].transactionalId ??= randomUUID()
 
@@ -1301,6 +1310,40 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         partition,
         timestamp: message.timestamp
       })
+    }
+
+    /*
+      The messages accepted and not produced yet are bounded by maxBufferedMessages and maxBufferedBytes, so that a
+      producer which is faster than the brokers fails its sends instead of growing its memory without limit.
+      They are counted until the send completes, which for a send which timed out is when its request is done.
+    */
+    if (this.#maxBufferedMessages !== Number.POSITIVE_INFINITY || this.#maxBufferedBytes !== Number.POSITIVE_INFINITY) {
+      const bytes = messagesBytes(messages)
+
+      if (
+        this.#bufferedMessages + messages.length > this.#maxBufferedMessages ||
+        this.#bufferedBytes + bytes > this.#maxBufferedBytes
+      ) {
+        callback(
+          new BufferFullError('Too many messages are waiting to be produced.', {
+            bufferedMessages: this.#bufferedMessages,
+            bufferedBytes: this.#bufferedBytes
+          })
+        )
+        return
+      }
+
+      this.#bufferedMessages += messages.length
+      this.#bufferedBytes += bytes
+
+      const buffered = callback
+      const release: TimedCallback = (error, result) => {
+        this.#bufferedMessages -= messages.length
+        this.#bufferedBytes -= bytes
+        buffered(error, result)
+      }
+      release[kTimedOut] = timedOutCheckOf(buffered)
+      callback = release
     }
 
     const topicsArray = Array.from(topics)

@@ -1,7 +1,7 @@
 import { deepStrictEqual, rejects, strictEqual } from 'node:assert'
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import { kGetApi, kGetBootstrapConnection, kGetConnection, kMetadata } from '../../../src/clients/base/base.ts'
-import { ProtocolError, ResponseError } from '../../../src/index.ts'
+import { type Consumer, ProtocolError, ResponseError } from '../../../src/index.ts'
 import { createConsumer, mockMethod } from '../../helpers.ts'
 
 const offsets = [
@@ -165,3 +165,155 @@ for (const apiId of ['ILLEGAL_GENERATION', 'UNKNOWN_MEMBER_ID', 'REBALANCE_IN_PR
     }
   }
 }
+
+async function commitWithStaleEpoch (
+  t: TestContext,
+  groupProtocol: 'classic' | 'consumer',
+  staleCommits: number,
+  onHeartbeat: (consumer: Consumer) => Error | null = () => null
+) {
+  const consumer = createConsumer(t, { groupProtocol, retries: 2, retryDelay: 0 })
+  consumer.assignments = [
+    { topic: 'topic-a', partitions: [0, 1] },
+    { topic: 'topic-b', partitions: [0] }
+  ]
+  consumer.memberId = 'test-member'
+
+  const protocolError = new ProtocolError('STALE_MEMBER_EPOCH')
+  const error = new ResponseError(8, 9, { 'topics.0.partitions.0': [protocolError.apiCode, null] }, {})
+  const requests: any[][] = []
+  let heartbeats = 0
+
+  mockMethod(
+    consumer,
+    kGetBootstrapConnection,
+    () => true,
+    null,
+    null,
+    (_original, callback) => {
+      callback(null, {})
+      return true
+    }
+  )
+  mockMethod(
+    consumer,
+    kGetConnection,
+    () => true,
+    null,
+    null,
+    (_original, _broker, callback) => {
+      callback(null, {})
+      return true
+    }
+  )
+  mockMethod(
+    consumer,
+    kMetadata,
+    () => true,
+    null,
+    null,
+    (_original, _options, callback) => {
+      callback(null, { brokers: new Map([[1, { nodeId: 1, host: 'localhost', port: 9092 }]]), topics: new Map() })
+      return true
+    }
+  )
+  mockMethod(
+    consumer,
+    kGetApi,
+    () => true,
+    null,
+    null,
+    (_original, name, callback) => {
+      if (name === 'FindCoordinator') {
+        callback(
+          null,
+          Object.assign(
+            (...args: any[]) => {
+              args.at(-1)(null, { coordinators: [{ key: consumer.groupId, nodeId: 1, errorCode: 0 }] })
+            },
+            { version: 6 }
+          )
+        )
+        return true
+      }
+
+      if (name === 'ConsumerGroupHeartbeat') {
+        callback(
+          null,
+          Object.assign(
+            (...args: any[]) => {
+              heartbeats++
+              const heartbeatError = onHeartbeat(consumer)
+              args.at(-1)(
+                heartbeatError,
+                heartbeatError ? undefined : { memberId: 'test-member', memberEpoch: 5 + heartbeats, heartbeatIntervalMs: 0 }
+              )
+            },
+            { version: 1 }
+          )
+        )
+        return true
+      }
+
+      strictEqual(name, 'OffsetCommit')
+      callback(null, (...args: any[]) => {
+        requests.push(args.slice(1, -1))
+        args.at(-1)(requests.length <= staleCommits ? error : null)
+      })
+      return true
+    }
+  )
+
+  const result = await consumer.commit({ offsets }).then(
+    () => null,
+    (commitError: Error) => commitError
+  )
+
+  return { error, requests, heartbeats, result }
+}
+
+test('commit should refresh the member epoch and retry after STALE_MEMBER_EPOCH with the consumer protocol', async t => {
+  const { requests, heartbeats, result } = await commitWithStaleEpoch(t, 'consumer', 1)
+
+  strictEqual(result, null)
+  strictEqual(heartbeats, 1)
+  strictEqual(requests.length, 2)
+  strictEqual(requests[0][1], 0)
+  deepStrictEqual(requests[1], [requests[0][0], 6, 'test-member', ...requests[0].slice(3)])
+})
+
+test('commit should not retry after STALE_MEMBER_EPOCH when a partition is revoked by the heartbeat', async t => {
+  const { error, requests, heartbeats, result } = await commitWithStaleEpoch(t, 'consumer', 1, consumer => {
+    consumer.assignments = [{ topic: 'topic-a', partitions: [0, 1] }]
+    return null
+  })
+
+  strictEqual(result, error)
+  strictEqual(heartbeats, 1)
+  strictEqual(requests.length, 1)
+})
+
+test('commit should fail with the heartbeat error when the heartbeat after STALE_MEMBER_EPOCH fails', async t => {
+  const heartbeatError = new ProtocolError('GROUP_AUTHORIZATION_FAILED')
+  const { requests, heartbeats, result } = await commitWithStaleEpoch(t, 'consumer', 1, () => heartbeatError)
+
+  strictEqual(result, heartbeatError)
+  strictEqual(heartbeats, 1)
+  strictEqual(requests.length, 1)
+})
+
+test('commit should stop retrying after STALE_MEMBER_EPOCH once the retries are exhausted', async t => {
+  const { error, requests, heartbeats, result } = await commitWithStaleEpoch(t, 'consumer', Infinity)
+
+  strictEqual(result, error)
+  strictEqual(heartbeats, 2)
+  strictEqual(requests.length, 3)
+})
+
+test('commit should not send a heartbeat after STALE_MEMBER_EPOCH with the classic protocol', async t => {
+  const { error, requests, heartbeats, result } = await commitWithStaleEpoch(t, 'classic', 1)
+
+  strictEqual(result, error)
+  strictEqual(heartbeats, 0)
+  strictEqual(requests.length, 1)
+})

@@ -173,6 +173,18 @@ The cooperative sticky assignor preserves existing ownership where possible and 
 
 Subscription metadata includes `rackId` when using protocol version 3, but the built-in assignor does not yet use rack information for rack-aware partition placement.
 
+## Properties
+
+### `memberEpoch`
+
+Read-only `number` exposing the current member epoch for `groupProtocol: 'consumer'` (KIP-848).
+It starts at `0`, is updated from successful heartbeat responses, and resets to `0` when the member is fenced or rejoins.
+After leaving, it is `-1`, or `-2` when a static member closes temporarily. With the classic protocol it remains `0`; use `generationId` instead.
+
+When sending a custom `OffsetCommit` request with commit metadata, use the current `memberEpoch` as
+`generationIdOrMemberEpoch`, together with `memberId`. Read these values when sending the request rather than
+caching them across heartbeats or rebalances. This does not change `commit()`, which still sends `null` metadata.
+
 ## Basic Methods
 
 ### `isActive`

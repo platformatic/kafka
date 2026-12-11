@@ -436,7 +436,7 @@ export function createTracingChannelVerifier<DiagnosticEvent extends Record<stri
     channelName = (channelName as TracingChannelWithName<DiagnosticEvent>).name
   }
 
-  const channel = tracingChannel<string, DiagnosticEvent>(channelName)
+  const channel = tracingChannel<DiagnosticEvent>(channelName)
   const eventsData: Record<string, object[]> = {}
   const operationsId = new Set<bigint>()
 

@@ -115,6 +115,7 @@ export const consumerOptionsSchema = {
     context: true,
     streamContext: true,
     leaveGroupTimeout: { type: 'number', minimum: 0 },
+    checkCrcs: { type: 'boolean' },
     ...groupOptionsProperties,
     ...consumeOptionsProperties,
     keepPositionsOnRebalance: { type: 'boolean' },

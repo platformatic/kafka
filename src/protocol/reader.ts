@@ -9,7 +9,9 @@ const instanceIdentifier = Symbol('plt.kafka.reader.instanceIdentifier')
 export class Reader {
   buffer: DynamicBuffer
   position: number
-  length: number;
+  length: number
+  // Whether the CRC of the records batches read from here must be verified, see readRecordsBatches
+  checkCrcs: boolean;
   [instanceIdentifier]: boolean
 
   static isReader (target: any): boolean {
@@ -29,6 +31,7 @@ export class Reader {
   constructor (buffer: DynamicBuffer) {
     this.buffer = buffer
     this.position = 0
+    this.checkCrcs = false
     this.length = this.buffer.length
     this[instanceIdentifier] = true
   }

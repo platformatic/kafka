@@ -213,7 +213,10 @@ export function parseResponse (
           }
           if (recordsSize > 1) {
             recordsSize--
-            partition.records = readRecordsBatches(Reader.from(r.buffer.subarray(r.position, r.position + recordsSize)))
+            partition.records = readRecordsBatches(
+              Reader.from(r.buffer.subarray(r.position, r.position + recordsSize)),
+              reader.checkCrcs
+            )
             r.skip(recordsSize)
           }
 

@@ -1,5 +1,5 @@
 import { int64ZigZagDecode, intZigZagDecode, OutOfBoundsError } from '@platformatic/dynamic-buffer'
-import { UnsupportedCompressionError } from '../errors.ts'
+import { CorruptedRecordsBatchError, UnsupportedCompressionError } from '../errors.ts'
 import type { NumericMap } from '../utils.ts'
 import {
   type CompressionAlgorithmSpecification,
@@ -684,7 +684,13 @@ export async function createRecordsBatchAsync (
 }
 
 // TODO: Early bail out if there are not enough bytes to read all the records as it might be truncated
-export function readRecordsBatch (reader: Reader): RecordsBatch {
+/*
+  When checkCrc is set, the CRC of the batch is verified before its records are read, and a batch which does
+  not match it throws a CorruptedRecordsBatchError.
+
+  The CRC only exists in this position, and with this algorithm, from the version 2 of the message format.
+*/
+export function readRecordsBatch (reader: Reader, checkCrc: boolean = false): RecordsBatch {
   const initialPosition = reader.position
   const batch = {
     firstOffset: reader.readInt64(),
@@ -713,7 +719,25 @@ export function readRecordsBatch (reader: Reader): RecordsBatch {
 
   // Everything from here to the end of the batch is the records, which might be compressed
   const recordsEnd = initialPosition + BATCH_HEAD + batch.length
-  let records = reader.buffer.slice(reader.position, recordsEnd)
+  let records: Buffer
+
+  if (checkCrc && batch.magic === CURRENT_RECORD_VERSION) {
+    // The CRC covers the batch from the attributes on, so the records are the end of the same bytes
+    const covered = reader.buffer.slice(initialPosition + CRC_DATA_OFFSET, recordsEnd)
+    const computed = crc32c(covered)
+
+    if (computed !== batch.crc) {
+      throw new CorruptedRecordsBatchError(
+        `The records batch at offset ${batch.firstOffset} is corrupted: its CRC is ${batch.crc}, while the CRC of its content is ${computed}.`,
+        { firstOffset: batch.firstOffset, crc: batch.crc, computedCrc: computed }
+      )
+    }
+
+    records = covered.subarray(RECORDS_OFFSET - CRC_DATA_OFFSET)
+  } else {
+    records = reader.buffer.slice(reader.position, recordsEnd)
+  }
+
   reader.position = recordsEnd
 
   if (algorithm) {
@@ -725,14 +749,14 @@ export function readRecordsBatch (reader: Reader): RecordsBatch {
   return batch
 }
 
-export function readRecordsBatches (reader: Reader): RecordsBatch[] {
+export function readRecordsBatches (reader: Reader, checkCrcs: boolean = false): RecordsBatch[] {
   const batches: RecordsBatch[] = []
 
   while (
     reader.remaining >= BATCH_HEAD &&
     reader.remaining - BATCH_HEAD >= reader.peekInt32(reader.position + INT64_SIZE)
   ) {
-    batches.push(readRecordsBatch(reader))
+    batches.push(readRecordsBatch(reader, checkCrcs))
   }
 
   return batches

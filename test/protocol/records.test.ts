@@ -4,6 +4,7 @@ import test from 'node:test'
 import { gunzipSync } from 'node:zlib'
 import {
   compressionsAlgorithms,
+  type CorruptedRecordsBatchError,
   createRecord,
   createRecordsBatch,
   createRecordsBatchAsync,
@@ -11,6 +12,7 @@ import {
   Reader,
   readRecord,
   readRecordsBatch,
+  readRecordsBatches,
   Writer,
   type CompressionAlgorithmSpecification,
   type Message,
@@ -828,4 +830,72 @@ test('createRecordsBatch should release the uncompressed records of a compressed
     strictEqual(decoded.records.length, 20)
     deepStrictEqual(decoded.records[19].value, Buffer.alloc(1024, 19))
   }
+})
+
+test('readRecordsBatch should accept a batch which matches its CRC when asked to verify it', () => {
+  const messages = [
+    { topic: 'topic', key: Buffer.from('key-1'), value: Buffer.from('value-1') },
+    { topic: 'topic', key: Buffer.from('key-2'), value: Buffer.from('value-2') }
+  ]
+
+  for (const compression of [undefined, 'gzip'] as const) {
+    const encoded = createRecordsBatch(messages, { compression }).buffer
+
+    deepStrictEqual(readRecordsBatch(Reader.from(encoded), true), readRecordsBatch(Reader.from(encoded)))
+    strictEqual(readRecordsBatch(Reader.from(encoded), true).records[1].value!.toString(), 'value-2')
+  }
+})
+
+test('readRecordsBatch should accept a verified batch which spans several chunks', () => {
+  const encoded = createRecordsBatch([{ topic: 'topic', value: Buffer.from('value') }]).buffer
+  const chunked = new DynamicBuffer(encoded.subarray(0, 30))
+  chunked.append(encoded.subarray(30, 70))
+  chunked.append(encoded.subarray(70))
+
+  deepStrictEqual(readRecordsBatch(new Reader(chunked), true), readRecordsBatch(Reader.from(encoded)))
+})
+
+test('readRecordsBatch should reject a batch which does not match its CRC when asked to verify it', () => {
+  const encoded = Buffer.from(
+    createRecordsBatch([{ topic: 'topic', key: Buffer.from('key'), value: Buffer.from('value') }]).buffer
+  )
+  const expectedCrc = encoded.readUInt32BE(17)
+
+  // The last byte of the value of the record
+  encoded[encoded.length - 2] ^= 0xff
+
+  throws(
+    () => readRecordsBatch(Reader.from(encoded), true),
+    (error: CorruptedRecordsBatchError) => {
+      strictEqual(error.code, 'PLT_KFK_CORRUPTED_RECORDS_BATCH')
+      strictEqual(error.canRetry, false)
+      strictEqual(error.firstOffset, 0n)
+      strictEqual(error.crc, expectedCrc)
+      ok(error.computedCrc !== expectedCrc)
+      return true
+    }
+  )
+
+  // The batch is read as it is when the verification is not requested
+  strictEqual(readRecordsBatch(Reader.from(encoded)).records.length, 1)
+})
+
+test('readRecordsBatch should reject a batch whose header was changed after the CRC', () => {
+  const encoded = Buffer.from(createRecordsBatch([{ topic: 'topic', value: Buffer.from('value') }]).buffer)
+
+  // The last offset delta, which follows the attributes
+  encoded.writeInt32BE(5, 23)
+
+  throws(() => readRecordsBatch(Reader.from(encoded), true), { code: 'PLT_KFK_CORRUPTED_RECORDS_BATCH' })
+})
+
+test('readRecordsBatches should verify the CRC of every batch when asked to', () => {
+  const first = createRecordsBatch([{ topic: 'topic', value: Buffer.from('first') }]).buffer
+  const second = Buffer.from(createRecordsBatch([{ topic: 'topic', value: Buffer.from('second') }]).buffer)
+  second[second.length - 2] ^= 0xff
+
+  const encoded = Buffer.concat([first, second])
+
+  strictEqual(readRecordsBatches(Reader.from(encoded)).length, 2)
+  throws(() => readRecordsBatches(Reader.from(encoded), true), { code: 'PLT_KFK_CORRUPTED_RECORDS_BATCH' })
 })

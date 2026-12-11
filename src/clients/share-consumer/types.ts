@@ -59,6 +59,7 @@ export interface ShareConsumerOptions<Key = Buffer, Value = Buffer, HeaderKey = 
   extends BaseOptions, ShareFetchOptions<Key, Value, HeaderKey, HeaderValue> {
   groupId: string
   leaveGroupTimeout?: number
+  checkCrcs?: boolean
 }
 
 export interface ShareGroupOptions {

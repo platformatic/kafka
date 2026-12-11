@@ -2,6 +2,7 @@ import { DynamicBuffer } from '@platformatic/dynamic-buffer'
 import fastq from 'fastq'
 import { AsyncResource } from 'node:async_hooks'
 import { createConnection, isIP, Socket, type NetConnectOpts } from 'node:net'
+import { Duplex } from 'node:stream'
 import { connect as createTLSConnection, type ConnectionOptions as TLSConnectionOptions, TLSSocket } from 'node:tls'
 import {
   type CallbackWithPromise,
@@ -108,8 +109,9 @@ export interface SocketFactoryOptions {
   signal: AbortSignal
 }
 
-// Returns a plain socket to the broker, connected or still connecting. TLS, when configured, is negotiated on it.
-export type SocketFactory = (options: SocketFactoryOptions) => Socket | Promise<Socket>
+// Returns a plain socket or stream to the broker, connected or still connecting. A stream that is not a net.Socket
+// (such as an SSH channel) is used as connected. TLS, when configured, is negotiated on it.
+export type SocketFactory = (options: SocketFactoryOptions) => Socket | Duplex | Promise<Socket | Duplex>
 
 export interface ConnectionOptions {
   socketFactory?: SocketFactory
@@ -290,7 +292,9 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
   #inflightRequests: Map<number, PendingRequest>
   #responseBuffer: DynamicBuffer
   #responseReader: Reader
-  #socket!: Socket
+  #socket!: Socket | Duplex
+  // Idle timer of a stream that is not a net.Socket, which has no setTimeout()
+  #idleTimer: NodeJS.Timeout | undefined
   #factoryAttempt: SocketFactoryAttempt | undefined
   #socketMustBeDrained: boolean
   #detectMissingTLS: boolean
@@ -366,8 +370,9 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
     return this.#context
   }
 
+  // For a socketFactory returning a stream that is not a net.Socket, this is that stream.
   get socket (): Socket {
-    return this.#socket
+    return this.#socket as Socket
   }
 
   isConnected (): boolean {
@@ -464,7 +469,9 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
         }
         this.#socket.on('close', this.#onClose.bind(this))
 
-        this.#socket.setTimeout(0)
+        if (this.#socket instanceof Socket) {
+          this.#socket.setTimeout(0)
+        }
 
         if (this.#options.sasl) {
           this.#authenticate(host, port, diagnosticContext)
@@ -474,13 +481,17 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
       }
 
       // connectedEvent is undefined for a socket that is already connected
-      const attachSocket = (socket: Socket, connectedEvent: 'connect' | 'secureConnect' | undefined) => {
+      const attachSocket = (socket: Socket | Duplex, connectedEvent: 'connect' | 'secureConnect' | undefined) => {
         this.#socket = socket
-        this.#socket.setNoDelay(true)
 
-        if (this.#options.keepAlive) {
-          const { initialDelay, interval, count } = this.#options.keepAlive
-          ;(this.#socket.setKeepAlive as SetKeepAlive).call(this.#socket, true, initialDelay ?? 0, interval, count)
+        // A stream that is not a net.Socket has no TCP socket to tune
+        if (socket instanceof Socket) {
+          socket.setNoDelay(true)
+
+          if (this.#options.keepAlive) {
+            const { initialDelay, interval, count } = this.#options.keepAlive
+            ;(socket.setKeepAlive as SetKeepAlive).call(socket, true, initialDelay ?? 0, interval, count)
+          }
         }
 
         if (connectedEvent) {
@@ -636,7 +647,14 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
 
     this.#status = ConnectionStatuses.CLOSING
     this.emit('closing')
-    this.#socket.destroySoon()
+    clearTimeout(this.#idleTimer)
+    this.#idleTimer = undefined
+
+    if (this.#socket instanceof Socket) {
+      this.#socket.destroySoon()
+    } else {
+      this.#destroyStreamSoon(this.#socket)
+    }
 
     return callback[kCallbackPromise]
   }
@@ -963,6 +981,8 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
         this.#inflightRequests.set(request.correlationId, request)
       }
 
+      this.#refreshIdleTimer()
+
       const payload = request.payload
       let canWrite: boolean
 
@@ -1015,8 +1035,11 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
     this.#status = ConnectionStatuses.CONNECTED
 
     if (this.#options.connectionsMaxIdle) {
-      this.#socket.setTimeout(this.#options.connectionsMaxIdle)
-      this.#socket.on('timeout', this.#onIdleTimeout.bind(this))
+      this.#armIdleTimer()
+
+      if (this.#socket instanceof Socket) {
+        this.#socket.on('timeout', this.#onIdleTimeout.bind(this))
+      }
     }
 
     connectionsConnectsChannel.asyncStart.publish(diagnosticContext)
@@ -1049,7 +1072,7 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
     connectionOptions: Partial<NetConnectOpts & TLSConnectionOptions>,
     diagnosticContext: DiagnosticContext,
     handlers: {
-      attach: (socket: Socket, connectedEvent: 'connect' | 'secureConnect' | undefined) => void
+      attach: (socket: Socket | Duplex, connectedEvent: 'connect' | 'secureConnect' | undefined) => void
       onTimeout: () => void
       onError: (error: Error) => void
     }
@@ -1070,7 +1093,7 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
     }
 
     // A socket that is not used has no other listener, and the aborted signal may be about to destroy it with an error
-    const discard = (socket: Partial<Socket> | undefined): void => {
+    const discard = (socket: Partial<Socket | Duplex> | undefined): void => {
       socket?.on?.('error', noopCallback)
       socket?.destroy?.()
     }
@@ -1127,7 +1150,7 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
               'secureConnect'
             )
           } else {
-            handlers.attach(socket, socket.connecting ? 'connect' : undefined)
+            handlers.attach(socket, socket instanceof Socket && socket.connecting ? 'connect' : undefined)
           }
         },
         error => {
@@ -1139,11 +1162,11 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
   }
 
   #socketFactoryProblem (socket: unknown): string | undefined {
-    if (!(socket instanceof Socket)) {
-      return 'socketFactory must return a net.Socket.'
+    if (!(socket instanceof Duplex)) {
+      return 'socketFactory must return a net.Socket or a stream.Duplex.'
     }
 
-    if (socket.destroyed || (socket.pending && !socket.connecting)) {
+    if (socket.destroyed || (socket instanceof Socket && socket.pending && !socket.connecting)) {
       return 'socketFactory must return a socket that is connected or connecting.'
     }
 
@@ -1245,6 +1268,8 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
       correlation_id => INT32
   */
   #onData (chunk: Buffer): void {
+    this.#refreshIdleTimer()
+
     if (this.#detectMissingTLS) {
       this.#detectMissingTLS = false
 
@@ -1393,7 +1418,40 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
     }
 
     // Busy or reauthenticating: re-arm, as a request with no response produces no socket activity
-    this.#socket.setTimeout(this.#options.connectionsMaxIdle!)
+    this.#armIdleTimer()
+  }
+
+  // A net.Socket measures its own idle time. A stream that is not one has no setTimeout(), so the connection does it:
+  // unref'd like the timeout of a socket, and refreshed on every read and write.
+  #armIdleTimer (): void {
+    const maxIdle = this.#options.connectionsMaxIdle!
+
+    if (this.#socket instanceof Socket) {
+      this.#socket.setTimeout(maxIdle)
+      return
+    }
+
+    clearTimeout(this.#idleTimer)
+    this.#idleTimer = setTimeout(this.#onIdleTimeout.bind(this), maxIdle)
+    this.#idleTimer.unref()
+  }
+
+  #refreshIdleTimer (): void {
+    // The timer of a net.Socket is refreshed by the socket itself
+    if (this.#idleTimer) {
+      this.#idleTimer.refresh()
+    }
+  }
+
+  // Same as net.Socket.destroySoon(): the stream is destroyed once its writable side has finished, even if the
+  // peer never ends the readable side.
+  #destroyStreamSoon (stream: Duplex): void {
+    if (stream.writableFinished) {
+      stream.destroy()
+    } else {
+      stream.once('finish', () => stream.destroy())
+      stream.end()
+    }
   }
 
   #onClose (): void {
@@ -1401,6 +1459,8 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
     this.#status = ConnectionStatuses.CLOSED
     // A socket closed by the broker never goes through close(), so the reauthentication timer must be cleared here
     clearTimeout(this.#reauthenticationTimeout)
+    clearTimeout(this.#idleTimer)
+    this.#idleTimer = undefined
     this.emit('close')
 
     this.#failPendingRequests(new NetworkError('Connection closed', brokerProperties))

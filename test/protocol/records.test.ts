@@ -11,6 +11,7 @@ import {
   Reader,
   readRecord,
   readRecordsBatch,
+  readRecordsBatches,
   Writer,
   type CompressionAlgorithmSpecification,
   type Message,
@@ -689,6 +690,48 @@ test('readRecordsBatch throws when the records are truncated', () => {
   encoded.writeInt32BE(5, 57)
 
   throws(() => readRecordsBatch(Reader.from(encoded)), { code: 'OUT_OF_BOUNDS' })
+})
+
+function createHeaderOnlyBatch (length: number): Buffer {
+  const messages: MessageRecord[] = [
+    { topic: 'topic', partition: 0, key: Buffer.from('key'), value: Buffer.from('value'), timestamp: 1n }
+  ]
+  const batch = Buffer.from(createRecordsBatch(messages).buffer.subarray(0, 61))
+
+  batch.writeInt32BE(length, 8) // Length
+  batch.writeInt32BE(0, 57) // Records count
+
+  return batch
+}
+
+test('readRecordsBatch throws when the batch is shorter than its header', () => {
+  for (let length = -64; length <= 48; length++) {
+    throws(() => readRecordsBatch(Reader.from(createHeaderOnlyBatch(length))), { code: 'OUT_OF_BOUNDS' }, `length ${length}`)
+  }
+})
+
+test('readRecordsBatch decodes a batch that only has its header', () => {
+  const reader = Reader.from(createHeaderOnlyBatch(49))
+  const batch = readRecordsBatch(reader)
+
+  strictEqual(batch.length, 49)
+  deepStrictEqual(batch.records, [])
+  strictEqual(reader.position, 61)
+})
+
+test('readRecordsBatches throws when a batch is shorter than its header', () => {
+  const messages: MessageRecord[] = [
+    { topic: 'topic', partition: 0, key: Buffer.from('key'), value: Buffer.from('value'), timestamp: 1n }
+  ]
+  const valid = createRecordsBatch(messages).buffer
+
+  for (const length of [0, 48]) {
+    throws(
+      () => readRecordsBatches(Reader.from(Buffer.concat([valid, createHeaderOnlyBatch(length)]))),
+      { code: 'OUT_OF_BOUNDS' },
+      `length ${length}`
+    )
+  }
 })
 
 test('readRecordsBatch throws when the headers count of a record exceeds the remaining data', () => {

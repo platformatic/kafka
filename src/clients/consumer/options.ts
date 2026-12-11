@@ -87,6 +87,7 @@ export const consumeOptionsSchema = {
     context: true,
     mode: { type: 'string', enum: allowedMessagesStreamModes },
     fallbackMode: { type: 'string', enum: allowedMessagesStreamFallbackModes },
+    fallbackDuration: { type: 'integer', minimum: 0 },
     maxFetches: { type: 'number', minimum: 0, default: 0 },
     offsets: {
       type: 'array',
@@ -116,6 +117,7 @@ export const consumerOptionsSchema = {
     context: true,
     streamContext: true,
     leaveGroupTimeout: { type: 'number', minimum: 0 },
+    groupLostRejoinDelay: { type: 'number', minimum: 0, maximum: 2_147_483_647 },
     ...groupOptionsProperties,
     ...consumeOptionsProperties,
     keepPositionsOnRebalance: { type: 'boolean' },

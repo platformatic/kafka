@@ -363,6 +363,8 @@ function readRecords (buffer: Buffer, count: number, records: KafkaRecord[]): vo
 
 // Offset of the records in a batch: BATCH_HEAD, PartitionLeaderEpoch, Magic, CRC and the fields from Attributes on
 const RECORDS_OFFSET = 61
+// The smallest length a batch can declare: its header after FirstOffset and Length
+const MIN_BATCH_LENGTH = RECORDS_OFFSET - BATCH_HEAD
 // Offset of the Attributes, which is where the data covered by the CRC starts
 const CRC_DATA_OFFSET = 21
 
@@ -700,6 +702,10 @@ export function readRecordsBatch (reader: Reader): RecordsBatch {
     producerEpoch: reader.readInt16(),
     firstSequence: reader.readInt32(),
     records: [] as KafkaRecord[]
+  }
+
+  if (batch.length < MIN_BATCH_LENGTH) {
+    throw new OutOfBoundsError('Out of bounds.')
   }
 
   const recordsLength = reader.readInt32()

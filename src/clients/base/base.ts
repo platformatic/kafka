@@ -64,6 +64,19 @@ export const kPrometheus = Symbol('plt.kafka.base.prometheus')
 export const kClientType = Symbol('plt.kafka.base.clientType')
 export const kAfterCreate = Symbol('plt.kafka.base.afterCreate')
 export const kContext = Symbol('plt.kafka.base.context')
+export const kUpdateLeaders = Symbol('plt.kafka.base.updateLeaders')
+
+// The leader of a partition, as named by a Produce or Fetch response which failed because the leader moved (KIP-951)
+export interface PartitionLeader {
+  topic: string
+  partition: number
+  leaderId: number
+  leaderEpoch: number
+}
+
+export interface NodeEndpoint extends BrokerWithRack {
+  nodeId: number
+}
 
 let currentInstance = 0
 
@@ -427,6 +440,58 @@ export class Base<
 
   clearMetadata (): void {
     this.#metadata = undefined
+  }
+
+  /*
+    Applies to the cached metadata the leaders named by a Produce or Fetch response which failed because the leader
+    moved (KIP-951), so the requests can go to the new leaders without a Metadata request.
+
+    A leader is only taken when its epoch is newer than the cached one, and when its broker is either cached or in the
+    endpoints of the response. False is returned unless the cache then agrees with every leader, and the caller
+    refreshes the metadata as before.
+  */
+  [kUpdateLeaders] (leaders: PartitionLeader[], endpoints: NodeEndpoint[]): boolean {
+    const metadata = this.#metadata
+
+    if (!metadata || leaders.length === 0) {
+      return false
+    }
+
+    let agreed = true
+
+    for (const { topic, partition, leaderId, leaderEpoch } of leaders) {
+      const topicMetadata = metadata.topics.get(topic)
+      const current = topicMetadata?.partitions[partition]
+
+      if (!current || leaderId < 0) {
+        agreed = false
+        continue
+      }
+
+      if (current.leaderEpoch >= leaderEpoch) {
+        agreed &&= current.leader === leaderId
+        continue
+      }
+
+      if (!metadata.brokers.has(leaderId)) {
+        const endpoint = endpoints.find(endpoint => endpoint.nodeId === leaderId)
+
+        if (!endpoint) {
+          agreed = false
+          continue
+        }
+
+        const { host, port, rack } = endpoint
+        metadata.brokers = new Map(metadata.brokers).set(leaderId, { host, port, rack })
+      }
+
+      // The metadata returned before shares these objects, so they are replaced rather than changed
+      const partitions = topicMetadata!.partitions.slice()
+      partitions[partition] = { ...current, leader: leaderId, leaderEpoch }
+      metadata.topics.set(topic, { ...topicMetadata!, partitions })
+    }
+
+    return agreed
   }
 
   [kPerformWithRetry]<ReturnType> (

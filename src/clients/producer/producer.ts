@@ -58,6 +58,7 @@ import {
 import { emitExperimentalApiWarning, NumericMap } from '../../utils.ts'
 import {
   Base,
+  type PartitionLeader,
   kAfterCreate,
   kCheckNotClosed,
   kClosed,
@@ -69,6 +70,7 @@ import {
   kPerformDeduplicated,
   kPerformWithRetry,
   kPrometheus,
+  kUpdateLeaders,
   kValidateOptions
 } from '../base/base.ts'
 import { type ClusterMetadata } from '../base/types.ts'
@@ -213,6 +215,8 @@ interface DestinationSend {
   node: number
   messages: MessageRecord[]
   produced: ProduceResponse[]
+  // Whether the last attempt failed only because the leaders moved, and named the new ones (KIP-951)
+  leadersMoved?: boolean
 }
 
 function messagesBytes (messages: MessageRecord[]): number {
@@ -2137,7 +2141,14 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           return
         }
 
-        this.clearMetadata()
+        // When every failed request named the new leaders, they are in the cached metadata already (KIP-951)
+        const leadersMoved = destinations.every(
+          (destination, i) => typeof apiResults![i] !== 'undefined' || destination.leadersMoved
+        )
+
+        if (!leadersMoved) {
+          this.clearMetadata()
+        }
         this[kMetadata]({ topics, autocreateTopics: sendOptions.autocreateTopics }, (error, metadata) => {
           if (error) {
             callback(error, results)
@@ -2251,6 +2262,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                   this.#acknowledge(destination, error, response as ProduceResponse)
                 }
 
+                destination.leadersMoved = this.#updateProduceLeaders(error, leader)
                 refreshMetadata = NetworkError.isRetryable(error)
                 retryCallback(error, response)
               })
@@ -2318,6 +2330,39 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         return !!findErrorBy(error, 'hasStaleMetadata', true)
       }
     )
+  }
+
+  /*
+    Applies the leaders which a failed Produce response names for the partitions it refused (KIP-951). False when a
+    partition failed for another reason or without a leader, or when the cached metadata does not take every leader.
+  */
+  #updateProduceLeaders (error: Error | null, node: number): boolean {
+    const response: ProduceResponse | undefined = error
+      ? findErrorBy(error, 'code', 'PLT_KFK_RESPONSE')?.response
+      : undefined
+
+    if (!response) {
+      return false
+    }
+
+    const leaders: PartitionLeader[] = []
+
+    for (const { name, partitionResponses } of response.responses ?? []) {
+      for (const { index, errorCode, currentLeader } of partitionResponses) {
+        if (errorCode === 0) {
+          continue
+        }
+
+        // NOT_LEADER_OR_FOLLOWER, from a broker which does not name itself
+        if (errorCode !== 6 || !currentLeader || currentLeader.leaderId === node) {
+          return false
+        }
+
+        leaders.push({ topic: name, partition: index, ...currentLeader })
+      }
+    }
+
+    return this[kUpdateLeaders](leaders, response.nodeEndpoints ?? [])
   }
 
   /*

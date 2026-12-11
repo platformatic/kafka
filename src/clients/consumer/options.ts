@@ -66,6 +66,7 @@ export const consumeOptionsProperties = {
   maxBytesPerPartition: { type: 'number', minimum: 0 },
   maxWaitTime: { type: 'number', minimum: 0 },
   fetchErrorBackoff: { type: 'number', minimum: 0, maximum: 2_147_483_647 },
+  recoverFetchErrors: { type: 'boolean' },
   isolationLevel: { type: 'number', enum: allowedFetchIsolationLevels },
   deserializers: serdeProperties,
   highWaterMark: { type: 'number', minimum: 1 },

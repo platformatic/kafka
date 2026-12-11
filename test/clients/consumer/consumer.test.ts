@@ -1823,23 +1823,17 @@ for (const groupProtocol of ['classic', 'consumer'] as const) {
       )
 
       await rejects(consumer.consume({ topics: [topic] }))
-      strictEqual(consumer.isActive(), false)
       deepStrictEqual(consumer.topics.current, [])
 
-      // With the consumer group protocol a join sends member epoch 0 for a member which the coordinator still knows.
-      // Before Kafka 4.2 (KAFKA-19233) the coordinator fences that once the member epoch has changed since it joined,
-      // and a heartbeat with the now empty subscription, sent after the stream closed or as the retry of the failed
-      // join, changes it.
-      // So only the classic protocol checks the next consume() here.
-      if (groupProtocol === 'consumer') {
-        return
-      }
+      // With the classic protocol the failed join ends the membership. With the consumer group protocol the member
+      // only failed to change its subscription with a heartbeat at its current epoch, so it keeps that epoch.
+      strictEqual(consumer.isActive(), groupProtocol === 'consumer')
 
-      // The next consume() must join the group again rather than fetch without a membership
+      // The next consume() must send its subscription to the coordinator rather than fetch without one
       failing = false
       const joinsBefore = joins
       const stream = await consumer.consume({ topics: [topic] })
-      ok(joins > joinsBefore, 'consume should send a join')
+      ok(joins > joinsBefore, `consume should send a ${joinApi} request`)
       strictEqual(consumer.isActive(), true)
 
       await stream.close()
@@ -9020,3 +9014,48 @@ test(
     await streamC.close()
   }
 )
+
+for (const recoverFetchErrors of [true, false]) {
+  test(`consume should ${recoverFetchErrors ? 'keep' : 'destroy'} the stream when its fetches run out of retries (recoverFetchErrors: ${recoverFetchErrors})`, async t => {
+    const topic = await createTopic(t, true)
+    const producer = createProducer(t)
+    await producer.send({ messages: [{ topic, key: Buffer.from('key'), value: Buffer.from('value') }] })
+
+    const consumer = createConsumer(t, { retries: 1, fetchErrorBackoff: 100, ...(recoverFetchErrors ? { recoverFetchErrors } : {}) })
+    const stream = await consumer.consume({ topics: [topic], mode: MessagesStreamModes.EARLIEST })
+
+    // The connections of the stream are refused four times: two fetches of two attempts each
+    let refused = 0
+    mockConnectionPoolGet(stream[kConnections], () => true, null, null, (_original, _broker, callback) => {
+      refused++
+      callback(new NetworkError('Connection refused by the test.'))
+      return refused < 4
+    })
+
+    const fetchErrors: Error[] = []
+    stream.on('fetchError', (error: Error) => {
+      fetchErrors.push(error)
+    })
+
+    if (!recoverFetchErrors) {
+      stream.resume()
+      const [error] = await once(stream, 'error')
+      ok(error instanceof MultipleErrors)
+      strictEqual(error.message, 'fetch failed 2 times.')
+      strictEqual(stream.destroyed, true)
+      strictEqual(fetchErrors.length, 0)
+      return
+    }
+
+    const [message] = await once(stream, 'data')
+    strictEqual(message.value.toString(), 'value')
+    strictEqual(refused, 4)
+    strictEqual(fetchErrors.length, 2)
+    for (const error of fetchErrors) {
+      ok(error instanceof MultipleErrors)
+      ok(findErrorBy(error, 'code', 'PLT_KFK_NETWORK'))
+    }
+    strictEqual(stream.destroyed, false)
+    await stream.close()
+  })
+}

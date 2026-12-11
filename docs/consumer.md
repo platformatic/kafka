@@ -6,6 +6,11 @@ deliver records. The failed partition retains its offset and is excluded from fe
 `fetchErrorBackoff` milliseconds (default: `500`). Set this consumer or `consume()` option
 to `0` to retry on the next fetch without backoff. Other errors retain their existing handling.
 
+With `recoverFetchErrors: true`, a fetch which fails with errors that can all be retried, after the client's
+`retries`, does not destroy the stream either: the stream emits `fetchError` with the error, and fetches the
+partitions of that request again from the same offsets after `fetchErrorBackoff`. A failed metadata refresh before
+a fetch is retried the same way. Errors which cannot be retried still destroy the stream.
+
 Client for consuming messages from Kafka topics with support for consumer groups and transactional message isolation.
 
 The consumer inherits from the [`Base`](./base.md) client.
@@ -66,6 +71,7 @@ Options:
 | waitForPendingCommitsOnRebalance | `boolean` | `false` | With `autocommit: false`, wait up to `rebalanceTimeout` before releasing partitions for commits to cover the last message or batch pushed to each revoked partition's stream, including buffered items. A single cumulative commit suffices. On timeout or loss of membership, the rebalance proceeds. |
 | keepPositionsOnRebalance | `boolean` | `false` | In `committed` mode, the partitions which stay assigned through a rebalance continue from the position the stream reached, instead of going back to their committed offset, so the records already delivered but not committed yet are not delivered again. Newly assigned partitions still start from their committed offset. |
 | commitLinger | `number` | `0` | With `autocommit: false`, time in milliseconds the `commit()` of a message waits for the commits of other messages, so that their offsets are committed in the same request. With `0`, a commit is sent as soon as no other commit is in flight. The commits still waiting are sent at once before a rebalance revokes partitions, when the stream is destroyed, and when the stream or the consumer is closed. |
+| recoverFetchErrors | `boolean` | `false` | When a fetch, or the metadata refresh before it, fails after `retries` with errors which can all be retried, keep the stream open: it emits `fetchError` and fetches the same partitions again from the same offsets after `fetchErrorBackoff`. An error which cannot be retried still destroys the stream. |
 | minBytes                        | `number`                                                     | `1`                       | Minimum amount of data the brokers should return. The value might not be respected by Kafka.                                                                                                                                                                                                                                                                                                         |
 | maxBytes                        | `number`                                                     | 50MB                      | Maximum amount of data the brokers should return. The value might not be respected by Kafka.                                                                                                                                                                                                                                                                                                         |
 | maxBytesPerPartition            | `number`                                                     | 1MB                       | Maximum amount of data the broker should return for each partition in a stream fetch request. If not set, it defaults to 1MB or to `maxBytes`, whichever is lower. The value might not be respected by Kafka.                                                                                                                                                                                                                      |
@@ -732,6 +738,8 @@ We've identified three common scenarios that can lead to missed heartbeats while
 By default, `@platformatic/kafka` retries an operation three times with a waiting time of 250 milliseconds (these are the default of the `retries` and `retryDelay` options). This is to ensure that connection error are properly reported to the user. If the operation fails, the `error` event is emitted on the stream. After that, the stream is no longer usable, but the consumer still is (thanks to the internal decoupled architecture) and therefore you just have to invoke `consume` again to obtain a new stream and start processing messages again.
 
 If you instead want it to handle reconnections automatically, you just have to change the values of `retries` to a higher value or `true` to set it to "infinite retries". Also, increase `retryDelay` to at least a second to avoid opening too many TCP connections in short period of time if the broker is down.
+
+`retries` applies to every operation of the client. To keep only the stream going, set `recoverFetchErrors: true`: a fetch which runs out of retries is tried again after `fetchErrorBackoff`, and each failure is reported with the `fetchError` event of the stream.
 
 You can change those values in the `Consumer` constructor (and, similarly, to any other `@platformatic/kafka` client).
 

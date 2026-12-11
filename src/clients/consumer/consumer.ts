@@ -495,6 +495,9 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     }
     options.maxBytes ??= this[kOptions].maxBytes!
     options.fetchErrorBackoff ??= this[kOptions].fetchErrorBackoff
+    if (this[kOptions].recoverFetchErrors) {
+      options.recoverFetchErrors ??= true
+    }
     // A partition can never be granted more than the limit of the whole response
     options.maxBytesPerPartition ??=
       this[kOptions].maxBytesPerPartition ?? Math.min(options.maxBytes, defaultMaxBytesPerPartition)

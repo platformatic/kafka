@@ -96,7 +96,7 @@
     "@types/semver": "^7.8.0",
     "@watchable/unpromise": "^1.0.2",
     "c8": "^12.0.0",
-    "cleaner-spec-reporter": "^2.0.1",
+    "cleaner-spec-reporter": "^3.0.0",
     "cronometro": "^7.0.1",
     "eslint": "^9.39.5",
     "fast-jwt": "^6.3.4",

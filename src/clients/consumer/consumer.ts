@@ -2312,11 +2312,14 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       }
     }
 
-    // If we need to (re)join the group, do that first and then try again
+    // If we need to (re)join the group, do that first and then try again.
+    // If the join fails, untrack the topics of this call: otherwise the next consume() would find them already
+    // tracked and would create a stream without joining the group.
     if (joinNeeded) {
       if (this.#useConsumerGroupProtocol) {
         this.#joinGroupConsumerProtocol(options as Required<GroupOptions>, error => {
           if (error) {
+            this.topics.untrackAll(...options.topics)
             callback(error)
             return
           }
@@ -2328,6 +2331,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       // Classic consumer protocol join
       this.joinGroup(options, error => {
         if (error) {
+          this.topics.untrackAll(...options.topics)
           callback(error)
           return
         }

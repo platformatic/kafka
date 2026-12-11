@@ -1337,6 +1337,34 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           return
         }
 
+        // The member epoch moves during a reconciliation: get the new one with a heartbeat and commit again,
+        // unless a partition was revoked meanwhile.
+        if (
+          error &&
+          this.#useConsumerGroupProtocol &&
+          rejoinAttempts < (this[kOptions].retries as number) &&
+          findErrorBy(error, 'apiId', 'STALE_MEMBER_EPOCH')
+        ) {
+          this.#consumerGroupHeartbeat(this[kOptions] as Required<GroupOptions>, heartbeatError => {
+            if (heartbeatError) {
+              callback(heartbeatError)
+              return
+            }
+
+            const stillAssigned = options.offsets.every(({ topic, partition }) =>
+              this.assignments?.some(
+                assignment => assignment.topic === topic && assignment.partitions.includes(partition)
+              ))
+            if (!stillAssigned) {
+              callback(error)
+              return
+            }
+
+            this.#commit(options, callback, rejoinAttempts + 1)
+          })
+          return
+        }
+
         if (!error) {
           for (const { topic, partition, offset } of options.offsets) {
             const key = partitionKey(topic, partition)

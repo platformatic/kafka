@@ -5010,6 +5010,7 @@ test('listCommittedOffsets should normalize legacy OffsetFetch responses', async
 test('listCommittedOffsets should refresh member epoch and retry STALE_MEMBER_EPOCH with consumer group protocol', async t => {
   const clientRack = 'rack-2'
   const consumer = createConsumer(t, { groupProtocol: 'consumer', retries: 2, clientRack })
+  strictEqual(consumer.memberEpoch, 0)
   const topic = 'test-topic'
   const groupId = consumer.groupId
   const connection = { instanceId: 1, send () {} }
@@ -5125,6 +5126,7 @@ test('listCommittedOffsets should refresh member epoch and retry STALE_MEMBER_EP
   strictEqual(offsetFetchCalls, 2)
   strictEqual(heartbeatCalls, 1)
   strictEqual(heartbeatRackId, clientRack)
+  strictEqual(consumer.memberEpoch, 2)
 })
 
 test('listCommittedOffsets should handle unavailable API errors', async t => {

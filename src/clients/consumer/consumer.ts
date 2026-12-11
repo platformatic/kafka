@@ -322,6 +322,10 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     this[kAfterCreate]('consumer')
   }
 
+  get memberEpoch (): number {
+    return this.#memberEpoch
+  }
+
   get streamsCount (): number {
     return this.#streams.size
   }

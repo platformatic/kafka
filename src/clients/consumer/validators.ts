@@ -1017,7 +1017,7 @@ return errors === 0;
 validate27.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
 export const consumeOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate28, () => consumeOptionsSchema);
-const schema39 = {"type":"object","properties":{"topics":{"type":"array","items":{"type":"string","pattern":"^\\S+$"}},"context":true,"mode":{"type":"string","enum":["latest","earliest","committed","manual"]},"fallbackMode":{"type":"string","enum":["latest","earliest","duration","fail"]},"fallbackDuration":{"type":"integer","minimum":0},"maxFetches":{"type":"number","minimum":0,"default":0},"offsets":{"type":"array","items":{"type":"object","properties":{"topic":{"type":"string","pattern":"^\\S+$"},"partition":{"type":"number","minimum":0},"offset":{"bigint":true}},"required":["topic","partition","offset"],"additionalProperties":false}},"onCorruptedMessage":{"function":true},"onDeserializationError":{"function":true},"groupInstanceId":{"type":"string","pattern":"^\\S+$"},"sessionTimeout":{"type":"number","minimum":0},"rebalanceTimeout":{"type":"number","minimum":0},"heartbeatInterval":{"type":"number","minimum":0},"heartbeatStallTimeout":{"type":"number","minimum":0},"groupProtocol":{"type":"string","enum":["classic","consumer"]},"groupRemoteAssignor":{"type":"string"},"protocols":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","pattern":"^\\S+$"},"version":{"type":"number","minimum":0},"topics":{"type":"array","items":{"type":"string"}},"metadata":{"oneOf":[{"type":"string"},{"buffer":true}]}}}},"protocolsMetadata":{"function":true},"partitionAssigner":{"function":true},"partitionAssignerTopicsSelector":{"function":true},"autocommit":{"oneOf":[{"type":"boolean"},{"type":"number","minimum":100}]},"minBytes":{"type":"number","minimum":0},"maxBytes":{"type":"number","minimum":0},"maxBytesPerPartition":{"type":"number","minimum":0},"maxWaitTime":{"type":"number","minimum":0},"fetchErrorBackoff":{"type":"number","minimum":0,"maximum":2147483647},"recoverFetchErrors":{"type":"boolean"},"isolationLevel":{"type":"number","enum":[0,1]},"deserializers":{"type":"object","properties":{"key":{"function":true},"value":{"function":true},"headerKey":{"function":true},"headerValue":{"function":true}},"additionalProperties":false},"highWaterMark":{"type":"number","minimum":1},"beforeDeserialization":{"function":true},"registry":{"type":"object"},"batch":{"oneOf":[{"type":"boolean"},{"type":"integer","minimum":1}]},"keepPositionsOnRebalance":{"type":"boolean"},"waitForPendingCommitsOnRebalance":{"type":"boolean"}},"required":["topics"],"additionalProperties":false};
+const schema39 = {"type":"object","properties":{"topics":{"type":"array","items":{"type":"string","pattern":"^\\S+$"}},"context":true,"mode":{"type":"string","enum":["latest","earliest","committed","manual"]},"fallbackMode":{"type":"string","enum":["latest","earliest","duration","fail"]},"fallbackDuration":{"type":"integer","minimum":0},"maxFetches":{"type":"number","minimum":0,"default":0},"offsets":{"type":"array","items":{"type":"object","properties":{"topic":{"type":"string","pattern":"^\\S+$"},"partition":{"type":"number","minimum":0},"offset":{"bigint":true}},"required":["topic","partition","offset"],"additionalProperties":false}},"onCorruptedMessage":{"function":true},"onDeserializationError":{"function":true},"groupInstanceId":{"type":"string","pattern":"^\\S+$"},"sessionTimeout":{"type":"number","minimum":0},"rebalanceTimeout":{"type":"number","minimum":0},"heartbeatInterval":{"type":"number","minimum":0},"heartbeatStallTimeout":{"type":"number","minimum":0},"groupProtocol":{"type":"string","enum":["classic","consumer"]},"groupRemoteAssignor":{"type":"string"},"protocols":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","pattern":"^\\S+$"},"version":{"type":"number","minimum":0},"topics":{"type":"array","items":{"type":"string"}},"metadata":{"oneOf":[{"type":"string"},{"buffer":true}]}}}},"protocolsMetadata":{"function":true},"partitionAssigner":{"function":true},"partitionAssignerTopicsSelector":{"function":true},"autocommit":{"oneOf":[{"type":"boolean"},{"type":"number","minimum":100}]},"minBytes":{"type":"number","minimum":0},"maxBytes":{"type":"number","minimum":0},"maxBytesPerPartition":{"type":"number","minimum":0},"maxWaitTime":{"type":"number","minimum":0},"fetchErrorBackoff":{"type":"number","minimum":0,"maximum":2147483647},"recoverFetchErrors":{"type":"boolean"},"isolationLevel":{"type":"number","enum":[0,1]},"deserializers":{"type":"object","properties":{"key":{"function":true},"value":{"function":true},"headerKey":{"function":true},"headerValue":{"function":true}},"additionalProperties":false},"highWaterMark":{"type":"number","minimum":1},"beforeDeserialization":{"function":true},"registry":{"type":"object"},"batch":{"oneOf":[{"type":"boolean"},{"type":"integer","minimum":1}]},"commitLinger":{"type":"number","minimum":0,"maximum":2147483647},"keepPositionsOnRebalance":{"type":"boolean"},"waitForPendingCommitsOnRebalance":{"type":"boolean"}},"required":["topics"],"additionalProperties":false};
 const func1 = Object.prototype.hasOwnProperty;
 
 function validate28(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
@@ -2168,9 +2168,11 @@ vErrors = null;
 }
 }
 }
-if(data.keepPositionsOnRebalance !== undefined){
-if(typeof data.keepPositionsOnRebalance !== "boolean"){
-const err85 = {instancePath:instancePath+"/keepPositionsOnRebalance",schemaPath:"#/properties/keepPositionsOnRebalance/type",keyword:"type",params:{type: "boolean"},message:"must be boolean"};
+if(data.commitLinger !== undefined){
+let data47 = data.commitLinger;
+if((typeof data47 == "number") && (isFinite(data47))){
+if(data47 > 2147483647 || isNaN(data47)){
+const err85 = {instancePath:instancePath+"/commitLinger",schemaPath:"#/properties/commitLinger/maximum",keyword:"maximum",params:{comparison: "<=", limit: 2147483647},message:"must be <= 2147483647"};
 if(vErrors === null){
 vErrors = [err85];
 }
@@ -2179,10 +2181,8 @@ vErrors.push(err85);
 }
 errors++;
 }
-}
-if(data.waitForPendingCommitsOnRebalance !== undefined){
-if(typeof data.waitForPendingCommitsOnRebalance !== "boolean"){
-const err86 = {instancePath:instancePath+"/waitForPendingCommitsOnRebalance",schemaPath:"#/properties/waitForPendingCommitsOnRebalance/type",keyword:"type",params:{type: "boolean"},message:"must be boolean"};
+if(data47 < 0 || isNaN(data47)){
+const err86 = {instancePath:instancePath+"/commitLinger",schemaPath:"#/properties/commitLinger/minimum",keyword:"minimum",params:{comparison: ">=", limit: 0},message:"must be >= 0"};
 if(vErrors === null){
 vErrors = [err86];
 }
@@ -2192,14 +2192,49 @@ vErrors.push(err86);
 errors++;
 }
 }
-}
 else {
-const err87 = {instancePath,schemaPath:"#/type",keyword:"type",params:{type: "object"},message:"must be object"};
+const err87 = {instancePath:instancePath+"/commitLinger",schemaPath:"#/properties/commitLinger/type",keyword:"type",params:{type: "number"},message:"must be number"};
 if(vErrors === null){
 vErrors = [err87];
 }
 else {
 vErrors.push(err87);
+}
+errors++;
+}
+}
+if(data.keepPositionsOnRebalance !== undefined){
+if(typeof data.keepPositionsOnRebalance !== "boolean"){
+const err88 = {instancePath:instancePath+"/keepPositionsOnRebalance",schemaPath:"#/properties/keepPositionsOnRebalance/type",keyword:"type",params:{type: "boolean"},message:"must be boolean"};
+if(vErrors === null){
+vErrors = [err88];
+}
+else {
+vErrors.push(err88);
+}
+errors++;
+}
+}
+if(data.waitForPendingCommitsOnRebalance !== undefined){
+if(typeof data.waitForPendingCommitsOnRebalance !== "boolean"){
+const err89 = {instancePath:instancePath+"/waitForPendingCommitsOnRebalance",schemaPath:"#/properties/waitForPendingCommitsOnRebalance/type",keyword:"type",params:{type: "boolean"},message:"must be boolean"};
+if(vErrors === null){
+vErrors = [err89];
+}
+else {
+vErrors.push(err89);
+}
+errors++;
+}
+}
+}
+else {
+const err90 = {instancePath,schemaPath:"#/type",keyword:"type",params:{type: "object"},message:"must be object"};
+if(vErrors === null){
+vErrors = [err90];
+}
+else {
+vErrors.push(err90);
 }
 errors++;
 }
@@ -2209,7 +2244,7 @@ return errors === 0;
 validate28.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
 export const consumerOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate29, () => consumerOptionsSchema);
-const schema40 = {"type":"object","properties":{"groupId":{"type":"string","pattern":"^\\S+$"},"context":true,"streamContext":true,"leaveGroupTimeout":{"type":"number","minimum":0},"groupLostRejoinDelay":{"type":"number","minimum":0,"maximum":2147483647},"groupInstanceId":{"type":"string","pattern":"^\\S+$"},"sessionTimeout":{"type":"number","minimum":0},"rebalanceTimeout":{"type":"number","minimum":0},"heartbeatInterval":{"type":"number","minimum":0},"heartbeatStallTimeout":{"type":"number","minimum":0},"groupProtocol":{"type":"string","enum":["classic","consumer"]},"groupRemoteAssignor":{"type":"string"},"protocols":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","pattern":"^\\S+$"},"version":{"type":"number","minimum":0},"topics":{"type":"array","items":{"type":"string"}},"metadata":{"oneOf":[{"type":"string"},{"buffer":true}]}}}},"protocolsMetadata":{"function":true},"partitionAssigner":{"function":true},"partitionAssignerTopicsSelector":{"function":true},"autocommit":{"oneOf":[{"type":"boolean"},{"type":"number","minimum":100}]},"minBytes":{"type":"number","minimum":0},"maxBytes":{"type":"number","minimum":0},"maxBytesPerPartition":{"type":"number","minimum":0},"maxWaitTime":{"type":"number","minimum":0},"fetchErrorBackoff":{"type":"number","minimum":0,"maximum":2147483647},"recoverFetchErrors":{"type":"boolean"},"isolationLevel":{"type":"number","enum":[0,1]},"deserializers":{"type":"object","properties":{"key":{"function":true},"value":{"function":true},"headerKey":{"function":true},"headerValue":{"function":true}},"additionalProperties":false},"highWaterMark":{"type":"number","minimum":1},"beforeDeserialization":{"function":true},"registry":{"type":"object"},"keepPositionsOnRebalance":{"type":"boolean"},"waitForPendingCommitsOnRebalance":{"type":"boolean"}},"required":["groupId"],"additionalProperties":true};
+const schema40 = {"type":"object","properties":{"groupId":{"type":"string","pattern":"^\\S+$"},"context":true,"streamContext":true,"leaveGroupTimeout":{"type":"number","minimum":0},"groupLostRejoinDelay":{"type":"number","minimum":0,"maximum":2147483647},"groupInstanceId":{"type":"string","pattern":"^\\S+$"},"sessionTimeout":{"type":"number","minimum":0},"rebalanceTimeout":{"type":"number","minimum":0},"heartbeatInterval":{"type":"number","minimum":0},"heartbeatStallTimeout":{"type":"number","minimum":0},"groupProtocol":{"type":"string","enum":["classic","consumer"]},"groupRemoteAssignor":{"type":"string"},"protocols":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","pattern":"^\\S+$"},"version":{"type":"number","minimum":0},"topics":{"type":"array","items":{"type":"string"}},"metadata":{"oneOf":[{"type":"string"},{"buffer":true}]}}}},"protocolsMetadata":{"function":true},"partitionAssigner":{"function":true},"partitionAssignerTopicsSelector":{"function":true},"autocommit":{"oneOf":[{"type":"boolean"},{"type":"number","minimum":100}]},"minBytes":{"type":"number","minimum":0},"maxBytes":{"type":"number","minimum":0},"maxBytesPerPartition":{"type":"number","minimum":0},"maxWaitTime":{"type":"number","minimum":0},"fetchErrorBackoff":{"type":"number","minimum":0,"maximum":2147483647},"recoverFetchErrors":{"type":"boolean"},"isolationLevel":{"type":"number","enum":[0,1]},"deserializers":{"type":"object","properties":{"key":{"function":true},"value":{"function":true},"headerKey":{"function":true},"headerValue":{"function":true}},"additionalProperties":false},"highWaterMark":{"type":"number","minimum":1},"beforeDeserialization":{"function":true},"registry":{"type":"object"},"commitLinger":{"type":"number","minimum":0,"maximum":2147483647},"keepPositionsOnRebalance":{"type":"boolean"},"waitForPendingCommitsOnRebalance":{"type":"boolean"}},"required":["groupId"],"additionalProperties":true};
 
 function validate29(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
@@ -3059,9 +3094,11 @@ vErrors.push(err62);
 errors++;
 }
 }
-if(data.keepPositionsOnRebalance !== undefined){
-if(typeof data.keepPositionsOnRebalance !== "boolean"){
-const err63 = {instancePath:instancePath+"/keepPositionsOnRebalance",schemaPath:"#/properties/keepPositionsOnRebalance/type",keyword:"type",params:{type: "boolean"},message:"must be boolean"};
+if(data.commitLinger !== undefined){
+let data36 = data.commitLinger;
+if((typeof data36 == "number") && (isFinite(data36))){
+if(data36 > 2147483647 || isNaN(data36)){
+const err63 = {instancePath:instancePath+"/commitLinger",schemaPath:"#/properties/commitLinger/maximum",keyword:"maximum",params:{comparison: "<=", limit: 2147483647},message:"must be <= 2147483647"};
 if(vErrors === null){
 vErrors = [err63];
 }
@@ -3070,10 +3107,8 @@ vErrors.push(err63);
 }
 errors++;
 }
-}
-if(data.waitForPendingCommitsOnRebalance !== undefined){
-if(typeof data.waitForPendingCommitsOnRebalance !== "boolean"){
-const err64 = {instancePath:instancePath+"/waitForPendingCommitsOnRebalance",schemaPath:"#/properties/waitForPendingCommitsOnRebalance/type",keyword:"type",params:{type: "boolean"},message:"must be boolean"};
+if(data36 < 0 || isNaN(data36)){
+const err64 = {instancePath:instancePath+"/commitLinger",schemaPath:"#/properties/commitLinger/minimum",keyword:"minimum",params:{comparison: ">=", limit: 0},message:"must be >= 0"};
 if(vErrors === null){
 vErrors = [err64];
 }
@@ -3083,14 +3118,49 @@ vErrors.push(err64);
 errors++;
 }
 }
-}
 else {
-const err65 = {instancePath,schemaPath:"#/type",keyword:"type",params:{type: "object"},message:"must be object"};
+const err65 = {instancePath:instancePath+"/commitLinger",schemaPath:"#/properties/commitLinger/type",keyword:"type",params:{type: "number"},message:"must be number"};
 if(vErrors === null){
 vErrors = [err65];
 }
 else {
 vErrors.push(err65);
+}
+errors++;
+}
+}
+if(data.keepPositionsOnRebalance !== undefined){
+if(typeof data.keepPositionsOnRebalance !== "boolean"){
+const err66 = {instancePath:instancePath+"/keepPositionsOnRebalance",schemaPath:"#/properties/keepPositionsOnRebalance/type",keyword:"type",params:{type: "boolean"},message:"must be boolean"};
+if(vErrors === null){
+vErrors = [err66];
+}
+else {
+vErrors.push(err66);
+}
+errors++;
+}
+}
+if(data.waitForPendingCommitsOnRebalance !== undefined){
+if(typeof data.waitForPendingCommitsOnRebalance !== "boolean"){
+const err67 = {instancePath:instancePath+"/waitForPendingCommitsOnRebalance",schemaPath:"#/properties/waitForPendingCommitsOnRebalance/type",keyword:"type",params:{type: "boolean"},message:"must be boolean"};
+if(vErrors === null){
+vErrors = [err67];
+}
+else {
+vErrors.push(err67);
+}
+errors++;
+}
+}
+}
+else {
+const err68 = {instancePath,schemaPath:"#/type",keyword:"type",params:{type: "object"},message:"must be object"};
+if(vErrors === null){
+vErrors = [err68];
+}
+else {
+vErrors.push(err68);
 }
 errors++;
 }

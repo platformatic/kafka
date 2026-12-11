@@ -73,6 +73,8 @@ import { IS_CONTROL, IS_TRANSACTIONAL } from '../../protocol/records.ts'
 import { Writer } from '../../protocol/writer.ts'
 import {
   kAutocommit,
+  kFlushLingeringCommits,
+  kHasLingeringCommits,
   kPendingCommitTargets,
   kRevokingPartitions,
   kResumeFetch,
@@ -355,6 +357,19 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       return callback[kCallbackPromise]
     }
 
+    // Send the commits waiting for commitLinger while the consumer can still send them. They are sent once: if that
+    // fails, their promises are rejected and the offsets are dropped, so that closing goes on.
+    const lingering = this.#streamsWithLingeringCommits()
+    if (lingering.length > 0) {
+      runConcurrentCallbacks(
+        'Sending the commits waiting for commitLinger failed.',
+        lingering,
+        (stream, concurrentCallback) => stream[kFlushLingeringCommits](concurrentCallback, true),
+        () => this.close(force as boolean, callback!)
+      )
+      return callback[kCallbackPromise]
+    }
+
     this[kClosed] = true
     clearTimeout(this.#lagMonitoring!)
     clearTimeout(this.#groupRejoinTimer!)
@@ -474,6 +489,9 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     }
     if (this[kOptions].keepPositionsOnRebalance) {
       options.keepPositionsOnRebalance ??= true
+    }
+    if (this[kOptions].commitLinger) {
+      options.commitLinger ??= this[kOptions].commitLinger
     }
     options.maxBytes ??= this[kOptions].maxBytes!
     options.fetchErrorBackoff ??= this[kOptions].fetchErrorBackoff
@@ -2543,7 +2561,30 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         return
       }
     }
+    // An eager rejoin revokes every partition: send the commits waiting for commitLinger first, as they would have
+    // been sent already without the linger
+    const lingering = this.#streamsWithLingeringCommits()
+    if (this.memberId && !this.#isCooperativeProtocol() && this.assignments && lingering.length > 0) {
+      runConcurrentCallbacks(
+        'Sending the commits waiting for commitLinger failed.',
+        lingering,
+        (stream, concurrentCallback) => stream[kFlushLingeringCommits](concurrentCallback),
+        () => this.#performJoinGroupAttempt(options, callback, 0, [])
+      )
+      return
+    }
+
     this.#performJoinGroupAttempt(options, callback, 0, [])
+  }
+
+  #streamsWithLingeringCommits (): MessagesStream<
+    Key,
+    Value,
+    HeaderKey,
+    HeaderValue,
+    MessagesStreamItem<Key, Value, HeaderKey, HeaderValue>
+  >[] {
+    return [...this.#streams].filter(stream => stream[kHasLingeringCommits]())
   }
 
   #performJoinGroupAttempt (

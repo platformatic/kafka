@@ -40,6 +40,7 @@ import {
   TimestampTypes,
   UserError
 } from '../../../src/index.ts'
+import { kFlushLingeringCommits, kHasLingeringCommits } from '../../../src/symbols.ts'
 import {
   createAdmin,
   createCreationChannelVerifier,
@@ -856,6 +857,240 @@ test('manual commit queued during a failed, non-rejoin flush gets its own follow
   deepStrictEqual(afterOffsets.get(topic), [3n], 'The high-offset commit must land via its own follow-up flush')
 })
 
+test('commitLinger should commit the messages committed within the linger in one request', async t => {
+  const groupId = createTestGroupId()
+  const topic = await createTopic(t, true)
+
+  await produceTestMessages(t, topic)
+
+  const { consumer, messages } = await consumeMessages(t, groupId, topic, {
+    mode: MessagesStreamModes.EARLIEST,
+    autocommit: false,
+    commitLinger: 1000
+  })
+
+  strictEqual(messages.length, 3)
+
+  const originalCommit = consumer.commit.bind(consumer)
+  const requests: CommitOptions[] = []
+  consumer.commit = ((options: CommitOptions, callback: CallbackWithPromise<void>) => {
+    requests.push(options)
+    originalCommit(options, callback)
+  }) as typeof consumer.commit
+
+  const commits: (void | Promise<void>)[] = []
+  for (const message of messages) {
+    commits.push(message.commit())
+    await sleep(50)
+  }
+
+  // Nothing is sent before the linger expires
+  strictEqual(requests.length, 0)
+
+  await Promise.all(commits)
+
+  strictEqual(requests.length, 1)
+  deepStrictEqual(
+    requests[0].offsets.map(({ partition, offset }) => [partition, offset]),
+    [[0, 3n]]
+  )
+
+  const offsets = await consumer.listCommittedOffsets({ topics: [{ topic, partitions: [0] }] })
+  deepStrictEqual(offsets.get(topic), [3n])
+})
+
+test('commitLinger should wait again for the commits made while a commit is in flight', async t => {
+  const groupId = createTestGroupId()
+  const topic = await createTopic(t, true)
+
+  await produceTestMessages(t, topic)
+
+  const { consumer, messages } = await consumeMessages(t, groupId, topic, {
+    mode: MessagesStreamModes.EARLIEST,
+    autocommit: false,
+    commitLinger: 100
+  })
+
+  strictEqual(messages.length, 3)
+
+  const originalCommit = consumer.commit.bind(consumer)
+  const requests: CommitOptions[] = []
+  let heldCall: [CommitOptions, CallbackWithPromise<void>] | null = null
+  consumer.commit = ((options: CommitOptions, callback: CallbackWithPromise<void>) => {
+    requests.push(options)
+
+    if (!heldCall) {
+      heldCall = [options, callback]
+      return
+    }
+
+    originalCommit(options, callback)
+  }) as typeof consumer.commit
+
+  const firstCommit = messages[0].commit()
+  await waitFor(() => {
+    if (!heldCall) throw new Error('the first commit was not sent yet')
+  }, { interval: 10, timeout: 2000 })
+
+  // The linger of the second commit expires while the first one is still in flight
+  const secondCommit = messages[2].commit()
+  await sleep(300)
+  strictEqual(requests.length, 1)
+
+  originalCommit(...(heldCall as unknown as [CommitOptions, CallbackWithPromise<void>]))
+  await firstCommit
+
+  // The second commit is not sent at once when the first one completes, but after the linger
+  strictEqual(requests.length, 1)
+  await secondCommit
+  strictEqual(requests.length, 2)
+  deepStrictEqual(
+    requests[1].offsets.map(({ partition, offset }) => [partition, offset]),
+    [[0, 3n]]
+  )
+
+  const offsets = await consumer.listCommittedOffsets({ topics: [{ topic, partitions: [0] }] })
+  deepStrictEqual(offsets.get(topic), [3n])
+})
+
+test('commitLinger should commit the waiting messages when the stream is closed', async t => {
+  const groupId = createTestGroupId()
+  const topic = await createTopic(t, true)
+
+  await produceTestMessages(t, topic)
+
+  // The linger is longer than the test, so only closing the stream can send the commit
+  const { consumer, stream, messages } = await consumeMessages(t, groupId, topic, {
+    mode: MessagesStreamModes.EARLIEST,
+    autocommit: false,
+    commitLinger: 600_000
+  })
+
+  strictEqual(messages.length, 3)
+
+  const commit = messages[2].commit()
+  await stream.close()
+  await commit
+
+  const offsets = await consumer.listCommittedOffsets({ topics: [{ topic, partitions: [0] }] })
+  deepStrictEqual(offsets.get(topic), [3n])
+})
+
+test('commitLinger should commit the waiting messages when the stream is destroyed', async t => {
+  const groupId = createTestGroupId()
+  const topic = await createTopic(t, true)
+
+  await produceTestMessages(t, topic)
+
+  const { consumer, stream, messages } = await consumeMessages(t, groupId, topic, {
+    mode: MessagesStreamModes.EARLIEST,
+    autocommit: false,
+    commitLinger: 600_000
+  })
+
+  strictEqual(messages.length, 3)
+
+  const commit = messages[1].commit()
+  stream.destroy()
+  await commit
+
+  // A commit made after the stream is destroyed is sent without waiting for the linger
+  await messages[2].commit()
+
+  const offsets = await consumer.listCommittedOffsets({ topics: [{ topic, partitions: [0] }] })
+  deepStrictEqual(offsets.get(topic), [3n])
+})
+
+test('commitLinger should commit the waiting messages when the consumer is closed with force', async t => {
+  const groupId = createTestGroupId()
+  const topic = await createTopic(t, true)
+
+  await produceTestMessages(t, topic)
+
+  const { consumer, messages } = await consumeMessages(t, groupId, topic, {
+    mode: MessagesStreamModes.EARLIEST,
+    autocommit: false,
+    commitLinger: 600_000
+  })
+
+  strictEqual(messages.length, 3)
+
+  const commit = messages[2].commit()
+  await consumer.close(true)
+  await commit
+
+  const admin = createAdmin(t)
+  const [group] = await admin.listConsumerGroupOffsets({ groups: [groupId] })
+  deepStrictEqual(
+    group.topics
+      .find(({ name }) => name === topic)
+      ?.partitions.map(({ partitionIndex, committedOffset }) => [partitionIndex, committedOffset]),
+    [[0, 3n]]
+  )
+})
+
+test('commitLinger should not retry the waiting commits when their flush on close fails', { timeout: 10_000 }, async t => {
+  const groupId = createTestGroupId()
+  const topic = await createTopic(t, true)
+
+  await produceTestMessages(t, topic)
+
+  const { consumer, messages } = await consumeMessages(t, groupId, topic, {
+    mode: MessagesStreamModes.EARLIEST,
+    autocommit: false,
+    commitLinger: 600_000
+  })
+
+  strictEqual(messages.length, 3)
+
+  // A transient error, like a coordinator which is not available
+  let attempts = 0
+  consumer.commit = ((_options: CommitOptions, callback: CallbackWithPromise<void>) => {
+    attempts++
+    setImmediate(() => callback(new ProtocolError('NOT_COORDINATOR', null, {}, {})))
+  }) as typeof consumer.commit
+
+  const rejected = rejects(messages[2].commit() as Promise<void>, (error: Error) => error instanceof ProtocolError)
+  await consumer.close(true)
+  await rejected
+
+  strictEqual(attempts, 1)
+})
+
+test('commitLinger should not destroy the stream when the waiting commits fail with a rejoin-required error on a flush', async t => {
+  const groupId = createTestGroupId()
+  const topic = await createTopic(t, true)
+
+  await produceTestMessages(t, topic)
+
+  const { consumer, stream, messages } = await consumeMessages(t, groupId, topic, {
+    mode: MessagesStreamModes.EARLIEST,
+    autocommit: false,
+    commitLinger: 600_000
+  })
+
+  strictEqual(messages.length, 3)
+
+  const originalCommit = consumer.commit.bind(consumer)
+  consumer.commit = ((_options: CommitOptions, callback: CallbackWithPromise<void>) => {
+    callback(new ProtocolError('ILLEGAL_GENERATION', null, {}, {}))
+  }) as typeof consumer.commit
+
+  const commit = messages[2].commit() as Promise<void>
+  strictEqual(stream[kHasLingeringCommits](), true)
+
+  // As before an eager rejoin, which recovers the membership
+  const { promise, resolve } = Promise.withResolvers<Error | null>()
+  stream[kFlushLingeringCommits](resolve)
+  ok((await promise) instanceof ProtocolError)
+  await rejects(commit, (error: Error) => error instanceof ProtocolError)
+
+  strictEqual(stream.destroyed, false)
+  strictEqual(stream[kHasLingeringCommits](), false)
+
+  consumer.commit = originalCommit
+})
+
 for (const end of ['close', 'destroy'] as const) {
   test(
     `manual commit queued while the consumer is not active must reject, not hang, on stream ${end}`,
@@ -951,6 +1186,47 @@ test('manual commit callbacks must be called once when a stream with waiting com
   const message = 'The stream was closed before the offset could be committed.'
   deepStrictEqual(calls, [`first: ${message}`, `third: ${message}`, `second: ${message}`])
 })
+
+for (const end of ['close', 'destroy'] as const) {
+  test(`commitLinger should reject the waiting commits on stream ${end} while the consumer is not active`, async t => {
+    const groupId = createTestGroupId()
+    const topic = await createTopic(t, true)
+
+    await produceTestMessages(t, topic)
+
+    const { consumer, stream, messages } = await consumeMessages(t, groupId, topic, {
+      mode: MessagesStreamModes.EARLIEST,
+      autocommit: false,
+      commitLinger: 600_000
+    })
+
+    strictEqual(messages.length, 3)
+
+    // As after consumer:group:lost: without the linger, the commit would wait for the next group join
+    t.mock.method(consumer, 'isActive', () => false)
+    let dispatchedCommits = 0
+    const originalCommit = consumer.commit.bind(consumer)
+    consumer.commit = ((options: CommitOptions, callback: CallbackWithPromise<void>) => {
+      dispatchedCommits++
+      originalCommit(options, callback)
+    }) as typeof consumer.commit
+
+    const rejected = rejects(messages[2].commit() as Promise<void>, (error: Error) => {
+      ok(error instanceof UserError)
+      strictEqual(error.message, 'The stream was closed before the offset could be committed.')
+      return true
+    })
+
+    if (end === 'close') {
+      await stream.close()
+    } else {
+      stream.destroy()
+    }
+
+    await rejected
+    strictEqual(dispatchedCommits, 0)
+  })
+}
 
 test('should expose the record batch leader epoch for manual batched commits', async t => {
   const groupId = createTestGroupId()

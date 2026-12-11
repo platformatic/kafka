@@ -1648,7 +1648,9 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
             [
               {
                 groupId: this.groupId,
-                memberId: sent.memberId!,
+                // Only a consumer protocol member sends its id: a group converted to that protocol checks the
+                // generation of a classic member that sends one, and a classic member sends none.
+                memberId: this.#useConsumerGroupProtocol ? sent.memberId! : null,
                 memberEpoch: this.#useConsumerGroupProtocol ? this.#memberEpoch : -1,
                 topics
               }

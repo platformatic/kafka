@@ -11,6 +11,7 @@ export const ERROR_PREFIX = 'PLT_KFK_'
 
 export const errorCodes = [
   'PLT_KFK_AUTHENTICATION',
+  'PLT_KFK_BUFFER_FULL',
   'PLT_KFK_MULTIPLE',
   'PLT_KFK_NETWORK',
   'PLT_KFK_OUT_OF_BOUNDS',
@@ -170,6 +171,14 @@ export class AuthenticationError extends GenericError {
 
   constructor (message: string, properties: ErrorProperties = {}) {
     super(AuthenticationError.code, message, { canRetry: false, ...properties })
+  }
+}
+
+export class BufferFullError extends GenericError {
+  static code: ErrorCode = 'PLT_KFK_BUFFER_FULL'
+
+  constructor (message: string, properties: ErrorProperties = {}) {
+    super(BufferFullError.code, message, { canRetry: true, ...properties })
   }
 }
 

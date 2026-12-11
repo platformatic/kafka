@@ -25,6 +25,7 @@ import {
   type ProducerOptions
 } from '../../../src/index.ts'
 import {
+  createAdmin,
   createConsumer,
   createGroupId,
   createProducer,
@@ -699,3 +700,75 @@ for (const errorId of ['UNKNOWN_MEMBER_ID', 'FENCED_MEMBER_EPOCH'] as const) {
     }
   )
 }
+
+test(
+  'listCommittedOffsets should work for a classic member of a group converted to the consumer protocol',
+  skipConsumerGroupProtocol,
+  async t => {
+    const topic = await createTopic(t, true, 1)
+    const groupId = createGroupId()
+
+    const classic = createConsumer(t, { groupId })
+    classic.topics.track(topic)
+    await classic.joinGroup()
+    await classic.commit({ offsets: [{ topic, partition: 0, offset: 5n, leaderEpoch: 0 }] })
+
+    // The first member on the consumer protocol converts the group, which keeps the classic member.
+    const member = createConsumer(t, { groupId, groupProtocol: 'consumer', maxWaitTime: 100 })
+    const stream = await member.consume({ topics: [topic] })
+    t.after(() => stream.close())
+
+    const admin = createAdmin(t)
+    await waitFor(
+      async () => {
+        const groups = await admin.listGroups({ types: ['consumer'] })
+        ok(groups.has(groupId))
+      },
+      { timeout: 10000 }
+    )
+
+    deepStrictEqual(
+      await classic.listCommittedOffsets({ topics: [{ topic, partitions: [0] }] }),
+      new Map([[topic, [5n]]])
+    )
+  }
+)
+
+test(
+  'a classic member should keep consuming when a consumer protocol member joins its group',
+  skipConsumerGroupProtocol,
+  async t => {
+    const topic = await createTopic(t, true, 2)
+    const groupId = createGroupId()
+    const values = new Set<string>()
+    const errors: Error[] = []
+
+    const classic = createConsumer(t, { groupId, maxWaitTime: 100 })
+    const classicStream = await classic.consume({ topics: [topic], mode: 'committed', fallbackMode: 'earliest' })
+    t.after(() => classicStream.close())
+    classicStream.on('data', message => values.add(message.value.toString()))
+    classicStream.on('error', error => errors.push(error))
+    await waitFor(() => strictEqual(classic.assignments?.[0]?.partitions.length, 2))
+
+    const member = createConsumer(t, { groupId, groupProtocol: 'consumer', maxWaitTime: 100 })
+    const memberStream = await member.consume({ topics: [topic], mode: 'committed', fallbackMode: 'earliest' })
+    t.after(() => memberStream.close())
+    memberStream.on('data', message => values.add(message.value.toString()))
+    await waitFor(
+      () => {
+        strictEqual(classic.assignments?.[0]?.partitions.length, 1)
+        strictEqual(member.assignments?.[0]?.partitions.length, 1)
+      },
+      { timeout: 20000 }
+    )
+
+    const producer = createProducer(t)
+    await producer.send({
+      messages: Array.from({ length: 10 }, (_, i) => ({ topic, partition: i % 2, value: Buffer.from(`value-${i}`) })),
+      acks: ProduceAcks.LEADER
+    })
+
+    await waitFor(() => strictEqual(values.size, 10), { timeout: 10000 })
+    deepStrictEqual(errors, [])
+  }
+)

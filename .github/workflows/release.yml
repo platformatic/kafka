@@ -19,7 +19,7 @@ on:
         default: false
 jobs:
   release-npm:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment: main
     permissions:
       actions: read

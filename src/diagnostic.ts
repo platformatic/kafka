@@ -20,8 +20,8 @@ export type ClientDiagnosticEvent<InstanceType extends Base = Base, Attributes =
   client: InstanceType
 } & Attributes
 
-export type ChannelWithName<EventType extends object> = Channel<string, EventType> & { name: string }
-export type TracingChannelWithName<EventType extends object> = TracingChannel<string, EventType> & { name: string }
+export type ChannelWithName<EventType extends object> = Channel<EventType> & { name: string }
+export type TracingChannelWithName<EventType extends object> = TracingChannel<EventType> & { name: string }
 
 export type DiagnosticContext<BaseContext = {}> = BaseContext & {
   operationId: bigint
@@ -55,7 +55,7 @@ export function createTracingChannel<DiagnosticEvent extends object> (
   name: string
 ): TracingChannelWithName<DiagnosticEvent> {
   name = `${channelsNamespace}:${name}`
-  const channel = tracingChannel<string, DiagnosticEvent>(name) as TracingChannelWithName<DiagnosticEvent>
+  const channel = tracingChannel<DiagnosticEvent>(name) as TracingChannelWithName<DiagnosticEvent>
   channel.name = name
   return channel
 }

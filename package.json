@@ -88,7 +88,7 @@
     "@babel/traverse": "^8.0.6",
     "@babel/types": "^8.0.6",
     "@confluentinc/kafka-javascript": "^1.10.1",
-    "@opentelemetry/instrumentation": "^0.222.0",
+    "@opentelemetry/instrumentation": "^0.302.0",
     "@platformatic/rdkafka": "^4.1.2",
     "@swc-node/register": "^1.12.1",
     "@types/debug": "^4.1.13",

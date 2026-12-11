@@ -6580,6 +6580,33 @@ for (const cooperative of [false, true]) {
   })
 }
 
+test('eager revocation should stop waiting for commits in time to rejoin the group', async t => {
+  const topic = await createTopic(t, true, 2)
+  const options = { groupId: createGroupId(), heartbeatInterval: 200, sessionTimeout: 10000, rebalanceTimeout: 10000 }
+  const first = createConsumer(t, options)
+  const second = createConsumer(t, options)
+  await produceTestMessages({ t, messages: [0, 1].map(partition => ({ topic, partition, value: 'value' })) })
+  const stream = await first.consume({
+    topics: [topic],
+    mode: MessagesStreamModes.EARLIEST,
+    batch: true,
+    autocommit: false,
+    waitForPendingCommitsOnRebalance: true
+  })
+
+  // The batches are never committed, so the revocation waits until its timeout
+  let batches = 0
+  stream.on('data', () => batches++)
+  await waitFor(() => strictEqual(batches, 2))
+
+  await second.topics.trackAll(topic)
+  await second.joinGroup()
+
+  strictEqual(second.assignments?.[0]?.partitions.length, 1)
+  await waitFor(() => strictEqual(first.assignments?.[0]?.partitions.length, 1))
+  await stream.close()
+})
+
 test('cooperative sticky rebalance should autocommit revoked partition offsets before rejoin', async t => {
   const topic = await createTopic(t, true, 4)
   const groupId = createGroupId()

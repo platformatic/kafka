@@ -68,7 +68,7 @@ Options:
 | groupId                         | `string`                                                     |                           | Consumer group ID.                                                                                                                                                                                                                                                                                                                                                                                   |
 | groupInstanceId                 | `string`                                                     |                           | Consumer group instance ID.                                                                                                                                                                                                                                                                                                                                                                          |
 | autocommit                      | `boolean \| number`                                          | `true`                    | Commits offsets based on fetch progress, not stream reads. `true` triggers a commit after each fetch; a number sets the commit interval in milliseconds; `false` enables manual commits. See [Autocommit and processing guarantees](#autocommit-and-processing-guarantees). |
-| waitForPendingCommitsOnRebalance | `boolean` | `false` | With `autocommit: false`, wait up to `rebalanceTimeout` before releasing partitions for commits to cover the last message or batch pushed to each revoked partition's stream, including buffered items. A single cumulative commit suffices. On timeout or loss of membership, the rebalance proceeds. |
+| waitForPendingCommitsOnRebalance | `boolean` | `false` | With `autocommit: false`, wait up to `rebalanceTimeout` before releasing partitions for commits to cover the last message or batch pushed to each revoked partition's stream, including buffered items. A single cumulative commit suffices. On timeout or loss of membership, the rebalance proceeds. With the eager assigner, the wait ends two `heartbeatInterval`s before `rebalanceTimeout`, so that the consumer rejoins the group in time. |
 | keepPositionsOnRebalance | `boolean` | `false` | In `committed` mode, the partitions which stay assigned through a rebalance continue from the position the stream reached, instead of going back to their committed offset, so the records already delivered but not committed yet are not delivered again. Newly assigned partitions still start from their committed offset. |
 | recoverFetchErrors | `boolean` | `false` | When a fetch, or the metadata refresh before it, fails after `retries` with errors which can all be retried, keep the stream open: it emits `fetchError` and fetches the same partitions again from the same offsets after `fetchErrorBackoff`. An error which cannot be retried still destroys the stream. |
 | minBytes                        | `number`                                                     | `1`                       | Minimum amount of data the brokers should return. The value might not be respected by Kafka.                                                                                                                                                                                                                                                                                                         |
@@ -246,6 +246,43 @@ In [batch mode](#batch-consumption), call `batch.commit()` after the whole batch
 concurrently, commit only through the last consecutively processed message in each partition: committing a later
 offset also acknowledges earlier offsets in that partition. If the process fails before a commit succeeds, already
 processed messages can be delivered again.
+
+### Processing messages concurrently
+
+`stream.process(handler[, options])` runs `handler` for each message of the stream, up to `concurrency` at a time, and
+commits each partition through the last message below which every message is handled. It returns a promise which
+resolves once the stream ends and every message read is handled and committed.
+
+```javascript
+const stream = await consumer.consume({ topics: ['events'], autocommit: false })
+
+await stream.process(
+  async message => {
+    await handle(message)
+  },
+  { concurrency: 16, ordering: 'key' }
+)
+```
+
+| Property    | Type                            | Default       | Description                                                                                                                                                                                                                                  |
+| ----------- | ------------------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| concurrency | `number`                        | `1`           | How many messages are handled at once.                                                                                                                                                                                                       |
+| ordering    | `'partition' \| 'key' \| 'none'` | `'partition'` | Which messages wait for each other. `partition`: the messages of a partition are handled one at a time. `key`: the messages of a partition with the same key are handled one at a time, and the messages without a key wait for their partition. `none`: no ordering. |
+
+- It requires `autocommit: false`, and it cannot be used in batch mode or on a stream which is already being consumed.
+- If the handler throws or rejects, no other message starts, the running ones are awaited, the messages handled are
+  committed, the stream is closed and the promise rejects with the error. The messages after the last commit are
+  delivered again.
+- When partitions are revoked, the rebalance waits, up to `rebalanceTimeout`, until the messages already read of those
+  partitions are handled and committed, as with `waitForPendingCommitsOnRebalance`. With the eager assigner, the wait
+  ends two `heartbeatInterval`s earlier, so that the consumer rejoins the group in time. Handlers still running then
+  are not cancelled, and the messages of the partitions which are no longer assigned are not committed.
+- So that a busy partition or key does not stop the others, it reads up to `highWaterMark` messages ahead of the
+  handlers, in addition to the messages buffered by the stream. With `ordering: 'partition'`, the stream delivers the
+  messages of a fetch partition by partition, so a smaller `maxBytesPerPartition` lets more partitions run at once.
+- With the cooperative assigner of the classic protocol, the partitions kept through a rebalance go back to their
+  committed offset, so the messages read but not committed yet are handled again. `keepPositionsOnRebalance` avoids
+  that.
 
 ### Handling deserialization errors
 

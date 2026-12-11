@@ -51,6 +51,12 @@ import {
   type DeserializerWithHeaders
 } from '../serde.ts'
 import type { Consumer } from './consumer.ts'
+import {
+  type MessagesProcessHandler,
+  type MessagesProcessOptions,
+  MessagesProcessor,
+  validateMessagesProcessOptions
+} from './messages-processor.ts'
 import { defaultBatchSize, defaultConsumerOptions } from './options.ts'
 import {
   DeserializationErrorActions,
@@ -287,6 +293,7 @@ export class MessagesStream<
   #headerValueDeserializer: Deserializer<HeaderValue>
   #deserializersUseHeaders: boolean
   #autocommitEnabled: boolean
+  #processing: boolean = false
   #keepPositionsOnRebalance: boolean
   #autocommitInterval: NodeJS.Timeout | null
   #autocommitInflight: boolean
@@ -549,6 +556,54 @@ export class MessagesStream<
   /* c8 ignore next 3 - Simple getter */
   get connections (): ConnectionPool {
     return this[kConnections]
+  }
+
+  /*
+    Runs the handler for each message, up to concurrency at a time, and commits each partition through the last
+    message below which every message is handled. The ordering decides which messages wait for each other: the ones
+    of a partition (the default), the ones of a partition with the same key, or none.
+
+    The returned promise settles once the stream ends and every message read is handled and committed. If the handler
+    fails, no other message starts, the ones running are awaited, the stream is closed and the promise rejects.
+    A revocation waits, up to the rebalance timeout, for the messages read of the revoked partitions.
+  */
+  process (
+    handler: MessagesProcessHandler<Key, Value, HeaderKey, HeaderValue>,
+    options: MessagesProcessOptions = {}
+  ): Promise<void> {
+    if (this.#autocommitEnabled) {
+      return Promise.reject(
+        new UserError('process() requires autocommit to be disabled, as it would commit messages still running.')
+      )
+    }
+
+    if (this.#batchSize) {
+      return Promise.reject(new UserError('process() cannot be used with batch.'))
+    }
+
+    if (this.#processing || this.listenerCount('data') > 0 || this.listenerCount('readable') > 0) {
+      return Promise.reject(new UserError('The stream is already being consumed.'))
+    }
+
+    let validated: Required<MessagesProcessOptions>
+    try {
+      validated = validateMessagesProcessOptions(options)
+    } catch (error) {
+      return Promise.reject(error)
+    }
+
+    this.#processing = true
+    // A revocation waits for the commits of the messages read, see kPendingCommitTargets
+    this[kPendingCommitTargets] ??= new Map()
+
+    const processor = new MessagesProcessor<Key, Value, HeaderKey, HeaderValue>(
+      this,
+      handler,
+      validated,
+      (topic, partition) => !!this.#assignmentsForTopic(topic)?.partitions.includes(partition)
+    )
+
+    return processor.run()
   }
 
   close (callback: CallbackWithPromise<void>): void

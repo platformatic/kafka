@@ -21,7 +21,7 @@ concurrency:
 jobs:
   cleanup:
     if: ${{ github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment: oracle
     timeout-minutes: 65
     env:
@@ -39,15 +39,14 @@ jobs:
       - name: Use supported Node.js Version
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: 24.x
+          node-version: 26.x
       - name: Setup pnpm
         uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
         with:
-          version: 11.1.0
+          version: 12.28.0
       - name: Install Kerberos development libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libkrb5-dev
+          ./.github/scripts/apt-install.sh libkrb5-dev
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Install the validated OCI CLI version

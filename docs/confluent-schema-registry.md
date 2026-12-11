@@ -58,8 +58,7 @@ Options:
 ### AVRO Schema
 
 ```typescript
-import { Producer, Consumer } from '@platformatic/kafka'
-import { ConfluentSchemaRegistry } from '@platformatic/kafka/registries'
+import { ConfluentSchemaRegistry, Consumer, Producer } from '@platformatic/kafka'
 
 // Create registry instance
 const registry = new ConfluentSchemaRegistry({

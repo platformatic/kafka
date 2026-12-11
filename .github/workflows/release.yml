@@ -19,7 +19,7 @@ on:
         default: false
 jobs:
   release-npm:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment: main
     permissions:
       actions: read
@@ -27,7 +27,7 @@ jobs:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Require successful regression
         if: ${{ inputs.skip_regression != true }}
         id: regression
@@ -71,16 +71,16 @@ jobs:
           printf 'run-id=%s\n' "$run_id" >> "$GITHUB_OUTPUT"
           printf 'run-url=%s\n' "$run_url" >> "$GITHUB_OUTPUT"
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: latest
       - name: Use supported Node.js Version
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
           registry-url: 'https://registry.npmjs.org'
       - name: Restore cached dependencies
-        uses: actions/cache@v3
+        uses: actions/cache@v6
         with:
           path: ~/.pnpm-store
           key: node-modules-${{ hashFiles('package.json') }}

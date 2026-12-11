@@ -85,6 +85,7 @@ import { emitExperimentalApiWarning } from '../../utils.ts'
 import {
   Base,
   type BaseEvents,
+  type PartitionLeader,
   kAfterCreate,
   kCheckNotClosed,
   kClosed,
@@ -99,6 +100,7 @@ import {
   kPerformDeduplicated,
   kPerformWithRetry,
   kPrometheus,
+  kUpdateLeaders,
   kValidateOptions
 } from '../base/base.ts'
 import { type ClusterMetadata } from '../base/types.ts'
@@ -220,6 +222,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   #lastHeartbeatIntervalMs: number
   #lastHeartbeat: Date | null
   #heartbeatStallTimer: NodeJS.Timeout | null
+  #groupRejoinTimer: NodeJS.Timeout | null
   #heartbeatStallStart: number | null
   #heartbeatStalled: boolean
   #heartbeatStallError: Error | undefined
@@ -278,6 +281,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     this.#lastHeartbeatIntervalMs = 0
     this.#lastHeartbeat = null
     this.#heartbeatStallTimer = null
+    this.#groupRejoinTimer = null
     this.#heartbeatStallStart = null
     this.#heartbeatStalled = false
     this.#heartbeatStallError = undefined
@@ -353,6 +357,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
     this[kClosed] = true
     clearTimeout(this.#lagMonitoring!)
+    clearTimeout(this.#groupRejoinTimer!)
     this.#resetHeartbeatStall()
 
     const membershipActive = this.#membershipActive
@@ -998,6 +1003,42 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     return true
   }
 
+  /*
+    Applies the leaders which a failed Fetch response names for its partitions (KIP-951). False when a partition failed
+    for another reason or without a leader, or when the cached metadata does not take every leader.
+  */
+  #updateFetchLeaders (response: FetchResponse | undefined, topicIds: Map<string, string>, node: number): boolean {
+    if (!response || response.errorCode !== 0) {
+      return false
+    }
+
+    const leaders: PartitionLeader[] = []
+
+    for (const { topicId, partitions } of response.responses) {
+      const topic = topicIds.get(topicId)
+
+      for (const { partitionIndex, errorCode, currentLeader } of partitions) {
+        if (errorCode === 0) {
+          continue
+        }
+
+        // NOT_LEADER_OR_FOLLOWER and FENCED_LEADER_EPOCH
+        if (!topic || (errorCode !== 6 && errorCode !== 74) || !currentLeader) {
+          return false
+        }
+
+        // Fetching again at once from a broker which refused to lead and names itself would fail again
+        if (errorCode === 6 && currentLeader.leaderId === node) {
+          return false
+        }
+
+        leaders.push({ topic, partition: partitionIndex, ...currentLeader })
+      }
+    }
+
+    return this[kUpdateLeaders](leaders, response.nodeEndpoints ?? [])
+  }
+
   #fetch (
     options: FetchOptions<Key, Value, HeaderKey, HeaderValue>,
     callback: CallbackWithPromise<FetchResponse>
@@ -1194,6 +1235,21 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                       this.#fetchSessions.delete(node)
                     }
 
+                    // The broker named the new leaders (KIP-951): answer empty so that the caller regroups the
+                    // partitions at once, rather than after the retry delay and a Metadata request
+                    if (this.#updateFetchLeaders(response, topicIds, node)) {
+                      this.#fetchSessions.delete(node)
+                      for (const topic of options.topics) {
+                        for (const partition of topic.partitions) {
+                          partition.currentLeaderEpoch = -1
+                          partition.lastFetchedEpoch = -1
+                        }
+                      }
+
+                      retryCallback(null, { throttleTimeMs: 0, errorCode: 0, sessionId: 0, responses: [], nodeEndpoints: [] })
+                      return
+                    }
+
                     // NOT_LEADER_OR_FOLLOWER/LEADER_NOT_AVAILABLE mean leadership just moved (broker
                     // rebalance/leader election); without a refresh here, kPerformWithRetry repeats
                     // the same request against the stale cached leader until retries exhaust.
@@ -1323,6 +1379,34 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
             // Kafka accepts commits for unassigned partitions under the new generation.
             // Fail the whole retry rather than moving another member's committed offsets.
+            const stillAssigned = options.offsets.every(({ topic, partition }) =>
+              this.assignments?.some(
+                assignment => assignment.topic === topic && assignment.partitions.includes(partition)
+              ))
+            if (!stillAssigned) {
+              callback(error)
+              return
+            }
+
+            this.#commit(options, callback, rejoinAttempts + 1)
+          })
+          return
+        }
+
+        // The member epoch moves during a reconciliation: get the new one with a heartbeat and commit again,
+        // unless a partition was revoked meanwhile.
+        if (
+          error &&
+          this.#useConsumerGroupProtocol &&
+          rejoinAttempts < (this[kOptions].retries as number) &&
+          findErrorBy(error, 'apiId', 'STALE_MEMBER_EPOCH')
+        ) {
+          this.#consumerGroupHeartbeat(this[kOptions] as Required<GroupOptions>, heartbeatError => {
+            if (heartbeatError) {
+              callback(heartbeatError)
+              return
+            }
+
             const stillAssigned = options.offsets.every(({ topic, partition }) =>
               this.assignments?.some(
                 assignment => assignment.topic === topic && assignment.partitions.includes(partition)
@@ -2179,14 +2263,45 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   }
 
   #joinGroupConsumerProtocol (options: Required<GroupOptions>, callback: CallbackWithPromise<void>): void {
+    this.#membershipActive = true
+
+    // A member which is already in the group changes its subscription with a regular heartbeat at its current epoch
+    // (KIP-848). A heartbeat with epoch 0 joins the group again, and before Kafka 4.2 (KAFKA-19233) the coordinator
+    // fences that once the member epoch has changed since the member joined.
+    if (this.memberId && this.#memberEpoch > 0) {
+      this.#updateSubscriptionConsumerProtocol(options, callback)
+      return
+    }
+
     this.#memberEpoch = 0
     this.#assignments = []
-    this.#membershipActive = true
     this.#consumerGroupHeartbeat(options, err => {
       if (this.memberId) {
         this.emitWithDebug('consumer', 'group:join', { groupId: this.groupId, memberId: this.memberId })
       }
       callback(err)
+    })
+  }
+
+  #updateSubscriptionConsumerProtocol (options: Required<GroupOptions>, callback: CallbackWithPromise<void>): void {
+    // This heartbeat is sent now, so the scheduled one is not needed
+    this.#cancelHeartbeat()
+    this.#consumerGroupHeartbeat(options, error => {
+      // A member which the coordinator fenced or no longer knows joins again from epoch 0
+      if (
+        error &&
+        (findErrorBy(error, 'apiId', 'FENCED_MEMBER_EPOCH') || findErrorBy(error, 'apiId', 'UNKNOWN_MEMBER_ID'))
+      ) {
+        this.#cancelHeartbeat()
+        this.#memberEpoch = 0
+        this.#joinGroupConsumerProtocol(options, callback)
+        return
+      }
+
+      if (this.memberId) {
+        this.emitWithDebug('consumer', 'group:join', { groupId: this.groupId, memberId: this.memberId })
+      }
+      callback(error)
     })
   }
 
@@ -2312,11 +2427,14 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       }
     }
 
-    // If we need to (re)join the group, do that first and then try again
+    // If we need to (re)join the group, do that first and then try again.
+    // If the join fails, untrack the topics of this call: otherwise the next consume() would find them already
+    // tracked and would create a stream without joining the group.
     if (joinNeeded) {
       if (this.#useConsumerGroupProtocol) {
         this.#joinGroupConsumerProtocol(options as Required<GroupOptions>, error => {
           if (error) {
+            this.topics.untrackAll(...options.topics)
             callback(error)
             return
           }
@@ -2328,6 +2446,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       // Classic consumer protocol join
       this.joinGroup(options, error => {
         if (error) {
+          this.topics.untrackAll(...options.topics)
           callback(error)
           return
         }
@@ -2577,6 +2696,32 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       error,
       operation
     })
+
+    this.#scheduleGroupRejoin()
+  }
+
+  // With groupLostRejoinDelay, a lost membership is not final: join again after the delay, and keep trying at that
+  // interval until a join succeeds, the group is left or the consumer is closed.
+  #scheduleGroupRejoin (): void {
+    const delay = this[kOptions].groupLostRejoinDelay
+    if (!delay) {
+      return
+    }
+
+    clearTimeout(this.#groupRejoinTimer!)
+    this.#groupRejoinTimer = setTimeout(() => {
+      this.#groupRejoinTimer = null
+
+      if (this[kClosed] || !this.#membershipActive || this.#membershipEstablished) {
+        return
+      }
+
+      this.joinGroup({ ...this.#groupOptions }, error => {
+        if (error) {
+          this.#scheduleGroupRejoin()
+        }
+      })
+    }, delay)
   }
 
   #completeClassicSyncGroup (

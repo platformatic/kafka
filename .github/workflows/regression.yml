@@ -41,7 +41,7 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
         with:
-          version: 12.28.0
+          version: 12.29.0
 
       - name: Restore cached dependencies
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
@@ -117,7 +117,7 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
         with:
-          version: 12.28.0
+          version: 12.29.0
       - name: Restore cached dependencies
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
@@ -163,7 +163,7 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
         with:
-          version: 12.28.0
+          version: 12.29.0
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Sign in to Azure using OIDC
@@ -237,7 +237,7 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
         with:
-          version: 12.28.0
+          version: 12.29.0
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Install the validated OCI CLI version
@@ -331,7 +331,7 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
         with:
-          version: 12.28.0
+          version: 12.29.0
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Start legacy Kafka cluster
@@ -390,7 +390,7 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
         with:
-          version: 12.28.0
+          version: 12.29.0
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Build

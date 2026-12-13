@@ -54,7 +54,7 @@ Creates a new base client.
 | `connectTimeout`        | `number`               | `5000`    | Client connection timeout.                                                                                                                                         |
 | `requestTimeout`        | `number`               | `30000`   | Local timeout in milliseconds while waiting for a response to an in-flight request. Fetch and JoinGroup requests get it on top of the time the broker may hold them: `maxWaitTime` and `rebalanceTimeout`.                                                                                |
 | `maxInflights`          | `number`               | `5`       | Amount of request to send in parallel to Kafka without awaiting for responses, when allowed from the protocol.                                                     |
-| `maxResponseBytes`      | `number`               |           | Maximum broker response size in bytes, excluding the 4-byte length prefix. Must be at least `1`. Unset means unlimited. An oversized response closes the connection and fails pending requests with a non-retryable `NetworkError` (`responseTooLarge: true`). |
+| `maxResponseBytes`      | `number`               |           | Failsafe limit for broker response size in bytes, excluding the 4-byte length prefix. Must be at least `1`. Unset means unlimited. Exceeding it makes affected operations inoperable until human review. See [Response size failsafe](#response-size-failsafe). |
 | `keepAlive`             | `KeepAliveOptions`     |           | Enables TCP keep-alive on broker connections. See section below.                                                                                                   |
 | `connectionsMaxIdle`    | `number`               |           | Close a broker connection that has had no traffic and no pending requests for this many milliseconds. The next request reconnects. `0` or unset disables it.       |
 | `handleBackPressure`    | `boolean`              | `false`   | If set to `true`, the client will respect the return value of [`socket.write`][node-socket-write] and wait for a `drain` even before resuming sending of requests. |
@@ -184,6 +184,27 @@ Both options are valid and control different things:
 In practice, `requestTimeout` is the guard for `TimeoutError: Request timed out` coming from the connection layer.
 
 Some requests are held by the broker before it answers: a Fetch for up to `maxWaitTime` when there is no data, and a JoinGroup for up to the rebalance timeout while the group rebalances. For those, the client waits `requestTimeout` on top of that time, so a `requestTimeout` lower than `maxWaitTime` does not time out a fetch on an idle topic.
+
+## Response size failsafe
+
+`maxResponseBytes` is an opt-in failsafe, not a way to tune normal response sizes or apply backpressure. It applies to
+all broker responses, including metadata and Fetch responses, and is checked as soon as the 4-byte length prefix is
+available. A response exactly at the limit is allowed.
+
+When a broker advertises a response larger than the limit, the client destroys that connection without parsing the
+response. All pending requests on that connection, including queued requests, fail with a non-retryable `NetworkError`
+(`code: 'PLT_KFK_NETWORK'`, `responseTooLarge: true`, `canRetry: false`). The client's retry mechanism does not retry
+these failures, even when `retries` is enabled.
+
+Treat this as a condition that makes the system inoperable until a human reviews the situation: affected requests
+fail rather than continue processing. It is not a permanent global lock on the client, but reconnecting or restarting
+without addressing the cause will fail again if the broker returns another response above the limit.
+
+An operator must investigate the broker identified by the error's `broker` property, the expected response sizes and
+the application's memory budget before resuming affected operations. Correct the underlying issue, or deliberately
+adjust `maxResponseBytes` in the client configuration after review. Do not automatically retry, raise or remove the
+limit to bypass the failsafe. Choose a limit that accommodates legitimate responses; a limit that is too low can
+prevent even connection setup or metadata retrieval.
 
 ## TCP keep-alive
 

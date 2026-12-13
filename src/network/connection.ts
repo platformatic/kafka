@@ -117,6 +117,12 @@ export interface ConnectionOptions {
   socketFactory?: SocketFactory
   connectTimeout?: number
   requestTimeout?: number
+  /**
+   * Opt-in failsafe for broker response bytes, excluding the 4-byte length prefix. Unset means unlimited.
+   * Exceeding it closes the connection and fails pending requests with a non-retryable NetworkError
+   * (responseTooLarge: true), making affected operations inoperable until a human reviews the situation.
+   * Reconnecting does not resolve responses that still exceed the limit.
+   */
   maxResponseBytes?: number
   maxInflights?: number
   keepAlive?: KeepAliveOptions

@@ -116,6 +116,13 @@ export interface ConnectionOptions {
   socketFactory?: SocketFactory
   connectTimeout?: number
   requestTimeout?: number
+  /**
+   * Opt-in failsafe for broker response bytes, excluding the 4-byte length prefix. Unset means unlimited.
+   * Exceeding it closes the connection and fails pending requests with a non-retryable NetworkError
+   * (responseTooLarge: true), making affected operations inoperable until a human reviews the situation.
+   * Reconnecting does not resolve responses that still exceed the limit.
+   */
+  maxResponseBytes?: number
   maxInflights?: number
   keepAlive?: KeepAliveOptions
   connectionsMaxIdle?: number
@@ -214,6 +221,8 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
   #handleBackPressure: boolean
   #correlationId: number
   #nextMessage: number
+  // Queued requests must receive the same non-retryable failure as in-flight requests.
+  #fatalError: NetworkError | undefined
   #afterDrainRequests: PendingRequest[]
   #payloadQueue: fastq.queue<(callback: CallbackWithPromise<void>) => void>
   #requestsQueue: fastq.queue<(callback: CallbackWithPromise<any>) => void>
@@ -251,6 +260,7 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
     this.#handleBackPressure = options.handleBackPressure ?? false
     this.#correlationId = 0
     this.#nextMessage = 0
+    this.#fatalError = undefined
     this.#afterDrainRequests = []
     this.#payloadQueue = fastq((op, cb) => op(cb), 1)
     this.#requestsQueue = fastq((op, cb) => op(cb), this.#options.maxInflights! ?? defaultOptions.maxInflights!)
@@ -329,6 +339,7 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
       }
 
       this.#status = ConnectionStatuses.CONNECTING
+      this.#fatalError = undefined
       this.#detectMissingTLS = !this.#options.tls
 
       const connectionOptions: Partial<NetConnectOpts & TLSConnectionOptions> = {
@@ -904,7 +915,7 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
         this.#status !== ConnectionStatuses.AUTHENTICATING &&
         this.#status !== ConnectionStatuses.REAUTHENTICATING
       ) {
-        request.callback(new NetworkError('Connection closed', this.#brokerProperties), undefined)
+        request.callback(this.#fatalError ?? new NetworkError('Connection closed', this.#brokerProperties), undefined)
         return false
       }
 
@@ -1203,9 +1214,21 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
 
     // There is at least one message size to add
     // Note that here the initial position is always 0
-    while (this.#responseBuffer.length > INT32_SIZE) {
+    while (this.#responseBuffer.length >= INT32_SIZE) {
       if (this.#nextMessage < 1) {
         this.#nextMessage = this.#responseReader.readInt32()
+
+        if (this.#options.maxResponseBytes !== undefined && this.#nextMessage > this.#options.maxResponseBytes) {
+          this.#fatalError = new NetworkError('Broker response exceeds maxResponseBytes.', {
+            canRetry: false,
+            responseTooLarge: true,
+            ...this.#brokerProperties
+          })
+          this.#status = ConnectionStatuses.ERROR
+          this.#socket.destroy()
+          this.#failPendingRequests(this.#fatalError)
+          return
+        }
       }
 
       // Less data than the message size, wait for more data

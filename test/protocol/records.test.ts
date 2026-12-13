@@ -19,6 +19,60 @@ import {
 } from '../../src/index.ts'
 import { clearBufferPool, idlePooledBytes, releaseBuffer } from '../../src/protocol/buffer-pool.ts'
 
+for (const compression of ['none', 'gzip', 'snappy', 'lz4', 'zstd'] as const) {
+  test(`raw batches preserve ${compression} records without decoding`, t => {
+    const algorithm = compressionsAlgorithms[compression]
+    if (!algorithm.available) {
+      t.skip('Compression algorithm is unavailable.')
+      return
+    }
+
+    const writer = createRecordsBatch(
+      [{ topic: 'topic', value: Buffer.from('value'), headers: new Map([[Buffer.from('key'), Buffer.from('header')]]) }],
+      { compression }
+    )
+    const decoded = readRecordsBatch(Reader.from(writer))
+    const decompress = t.mock.method(algorithm, 'decompressSync', () => {
+      throw new Error('Raw records must not be decompressed.')
+    })
+    const reader = Reader.from(Buffer.concat([writer.buffer, writer.buffer]))
+    const batches = readRecordsBatches(reader, true)
+
+    strictEqual(batches.length, 2)
+    strictEqual(reader.remaining, 0)
+    strictEqual(decompress.mock.callCount(), 0)
+    for (const batch of batches) {
+      deepStrictEqual(batch.records, [])
+      strictEqual(batch.recordsCount, 1)
+      ok(Buffer.isBuffer(batch.rawRecords))
+      deepStrictEqual(batch.rawRecords, writer.buffer.subarray(61))
+      const { rawRecords, recordsCount, ...metadata } = batch
+      deepStrictEqual(metadata, { ...decoded, records: [] })
+    }
+    strictEqual('rawRecords' in decoded, false)
+    strictEqual('recordsCount' in decoded, false)
+  })
+}
+
+test('raw batches do not parse malformed records', () => {
+  const writer = createRecordsBatch([{ topic: 'topic', value: Buffer.from('value') }])
+  const buffer = Buffer.from(writer.buffer)
+  buffer.fill(0xff, 61)
+
+  const reader = Reader.from(buffer)
+  const batch = readRecordsBatch(reader, true)
+  deepStrictEqual(batch.records, [])
+  strictEqual(batch.recordsCount, 1)
+  deepStrictEqual(batch.rawRecords, buffer.subarray(61))
+})
+
+test('raw parsing does not affect default decoding', () => {
+  const writer = createRecordsBatch([{ topic: 'topic', value: Buffer.from('value') }])
+  const reader = Reader.from(writer)
+  deepStrictEqual(readRecordsBatch(reader, true).records, [])
+  strictEqual(readRecordsBatch(Reader.from(writer)).records.length, 1)
+})
+
 test('custom messages and their JSON representation can omit timestampType', () => {
   const message: Message = {
     key: Buffer.from('key'),

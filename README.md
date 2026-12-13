@@ -10,15 +10,19 @@ A modern, high-performance, pure TypeScript/JavaScript type safe client for Apac
 - **Flexible API**: You can use promises or callbacks on all APIs.
 - **Streaming or Event-based Consumers**: Thanks to Node.js streams, you can choose your preferred consuming method.
 - **Flexible Serialisation**: Pluggable serialisers and deserialisers.
+- **Transactions**: Idempotent and transactional producers ([KIP-98](https://cwiki.apache.org/confluence/display/KAFKA/KIP-98%2B-%2BExactly%2BOnce%2BDelivery%2Band%2BTransactional%2BMessaging)).
+- **Both Consumer Group Protocols**: The classic protocol and the one introduced in [KIP-848](https://cwiki.apache.org/confluence/display/KAFKA/KIP-848%3A+The+Next+Generation+of+the+Consumer+Rebalance+Protocol).
+- **Share Groups**: Records acknowledged one by one, with several members reading the same partitions ([KIP-932](https://cwiki.apache.org/confluence/display/KAFKA/KIP-932%3A+Queues+for+Kafka)).
 - **Schema Registry Support (Experimental)**: Built-in Confluent Schema Registry integration with AVRO, Protobuf, and JSON Schema support. **This area does not follow semver and may change in minor/patch releases.**
 - **Connection Management**: Automatic connection pooling and recovery.
 - **Low Dependencies**: Minimal external dependencies.
 
 ## Supported Kafka Version
 
-Supported Apache Kafka versions are from **3.5.0** to **4.2.0** and equivalent, edges included.
+Supported Apache Kafka versions are from **1.1.0** to **4.2.0** and equivalent, edges included.
 
-These are tested in CI against the corresponding Confluent Platform releases, from **7.5.0** to **8.2.0** (rule of thumb: Confluent Platform version = Apache Kafka version + 4.0.0).
+The whole test suite runs in CI against the Confluent Platform releases from **7.5.0** to **8.2.0**, which match Apache Kafka 3.5.0 to 4.2.0 (rule of thumb: Confluent Platform version = Apache Kafka version + 4.0.0).
+The API compatibility tests also run against Apache Kafka 1.1.0.
 
 ## Supported KIPs
 
@@ -104,7 +108,9 @@ await forEach(
   16
 ) // 16 is the concurrency level
 
-// Close the consumer when done
+// Close the stream, then the consumer, when done
+// Closing the consumer while a stream is still open fails, unless you use consumer.close(true)
+await stream.close()
 await consumer.close()
 ```
 
@@ -164,8 +170,7 @@ await admin.close()
 The library includes built-in support for Confluent Schema Registry with AVRO, Protocol Buffers, and JSON Schema:
 
 ```typescript
-import { Producer, Consumer } from '@platformatic/kafka'
-import { ConfluentSchemaRegistry } from '@platformatic/kafka/registries'
+import { ConfluentSchemaRegistry, Consumer, Producer } from '@platformatic/kafka'
 
 // Create a schema registry instance
 const registry = new ConfluentSchemaRegistry({
@@ -306,12 +311,14 @@ await producer.close()
 
 ### Avro
 
-An example on how to use [Avro]() for (de)serialisation can be found in the [examples](./examples) folder.
+An example on how to use [Avro](https://avro.apache.org/) for (de)serialisation with the Schema Registry can be found in the [`examples/avro-schema-registry`](./examples/avro-schema-registry) folder.
 
 ### Error Handling
 
 `@platformatic/kafka` defines its hierarchy of errors.
-All errors inherit from `GenericError` and have a `code` property starting with `PLT_KFK`.
+Errors inherit from `GenericError`, or from `MultipleErrors` when they group several errors, and have a `code` property starting with `PLT_KFK_`.
+When an operation fails after its retries, the error of each attempt is in the `errors` property of a `MultipleErrors`.
+The full list of codes is exported as `errorCodes`.
 
 ```typescript
 try {
@@ -319,10 +326,13 @@ try {
     messages: [{ topic: 'my-topic', value: 'test' }]
   })
 } catch (error) {
-  if (error.code === 'PLT_KFK_PRODUCER_ERROR') {
-    // Handle producer-specific errors
-  } else if (error.code === 'PLT_KFK_CONNECTION_ERROR') {
-    // Handle connection errors
+  if (error.code === 'PLT_KFK_MULTIPLE') {
+    // Several errors, for instance one for each failed attempt
+    for (const cause of error.errors) {
+      console.error(cause.code, cause.message)
+    }
+  } else if (error.code === 'PLT_KFK_USER') {
+    // Invalid options or arguments
   } else {
     // Handle other errors
   }
@@ -333,7 +343,7 @@ try {
 
 `@platformatic/kafka` is built with performance in mind, optimising for high throughput and low latency.
 
-Internally, it does not use a single promise to minimise event loop overheads.
+Internally, it uses callbacks rather than promises on its hot paths to minimise event loop overheads.
 
 It also uses a higher watermark for consumer streams. This improves the throughput but also impacts the memory usage.
 By default, it uses a value of `1024` (while Node.js default value is `16`). This means that potentially each stream can put more than a thousand objects in memory.
@@ -369,23 +379,18 @@ Node.js LTS versions:
 
 - `22.22.0` or above
 - `24.6.0` or above
+- `26.0.0` or above
 
 ## Testing
 
-To setup the local environment for testing
+Start the Kafka cluster locally, then run the tests:
 
 ```bash
-cd docker
-cp .env.sample .env
+docker compose up -d
+pnpm test
 ```
 
-Edit .env file as needed, enabling or not `JAVA_OPTIONS`
-
-Start Kafka cluster locally
-
-```bash
-docker compose -f compose.yml up -d
-```
+See [CONTRIBUTING.md](./CONTRIBUTING.md) for how to choose the Kafka version and run the other test suites.
 
 ## License
 

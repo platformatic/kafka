@@ -30,7 +30,9 @@ import { runAsyncSeries } from '../../registries/abstract.ts'
 import {
   kAutocommit,
   kDeserializationError,
+  kFlushLingeringCommits,
   kForgetRevokedPartitions,
+  kHasLingeringCommits,
   kGetFetchNode,
   kInstance,
   kPendingCommitTargets,
@@ -51,6 +53,12 @@ import {
   type DeserializerWithHeaders
 } from '../serde.ts'
 import type { Consumer } from './consumer.ts'
+import {
+  type MessagesProcessHandler,
+  type MessagesProcessOptions,
+  MessagesProcessor,
+  validateMessagesProcessOptions
+} from './messages-processor.ts'
 import { defaultBatchSize, defaultConsumerOptions } from './options.ts'
 import {
   DeserializationErrorActions,
@@ -258,10 +266,10 @@ export class MessagesStream<
   #consumer: Consumer<Key, Value, HeaderKey, HeaderValue>
   #mode: string
   #fallbackMode: string
+  #fallbackDuration: number
   #paused: boolean
   #refreshOffsetsInflight: boolean
   #refreshOffsetsPending: boolean
-  #refreshOffsetsDestroyOnError: boolean
   #offsetsEpoch: number
   #fetches: number
   #maxFetches: number
@@ -279,13 +287,18 @@ export class MessagesStream<
   #partitionBackoffs: Map<string, NodeJS.Timeout>
   #pendingDeserializations: number
   #backoffFetchPending: boolean
+  #fetchErrorTimer: NodeJS.Timeout | undefined
   #keyDeserializer: DeserializerWithHeaders<Key, HeaderKey, HeaderValue>
   #valueDeserializer: DeserializerWithHeaders<Value, HeaderKey, HeaderValue>
   #headerKeyDeserializer: Deserializer<HeaderKey>
   #headerValueDeserializer: Deserializer<HeaderValue>
   #deserializersUseHeaders: boolean
   #autocommitEnabled: boolean
+  #processing: boolean = false
   #keepPositionsOnRebalance: boolean
+  #commitLinger: number
+  #commitLingerTimeout: NodeJS.Timeout | null
+  #flushingLingeringCommits: boolean
   #autocommitInterval: NodeJS.Timeout | null
   #autocommitInflight: boolean
   #closed: boolean
@@ -332,8 +345,10 @@ export class MessagesStream<
       autocommit,
       waitForPendingCommitsOnRebalance,
       keepPositionsOnRebalance,
+      commitLinger,
       mode,
       fallbackMode,
+      fallbackDuration,
       maxFetches,
       batch,
       offsets,
@@ -362,6 +377,14 @@ export class MessagesStream<
       throw new UserError('Must specify offsets when the stream mode is MANUAL.')
     }
 
+    if (fallbackDuration === undefined && fallbackMode === MessagesStreamFallbackModes.DURATION) {
+      throw new UserError('Must specify fallbackDuration when the fallback mode is DURATION.')
+    }
+
+    if (fallbackDuration !== undefined && fallbackMode !== MessagesStreamFallbackModes.DURATION) {
+      throw new UserError('Cannot specify fallbackDuration when the fallback mode is not DURATION.')
+    }
+
     const batchSize = batch === true ? defaultBatchSize : batch || 0
     /* c8 ignore next - Unless is initialized directly, highWaterMark is always defined */
     const messagesHighWaterMark = options.highWaterMark ?? defaultConsumerOptions.highWaterMark
@@ -375,6 +398,7 @@ export class MessagesStream<
     this.#consumer = consumer
     this.#mode = mode ?? MessagesStreamModes.LATEST
     this.#fallbackMode = fallbackMode ?? MessagesStreamFallbackModes.LATEST
+    this.#fallbackDuration = fallbackDuration ?? 0
     this.#offsetsToCommit = new Map()
     this.#offsetsCommitted = new Map()
     if (autocommit === false && waitForPendingCommitsOnRebalance) {
@@ -385,7 +409,6 @@ export class MessagesStream<
     this.#paused = false
     this.#refreshOffsetsInflight = false
     this.#refreshOffsetsPending = false
-    this.#refreshOffsetsDestroyOnError = false
     this.#offsetsEpoch = 0
     this.#fetches = 0
     this.#maxFetches = maxFetches ?? 0
@@ -396,6 +419,7 @@ export class MessagesStream<
     this.#partitionBackoffs = new Map()
     this.#pendingDeserializations = 0
     this.#backoffFetchPending = false
+    this.#fetchErrorTimer = undefined
     this.#keyDeserializer =
       deserializers?.key ?? (noopDeserializer as DeserializerWithHeaders<Key, HeaderKey, HeaderValue>)
     this.#valueDeserializer =
@@ -406,6 +430,9 @@ export class MessagesStream<
       !dataOnlyDeserializers.has(this.#keyDeserializer) || !dataOnlyDeserializers.has(this.#valueDeserializer)
     this.#autocommitEnabled = !!options.autocommit
     this.#keepPositionsOnRebalance = !!keepPositionsOnRebalance
+    this.#commitLinger = commitLinger ?? 0
+    this.#commitLingerTimeout = null
+    this.#flushingLingeringCommits = false
     this.#messageCommitter = this.#commit.bind(this)
     this.#autocommitInflight = false
     this.#closed = false
@@ -536,6 +563,54 @@ export class MessagesStream<
   /* c8 ignore next 3 - Simple getter */
   get connections (): ConnectionPool {
     return this[kConnections]
+  }
+
+  /*
+    Runs the handler for each message, up to concurrency at a time, and commits each partition through the last
+    message below which every message is handled. The ordering decides which messages wait for each other: the ones
+    of a partition (the default), the ones of a partition with the same key, or none.
+
+    The returned promise settles once the stream ends and every message read is handled and committed. If the handler
+    fails, no other message starts, the ones running are awaited, the stream is closed and the promise rejects.
+    A revocation waits, up to the rebalance timeout, for the messages read of the revoked partitions.
+  */
+  process (
+    handler: MessagesProcessHandler<Key, Value, HeaderKey, HeaderValue>,
+    options: MessagesProcessOptions = {}
+  ): Promise<void> {
+    if (this.#autocommitEnabled) {
+      return Promise.reject(
+        new UserError('process() requires autocommit to be disabled, as it would commit messages still running.')
+      )
+    }
+
+    if (this.#batchSize) {
+      return Promise.reject(new UserError('process() cannot be used with batch.'))
+    }
+
+    if (this.#processing || this.listenerCount('data') > 0 || this.listenerCount('readable') > 0) {
+      return Promise.reject(new UserError('The stream is already being consumed.'))
+    }
+
+    let validated: Required<MessagesProcessOptions>
+    try {
+      validated = validateMessagesProcessOptions(options)
+    } catch (error) {
+      return Promise.reject(error)
+    }
+
+    this.#processing = true
+    // A revocation waits for the commits of the messages read, see kPendingCommitTargets
+    this[kPendingCommitTargets] ??= new Map()
+
+    const processor = new MessagesProcessor<Key, Value, HeaderKey, HeaderValue>(
+      this,
+      handler,
+      validated,
+      (topic, partition) => !!this.#assignmentsForTopic(topic)?.partitions.includes(partition)
+    )
+
+    return processor.run()
   }
 
   close (callback: CallbackWithPromise<void>): void
@@ -669,6 +744,7 @@ export class MessagesStream<
   addListener (event: 'autocommit', listener: (err: Error, offsets: CommitOptionsPartition[]) => void): this
   addListener (event: 'fetch', listener: () => void): this
   addListener (event: 'partitionError', listener: (error: PartitionFetchError) => void): this
+  addListener (event: 'fetchError', listener: (error: Error) => void): this
   addListener (event: 'offsets', listener: () => void): this
   addListener (event: 'data', listener: (item: Item) => void): this
   addListener (event: 'close', listener: () => void): this
@@ -685,6 +761,7 @@ export class MessagesStream<
   on (event: 'autocommit', listener: (err: Error, offsets: CommitOptionsPartition[]) => void): this
   on (event: 'fetch', listener: () => void): this
   on (event: 'partitionError', listener: (error: PartitionFetchError) => void): this
+  on (event: 'fetchError', listener: (error: Error) => void): this
   on (event: 'offsets', listener: () => void): this
   on (event: 'data', listener: (item: Item) => void): this
   on (event: 'close', listener: () => void): this
@@ -701,6 +778,7 @@ export class MessagesStream<
   once (event: 'autocommit', listener: (err: Error, offsets: CommitOptionsPartition[]) => void): this
   once (event: 'fetch', listener: () => void): this
   once (event: 'partitionError', listener: (error: PartitionFetchError) => void): this
+  once (event: 'fetchError', listener: (error: Error) => void): this
   once (event: 'offsets', listener: () => void): this
   once (event: 'data', listener: (item: Item) => void): this
   once (event: 'close', listener: () => void): this
@@ -717,6 +795,7 @@ export class MessagesStream<
   prependListener (event: 'autocommit', listener: (err: Error, offsets: CommitOptionsPartition[]) => void): this
   prependListener (event: 'fetch', listener: () => void): this
   prependListener (event: 'partitionError', listener: (error: PartitionFetchError) => void): this
+  prependListener (event: 'fetchError', listener: (error: Error) => void): this
   prependListener (event: 'offsets', listener: () => void): this
   prependListener (event: 'data', listener: (item: Item) => void): this
   prependListener (event: 'close', listener: () => void): this
@@ -733,6 +812,7 @@ export class MessagesStream<
   prependOnceListener (event: 'autocommit', listener: (err: Error, offsets: CommitOptionsPartition[]) => void): this
   prependOnceListener (event: 'fetch', listener: () => void): this
   prependOnceListener (event: 'partitionError', listener: (error: PartitionFetchError) => void): this
+  prependOnceListener (event: 'fetchError', listener: (error: Error) => void): this
   prependOnceListener (event: 'offsets', listener: () => void): this
   prependOnceListener (event: 'data', listener: (item: Item) => void): this
   prependOnceListener (event: 'close', listener: () => void): this
@@ -773,13 +853,30 @@ export class MessagesStream<
     }
     this.#partitionBackoffs.clear()
     this.#backoffFetchPending = false
+    clearTimeout(this.#fetchErrorTimer)
+    this.#fetchErrorTimer = undefined
 
     if (this.#autocommitInterval) {
       clearInterval(this.#autocommitInterval)
     }
 
+    // The commits waiting for commitLinger are sent now, so that their promises settle. If the consumer is not active,
+    // they are rejected below with the other waiting manual commits, as without the linger.
+    if (!this[kHasLingeringCommits]() || this.#consumer.isActive()) {
+      this[kFlushLingeringCommits](noopCallback)
+    } else if (this.#commitLingerTimeout) {
+      clearTimeout(this.#commitLingerTimeout)
+      this.#commitLingerTimeout = null
+    }
+
     this.#consumer.removeListener('consumer:group:join', this.#onConsumerGroupJoin)
     this.#consumer.removeListener('client:broker:disconnect', this.#onBrokerDisconnect)
+
+    // Without the listener above, the manual commits still waiting are sent now or, if the consumer is not active,
+    // rejected. A commit in flight settles them when it completes.
+    if (this.#commitWaiters.size > 0) {
+      this[kAutocommit]()
+    }
 
     this[kConnections].close(closeError => {
       callback(closeError ?? error)
@@ -794,6 +891,51 @@ export class MessagesStream<
     if (this.readableLength === 0 || this.readableLength < this.readableHighWaterMark) {
       process.nextTick(() => this.#fetch())
     }
+  }
+
+  // With recoverFetchErrors, a fetch which failed only because the client ran out of retries keeps the stream
+  // open: the partitions of the request, or all of them when the metadata could not be refreshed, are fetched
+  // again from the same offsets after fetchErrorBackoff. An error which cannot be retried still destroys it.
+  #recoverFetchError (error: Error, requests: FetchRequestTopic[], topicIds: Map<string, string>): boolean {
+    if (!this.#options.recoverFetchErrors || findErrorBy(error, 'canRetry', false)) {
+      return false
+    }
+
+    const backoff = this.#options.fetchErrorBackoff ?? defaultConsumerOptions.fetchErrorBackoff
+    const resume = () => {
+      // A retry wakeup must not refetch offsets still being processed by asynchronous hooks.
+      if (this.#pendingDeserializations > 0) {
+        this.#backoffFetchPending = true
+      } else {
+        this[kResumeFetch]()
+      }
+    }
+
+    if (backoff === 0) {
+      resume()
+    } else if (requests.length === 0) {
+      this.#fetchErrorTimer ??= setTimeout(() => {
+        this.#fetchErrorTimer = undefined
+        resume()
+      }, backoff)
+    } else {
+      for (const topic of requests) {
+        for (const { partition } of topic.partitions) {
+          const key = partitionKey(topicIds.get(topic.topicId)!, partition)
+
+          if (!this.#partitionBackoffs.has(key)) {
+            const timer = setTimeout(() => {
+              this.#partitionBackoffs.delete(key)
+              resume()
+            }, backoff)
+            this.#partitionBackoffs.set(key, timer)
+          }
+        }
+      }
+    }
+
+    this.emit('fetchError', error)
+    return true
   }
 
   #maxFetchesReached (): boolean {
@@ -848,6 +990,10 @@ export class MessagesStream<
         /* c8 ignore next 4 - Hard to test */
         if (this.#closed || this.closed || this.destroyed) {
           this.push(null)
+          return
+        }
+
+        if (this.#recoverFetchError(error, [], new Map())) {
           return
         }
 
@@ -998,8 +1144,16 @@ export class MessagesStream<
                   return
                 }
 
+                if (this.#recoverFetchError(error, nodeRequests, topicIds)) {
+                  return
+                }
+
                 this.destroy(error)
               })
+              return
+            }
+
+            if (this.#recoverFetchError(error, nodeRequests, topicIds)) {
               return
             }
 
@@ -1047,6 +1201,7 @@ export class MessagesStream<
 
     const recoveredOffsets: [string, bigint][] = []
     const partitionsToRefresh = new Map<string, number[]>()
+    const durationPartitions = new Map<string, number[]>()
 
     for (const topicResponse of response.responses) {
       const topic = topicIds.get(topicResponse.topicId)
@@ -1063,6 +1218,16 @@ export class MessagesStream<
         if (partitionResponse.errorCode !== protocolErrors.OFFSET_OUT_OF_RANGE.code) {
           callback(null, false)
           return
+        }
+
+        if (this.#fallbackMode === MessagesStreamFallbackModes.DURATION) {
+          let partitions = durationPartitions.get(topic)
+          if (!partitions) {
+            partitions = []
+            durationPartitions.set(topic, partitions)
+          }
+          partitions.push(partitionResponse.partitionIndex)
+          continue
         }
 
         const offset =
@@ -1084,12 +1249,75 @@ export class MessagesStream<
       }
     }
 
+    if (durationPartitions.size > 0) {
+      this.#recoverOffsetsWithFallbackDuration(durationPartitions, recoveredOffsets, callback)
+      return
+    }
+
     if (partitionsToRefresh.size > 0) {
       this.#refreshOutOfRangeOffsets(partitionsToRefresh, recoveredOffsets, callback)
       return
     }
 
     callback(null, this.#applyRecoveredOffsets(recoveredOffsets))
+  }
+
+  #recoverOffsetsWithFallbackDuration (
+    durationPartitions: Map<string, number[]>,
+    recoveredOffsets: [string, bigint][],
+    callback: Callback<boolean>
+  ): void {
+    this.#listFallbackDurationOffsets(durationPartitions, (error, offsets) => {
+      if (error) {
+        callback(error)
+        return
+      }
+
+      // A partition without a record recent enough starts from its latest offset.
+      const partitionsToRefresh = new Map<string, number[]>()
+
+      for (const [topic, partitions] of durationPartitions) {
+        const topicOffsets = offsets!.get(topic)
+
+        for (const partition of partitions) {
+          const offset = topicOffsets?.[partition]
+
+          if (typeof offset === 'bigint' && offset >= 0n) {
+            recoveredOffsets.push([partitionKey(topic, partition), offset])
+            continue
+          }
+
+          let latestPartitions = partitionsToRefresh.get(topic)
+          if (!latestPartitions) {
+            latestPartitions = []
+            partitionsToRefresh.set(topic, latestPartitions)
+          }
+          latestPartitions.push(partition)
+        }
+      }
+
+      if (partitionsToRefresh.size > 0) {
+        this.#refreshOutOfRangeOffsets(partitionsToRefresh, recoveredOffsets, callback)
+        return
+      }
+
+      callback(null, this.#applyRecoveredOffsets(recoveredOffsets))
+    })
+  }
+
+  // Lists, for each partition, the offset of the first record whose timestamp is not older than fallbackDuration.
+  // The offset is -1 for a partition with no such record.
+  #listFallbackDurationOffsets (partitions: Map<string, number[]>, callback: Callback<Offsets>): void {
+    this.#consumer.listOffsets(
+      {
+        topics: Array.from(partitions.keys()),
+        partitions: Object.fromEntries(partitions),
+        timestamp: BigInt(Math.max(0, Date.now() - this.#fallbackDuration))
+      },
+      (error, offsets) => {
+        callback(error, offsets)
+      }
+    )
   }
 
   #refreshOutOfRangeOffsets (
@@ -1688,9 +1916,62 @@ export class MessagesStream<
     }
     waiters.push({ offset, callback: callback! })
 
+    // With commitLinger, the commits made in the meantime are sent in the same request
+    if (this.#commitLinger > 0 && !this.destroyed) {
+      this.#scheduleCommit()
+      return callback[kCallbackPromise]!
+    }
+
     this[kAutocommit]()
 
     return callback[kCallbackPromise]!
+  }
+
+  #scheduleCommit (): void {
+    if (this.#commitLingerTimeout) {
+      return
+    }
+
+    this.#commitLingerTimeout = setTimeout(() => {
+      this.#commitLingerTimeout = null
+      this[kAutocommit]()
+    }, this.#commitLinger)
+  }
+
+  [kHasLingeringCommits] (): boolean {
+    return this.#commitLinger > 0 && this.#offsetsToCommit.size > 0
+  }
+
+  // Sends the commits waiting for commitLinger at once, before the stream or the consumer is closed and before an
+  // eager rejoin, as they would have been sent already without the linger. The caller is closing or rejoining, so a
+  // rejoin-required error does not destroy the stream. With dropOnError, the offsets whose commit failed are not
+  // tried again: their promises have already been rejected.
+  [kFlushLingeringCommits] (callback: Callback<void>, dropOnError: boolean = false): void {
+    if (this.#commitLingerTimeout) {
+      clearTimeout(this.#commitLingerTimeout)
+      this.#commitLingerTimeout = null
+    }
+
+    if (!this[kHasLingeringCommits]()) {
+      callback(null)
+      return
+    }
+
+    this.#flushingLingeringCommits = true
+    this[kAutocommit](error => {
+      this.#flushingLingeringCommits = false
+
+      if (error && dropOnError) {
+        // The commits made during the flush still wait for theirs
+        for (const key of this.#offsetsToCommit.keys()) {
+          if (!this.#commitWaiters.has(key)) {
+            this.#offsetsToCommit.delete(key)
+          }
+        }
+      }
+
+      callback(error)
+    })
   }
 
   // Settles every waiter whose requested offset is covered by a commit that just landed for
@@ -1717,6 +1998,23 @@ export class MessagesStream<
       this.#commitWaiters.set(key, remaining)
     } else {
       this.#commitWaiters.delete(key)
+    }
+  }
+
+  #rejectCommitWaiters (): void {
+    const error = new UserError('The stream was closed before the offset could be committed.')
+
+    // Detach the waiters before calling them: a callback can commit again, which queues a new waiter and rejects it
+    const pending = Array.from(this.#commitWaiters)
+    this.#commitWaiters.clear()
+
+    for (const [key, waiters] of pending) {
+      // The offset must not be sent later, as its commits have been rejected
+      this.#offsetsToCommit.delete(key)
+
+      for (const { callback } of waiters) {
+        callback(error)
+      }
     }
   }
 
@@ -1766,12 +2064,19 @@ export class MessagesStream<
     // each such failure calls joinGroup again. With a short autocommit interval and many
     // consumers in the group, this can fire fresh JoinGroups fast enough that the group never
     // completes a rebalance round. Leave the offsets queued; they are committed once the
-    // consumer becomes active again (next tick, or the final flush on close/destroy).
+    // consumer becomes active again (next tick, or the final flush on close/destroy). On a
+    // destroyed stream the manual commits are rejected instead, see below.
     // A caller-supplied callback means an explicitly requested flush (the cooperative rebalance
     // commits before revoking partitions) rather than a timer tick: it awaits this commit
     // instead of rejoining on failure, so it must not be skipped or the revoked offsets are lost.
     const draining = this[kPendingCommitTargets] && this.#consumer[kRevokingPartitions]
     if (!callback && !this.#consumer.isActive() && !draining) {
+      // A destroyed stream no longer listens for consumer:group:join, so nothing would send the manual commits still
+      // waiting: reject them, so that the callers know that their offsets were not committed.
+      if (this.destroyed) {
+        this.#rejectCommitWaiters()
+      }
+
       return
     }
 
@@ -1795,6 +2100,12 @@ export class MessagesStream<
             }
           }
           this.#commitWaiters.clear()
+          if (this.#flushingLingeringCommits) {
+            this.#offsetsToCommit.clear()
+            callback?.(error)
+            return
+          }
+
           if (this[kPendingCommitTargets] && this.#consumer[kRevokingPartitions]) {
             // The outer rebalance is recovering membership. Do not replay rejected commits after it.
             this.#offsetsToCommit.clear()
@@ -1841,6 +2152,11 @@ export class MessagesStream<
       // was not part of the snapshot above, so drive another flush now instead of leaving it
       // stranded until the next autocommit tick.
       if (this.#commitWaiters.size > 0) {
+        if (this.#commitLinger > 0 && !this.destroyed) {
+          this.#scheduleCommit()
+          return
+        }
+
         this[kAutocommit]()
       }
     })
@@ -1889,6 +2205,14 @@ export class MessagesStream<
         }
 
         if (this.#mode !== MessagesStreamModes.COMMITTED) {
+          if (
+            this.#mode === MessagesStreamModes.MANUAL &&
+            this.#fallbackMode === MessagesStreamFallbackModes.DURATION
+          ) {
+            this.#assignOffsetsWithFallbackDuration(offsets!, new Map(), callback)
+            return
+          }
+
           this.#assignOffsets(offsets!, new Map(), callback)
           return
         }
@@ -1925,13 +2249,18 @@ export class MessagesStream<
             return
           }
 
+          if (this.#fallbackMode === MessagesStreamFallbackModes.DURATION) {
+            this.#assignOffsetsWithFallbackDuration(offsets!, commits!, callback)
+            return
+          }
+
           this.#assignOffsets(offsets!, commits!, callback)
         })
       }
     )
   }
 
-  #scheduleRefreshOffsetsAndFetch (destroyOnError = true) {
+  #scheduleRefreshOffsetsAndFetch () {
     // The epoch is bumped right below, so revocations need no separate invalidation here.
     this.#forgetRevokedPartitions()
 
@@ -1939,7 +2268,6 @@ export class MessagesStream<
     this.#offsetsEpoch++
     this.#pendingDeserializations = 0
     this.#backoffFetchPending = false
-    this.#refreshOffsetsDestroyOnError ||= destroyOnError
 
     /* c8 ignore next 4 - Hard to test */
     if (this.#refreshOffsetsInflight) {
@@ -1950,24 +2278,19 @@ export class MessagesStream<
     this.#refreshOffsetsInflight = true
 
     this.#refreshOffsets(error => {
-      const shouldDestroyOnError = this.#refreshOffsetsDestroyOnError
       const wasPending = this.#refreshOffsetsPending
       this.#refreshOffsetsInflight = false
-      this.#refreshOffsetsDestroyOnError = false
       this.#refreshOffsetsPending = false
 
-      /* c8 ignore next 9 - Hard to test */
       if (error) {
-        if (shouldDestroyOnError) {
-          this.destroy(error)
-        }
-
+        // A failed refresh leaves gained partitions without a position, so fetching cannot safely resume.
+        this.destroy(error)
         return
       }
 
       // A new one was scheduled while the previous one was inflight, we need to run it immediately
       if (wasPending) {
-        this.#scheduleRefreshOffsetsAndFetch(shouldDestroyOnError)
+        this.#scheduleRefreshOffsetsAndFetch()
         return
       }
 
@@ -1999,7 +2322,7 @@ export class MessagesStream<
   }
 
   [kRefreshOffsetsAndFetch] () {
-    this.#scheduleRefreshOffsetsAndFetch(false)
+    this.#scheduleRefreshOffsetsAndFetch()
   }
 
   // When a partition is revoked, the position this stream reached on it is no longer meaningful:
@@ -2046,6 +2369,70 @@ export class MessagesStream<
     }
 
     return assigned
+  }
+
+  // The offsets listed for the DURATION fallback mode are the latest ones. A partition which would start from them,
+  // because it has no committed offset and no position, starts instead from the first record whose timestamp is
+  // not older than fallbackDuration. It keeps the latest offset if it has no such record.
+  #assignOffsetsWithFallbackDuration (offsets: Offsets, commits: Offsets, callback: Callback<void>) {
+    const assigned = this.#mode === MessagesStreamModes.COMMITTED ? this.#assignedPartitionKeys() : undefined
+    const durationPartitions = new Map<string, number[]>()
+
+    for (const [topic, partitions] of offsets) {
+      const topicCommits = commits.get(topic)
+
+      for (let i = 0; i < partitions.length; i++) {
+        const key = partitionKey(topic, i)
+
+        if ((assigned && !assigned.has(key)) || this.#offsetsToFetch.has(key) || (topicCommits?.[i] ?? -1n) >= 0n) {
+          continue
+        }
+
+        let topicPartitions = durationPartitions.get(topic)
+        if (!topicPartitions) {
+          topicPartitions = []
+          durationPartitions.set(topic, topicPartitions)
+        }
+        topicPartitions.push(i)
+      }
+    }
+
+    if (durationPartitions.size === 0) {
+      this.#assignOffsets(offsets, commits, callback)
+      return
+    }
+
+    this.#listFallbackDurationOffsets(durationPartitions, (error, durationOffsets) => {
+      if (error) {
+        /* c8 ignore next 4 - Hard to test */
+        if (this.#closed || this.closed || this.destroyed) {
+          callback(null)
+          return
+        }
+
+        callback(error)
+        return
+      }
+
+      const resolved: Offsets = new Map(offsets)
+
+      for (const [topic, partitions] of durationPartitions) {
+        const topicOffsets = [...offsets.get(topic)!]
+        const found = durationOffsets!.get(topic)
+
+        for (const partition of partitions) {
+          const offset = found?.[partition]
+
+          if (typeof offset === 'bigint' && offset >= 0n) {
+            topicOffsets[partition] = offset
+          }
+        }
+
+        resolved.set(topic, topicOffsets)
+      }
+
+      this.#assignOffsets(resolved, commits, callback)
+    })
   }
 
   #assignOffsets (offsets: Offsets, commits: Offsets, callback: Callback<void>) {

@@ -6,6 +6,11 @@ deliver records. The failed partition retains its offset and is excluded from fe
 `fetchErrorBackoff` milliseconds (default: `500`). Set this consumer or `consume()` option
 to `0` to retry on the next fetch without backoff. Other errors retain their existing handling.
 
+With `recoverFetchErrors: true`, a fetch which fails with errors that can all be retried, after the client's
+`retries`, does not destroy the stream either: the stream emits `fetchError` with the error, and fetches the
+partitions of that request again from the same offsets after `fetchErrorBackoff`. A failed metadata refresh before
+a fetch is retried the same way. Errors which cannot be retried still destroy the stream.
+
 Client for consuming messages from Kafka topics with support for consumer groups and transactional message isolation.
 
 The consumer inherits from the [`Base`](./base.md) client.
@@ -41,6 +46,11 @@ The operation is `joinGroup` or `syncGroup`, identifying the step that exhausted
 commit, or offset fetch triggered the rejoin. The error preserves the underlying cause, including all attempts
 when retries are exhausted. The member ID can be `null` if the broker rejected the previous membership.
 
+After `consumer:group:lost`, the consumer does not join the group again on its own: it stays out of the group until
+`joinGroup()` is called. Set the `groupLostRejoinDelay` constructor option to have it join again after that many
+milliseconds, and keep trying at that interval until a join succeeds, the group is left, or the consumer is closed.
+Each try makes up to `retries` attempts. Do not also call `joinGroup()` from the event when the option is set.
+
 This event fires at most once per established membership. A successful `joinGroup()` re-arms it.
 An initial join failure, a voluntary `leaveGroup()`, and shutdown do not emit it. No loss event is emitted
 after `close()` starts. Existing callback and promise errors remain unchanged, and a failed heartbeat-triggered
@@ -58,8 +68,10 @@ Options:
 | groupId                         | `string`                                                     |                           | Consumer group ID.                                                                                                                                                                                                                                                                                                                                                                                   |
 | groupInstanceId                 | `string`                                                     |                           | Consumer group instance ID.                                                                                                                                                                                                                                                                                                                                                                          |
 | autocommit                      | `boolean \| number`                                          | `true`                    | Commits offsets based on fetch progress, not stream reads. `true` triggers a commit after each fetch; a number sets the commit interval in milliseconds; `false` enables manual commits. See [Autocommit and processing guarantees](#autocommit-and-processing-guarantees). |
-| waitForPendingCommitsOnRebalance | `boolean` | `false` | With `autocommit: false`, wait up to `rebalanceTimeout` before releasing partitions for commits to cover the last message or batch pushed to each revoked partition's stream, including buffered items. A single cumulative commit suffices. On timeout or loss of membership, the rebalance proceeds. |
+| waitForPendingCommitsOnRebalance | `boolean` | `false` | With `autocommit: false`, wait up to `rebalanceTimeout` before releasing partitions for commits to cover the last message or batch pushed to each revoked partition's stream, including buffered items. A single cumulative commit suffices. On timeout or loss of membership, the rebalance proceeds. With the eager assigner, the wait ends two `heartbeatInterval`s before `rebalanceTimeout`, so that the consumer rejoins the group in time. |
 | keepPositionsOnRebalance | `boolean` | `false` | In `committed` mode, the partitions which stay assigned through a rebalance continue from the position the stream reached, instead of going back to their committed offset, so the records already delivered but not committed yet are not delivered again. Newly assigned partitions still start from their committed offset. |
+| commitLinger | `number` | `0` | With `autocommit: false`, time in milliseconds the `commit()` of a message waits for the commits of other messages, so that their offsets are committed in the same request. With `0`, a commit is sent as soon as no other commit is in flight. The commits still waiting are sent at once before a rebalance revokes partitions, when the stream is destroyed, and when the stream or the consumer is closed. |
+| recoverFetchErrors | `boolean` | `false` | When a fetch, or the metadata refresh before it, fails after `retries` with errors which can all be retried, keep the stream open: it emits `fetchError` and fetches the same partitions again from the same offsets after `fetchErrorBackoff`. An error which cannot be retried still destroys the stream. |
 | minBytes                        | `number`                                                     | `1`                       | Minimum amount of data the brokers should return. The value might not be respected by Kafka.                                                                                                                                                                                                                                                                                                         |
 | maxBytes                        | `number`                                                     | 50MB                      | Maximum amount of data the brokers should return. The value might not be respected by Kafka.                                                                                                                                                                                                                                                                                                         |
 | maxBytesPerPartition            | `number`                                                     | 1MB                       | Maximum amount of data the broker should return for each partition in a stream fetch request. If not set, it defaults to 1MB or to `maxBytes`, whichever is lower. The value might not be respected by Kafka.                                                                                                                                                                                                                      |
@@ -81,6 +93,7 @@ Options:
 | partitionAssignerTopicsSelector | `GroupPartitionsAssignerTopicsSelector`                      |                           | Selects the topic metadata required by a custom `partitionAssigner`. By default, metadata for every member's subscribed topics is required. Return `[]` to request no topic metadata for assignment. Not supported for `groupProtocol=consumer`.                                                                                                                                                     |
 | streamContext                   | `unknown`                                                    |                           | Default opaque user data for `MessagesStream` instances created by this consumer. It is forwarded to stream-owned `ConnectionPool` and `Connection` instances. Kafka never reads, mutates, or interprets this value.                                                                                                                                                                                 |
 | leaveGroupTimeout               | `number`                                                     | Unset                     | Maximum time in milliseconds to wait for a leave request during [`close()`](#closeforce-callback). `0` skips the request, including the temporary leave heartbeat for static members. Defaults to `requestTimeout`. |
+| groupLostRejoinDelay            | `number`                                                     | `0`                       | Time in milliseconds after `consumer:group:lost` before the consumer joins the group again, then between further tries until one succeeds. `0` does not join again. Classic group protocol only. See [Events](#events). |
 
 It also supports all the constructor options of `Base`.
 
@@ -161,6 +174,18 @@ The cooperative sticky assignor preserves existing ownership where possible and 
 
 Subscription metadata includes `rackId` when using protocol version 3, but the built-in assignor does not yet use rack information for rack-aware partition placement.
 
+## Properties
+
+### `memberEpoch`
+
+Read-only `number` exposing the current member epoch for `groupProtocol: 'consumer'` (KIP-848).
+It starts at `0`, is updated from successful heartbeat responses, and resets to `0` when the member is fenced or rejoins.
+After leaving, it is `-1`, or `-2` when a static member closes temporarily. With the classic protocol it remains `0`; use `generationId` instead.
+
+When sending a custom `OffsetCommit` request with commit metadata, use the current `memberEpoch` as
+`generationIdOrMemberEpoch`, together with `memberId`. Read these values when sending the request rather than
+caching them across heartbeats or rebalances. This does not change `commit()`, which still sends `null` metadata.
+
 ## Basic Methods
 
 ### `isActive`
@@ -190,6 +215,7 @@ Options:
 | `topics`                 | `string[]`                      |          | Topics to consume.                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `mode`                   | `string`                        | `LATEST` | Where to start fetching new messages.<br/><br/> The valid values are defined in the `MessagesStreamModes` enumeration (see below).                                                                                                                                                                                                                                                                                                                           |
 | `fallbackMode`           | `string`                        | `LATEST` | Where to start fetching new messages when offset information is lacking for the consumer group.<br/><br/> The valid values are defined in the `MessagesStreamFallbackModes` enumeration (see below).                                                                                                                                                                                                                                                         |
+| `fallbackDuration`       | `number`                        |          | With the `DURATION` fallback mode, how far back to start, in milliseconds: the stream starts from the first message whose timestamp is not older than this, or from the latest offset if there is none. It is required with the `DURATION` fallback mode and not allowed with the others. |
 | `maxFetches`             | `number`                        | `0`      | Number of fetch responses to process before automatically closing the stream. `0` disables automatic closing. When specified, this also overrides the stream's `highWaterMark`, measured in batches in batch mode and messages otherwise. |
 | `batch`                  | `boolean \| number`             | `false`  | `false` emits individual messages. `true` emits batches of up to 100 messages, and a positive integer sets the maximum batch size. Available only on `consume()`. With manual commits, call `batch.commit()`; `message.commit()` is a no-op on messages in a batch. |
 | `offsets`                | `TopicWithPartitionAndOffset[]` |          | When manual offset mode is specified, a list of topic-partition-offset triplets.                                                                                                                                                                                                                                                                                                                                                                             |
@@ -198,6 +224,10 @@ Options:
 | `context`                | `unknown`                       |          | Opaque user data for the created `MessagesStream`. It is forwarded to the stream-owned `ConnectionPool` and `Connection` instances. Kafka never reads, mutates, or interprets this value. When provided, it overrides the consumer constructor `streamContext` for that stream.                                                                                                                                                                              |
 
 It also accepts all options of the constructor except `deserializers` and `groupId`.
+
+When a rebalance assigns partitions to a stream, it refreshes their fetch positions. If that refresh fails
+after the consumer's configured retries, the stream emits `error` and is destroyed instead of silently
+leaving the gained partitions without a position. This applies to both group protocols.
 
 For `consume()`, `maxBytesPerPartition` controls the per-partition fetch limit used by the created `MessagesStream`. If omitted, it uses the consumer constructor `maxBytesPerPartition`; if that is also omitted, it uses 1MB or the effective `maxBytes` value for the `consume()` call, whichever is lower.
 
@@ -233,6 +263,43 @@ In [batch mode](#batch-consumption), call `batch.commit()` after the whole batch
 concurrently, commit only through the last consecutively processed message in each partition: committing a later
 offset also acknowledges earlier offsets in that partition. If the process fails before a commit succeeds, already
 processed messages can be delivered again.
+
+### Processing messages concurrently
+
+`stream.process(handler[, options])` runs `handler` for each message of the stream, up to `concurrency` at a time, and
+commits each partition through the last message below which every message is handled. It returns a promise which
+resolves once the stream ends and every message read is handled and committed.
+
+```javascript
+const stream = await consumer.consume({ topics: ['events'], autocommit: false })
+
+await stream.process(
+  async message => {
+    await handle(message)
+  },
+  { concurrency: 16, ordering: 'key' }
+)
+```
+
+| Property    | Type                            | Default       | Description                                                                                                                                                                                                                                  |
+| ----------- | ------------------------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| concurrency | `number`                        | `1`           | How many messages are handled at once.                                                                                                                                                                                                       |
+| ordering    | `'partition' \| 'key' \| 'none'` | `'partition'` | Which messages wait for each other. `partition`: the messages of a partition are handled one at a time. `key`: the messages of a partition with the same key are handled one at a time, and the messages without a key wait for their partition. `none`: no ordering. |
+
+- It requires `autocommit: false`, and it cannot be used in batch mode or on a stream which is already being consumed.
+- If the handler throws or rejects, no other message starts, the running ones are awaited, the messages handled are
+  committed, the stream is closed and the promise rejects with the error. The messages after the last commit are
+  delivered again.
+- When partitions are revoked, the rebalance waits, up to `rebalanceTimeout`, until the messages already read of those
+  partitions are handled and committed, as with `waitForPendingCommitsOnRebalance`. With the eager assigner, the wait
+  ends two `heartbeatInterval`s earlier, so that the consumer rejoins the group in time. Handlers still running then
+  are not cancelled, and the messages of the partitions which are no longer assigned are not committed.
+- So that a busy partition or key does not stop the others, it reads up to `highWaterMark` messages ahead of the
+  handlers, in addition to the messages buffered by the stream. With `ordering: 'partition'`, the stream delivers the
+  messages of a fetch partition by partition, so a smaller `maxBytesPerPartition` lets more partitions run at once.
+- With the cooperative assigner of the classic protocol, the partitions kept through a rebalance go back to their
+  committed offset, so the messages read but not committed yet are handled again. `keepPositionsOnRebalance` avoids
+  that.
 
 ### Handling deserialization errors
 
@@ -334,6 +401,7 @@ the message metadata, so applications can report it at whatever rate they choose
 | ---------- | ----------------------------------------------------------- |
 | `LATEST`   | Consume messages received after the started streaming.      |
 | `EARLIEST` | Consume messages from the earliest available on the broker. |
+| `DURATION` | Consume messages not older than `fallbackDuration`.         |
 | `FAIL`     | Throw an exception.                                         |
 
 ### `close([force][, callback])`
@@ -363,8 +431,7 @@ The consumer supports automatic deserialization through schema registries like [
 Example with Confluent Schema Registry:
 
 ```typescript
-import { Consumer } from '@platformatic/kafka'
-import { ConfluentSchemaRegistry } from '@platformatic/kafka/registries'
+import { ConfluentSchemaRegistry, Consumer } from '@platformatic/kafka'
 
 // Create a schema registry instance
 const registry = new ConfluentSchemaRegistry({
@@ -573,15 +640,20 @@ Options:
 | minBytes       | `number`              | `1`       | Minimum amount of data the brokers should return. The value might not be respected by Kafka.                                                                                                                                                                                          |
 | maxBytes       | `number`              | 50MB      | Maximum amount of data the brokers should return. The value might not be respected by Kafka. This is a key throughput and memory tuning parameter: increase it to allow larger fetch responses and reduce fetch round trips, or decrease it to cap response size and memory pressure. |
 | maxWaitTime    | `number`              | 5 seconds | Maximum amount of time in milliseconds the broker will wait before sending a response to a fetch request.                                                                                                                                                                             |
+| rawRecords     | `boolean`             | `false`   | Set to `true` for this fetch to return each batch with the unchanged, still-compressed `rawRecords: Buffer`, `recordsCount: number` and `records: []`, without decompressing or decoding records. |
 | isolationLevel | `number`              | `1`       | Kind of isolation applied to fetch requests. It can be used to only read producers-committed messages.<br/><br/> The valid values are defined in the `FetchIsolationLevels` enumeration.                                                                                              |
 
 Note that all the partitions must be hosted on the node otherwise the operation will fail.
+
+`rawRecords` is only a `fetch()` option, not a consumer or `consume()` option. Raw and decoded fetches can be used on the same consumer. In raw mode, read-committed filtering does not decode control records or remove aborted payloads from `rawRecords`; callers must handle those records when decoding.
 
 ### `commit(options[, callback])`
 
 Commits offsets for consumed messages.
 
 If a commit requires rejoining the group, it is retried only if every requested partition is still assigned to this consumer. Otherwise, the original commit error is returned (`PLT_KFK_PROTOCOL`, or `PLT_KFK_RESPONSE` for aggregated broker errors), without resending any offsets under the new generation. This also applies to in-flight stream commits.
+
+With the consumer protocol (`groupProtocol: 'consumer'`), a commit rejected with `STALE_MEMBER_EPOCH` is sent again once a heartbeat returns the current member epoch, up to `retries` times and under the same condition.
 
 The return value is `void`.
 
@@ -722,6 +794,8 @@ We've identified three common scenarios that can lead to missed heartbeats while
 By default, `@platformatic/kafka` retries an operation three times with a waiting time of 250 milliseconds (these are the default of the `retries` and `retryDelay` options). This is to ensure that connection error are properly reported to the user. If the operation fails, the `error` event is emitted on the stream. After that, the stream is no longer usable, but the consumer still is (thanks to the internal decoupled architecture) and therefore you just have to invoke `consume` again to obtain a new stream and start processing messages again.
 
 If you instead want it to handle reconnections automatically, you just have to change the values of `retries` to a higher value or `true` to set it to "infinite retries". Also, increase `retryDelay` to at least a second to avoid opening too many TCP connections in short period of time if the broker is down.
+
+`retries` applies to every operation of the client. To keep only the stream going, set `recoverFetchErrors: true`: a fetch which runs out of retries is tried again after `fetchErrorBackoff`, and each failure is reported with the `fetchError` event of the stream.
 
 You can change those values in the `Consumer` constructor (and, similarly, to any other `@platformatic/kafka` client).
 

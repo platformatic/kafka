@@ -15,6 +15,7 @@ import {
   kMetadata,
   kOptions,
   kPerformWithRetry,
+  kUpdateLeaders,
   type BaseEvents
 } from '../../../src/clients/base/base.ts'
 import { defaultBaseOptions } from '../../../src/clients/base/options.ts'
@@ -55,6 +56,7 @@ import {
 } from '../../../src/index.ts'
 import {
   createBase,
+  createTopic,
   createTracingChannelVerifier,
   kafkaBootstrapServers,
   mockAPI,
@@ -1953,4 +1955,89 @@ test('metadata retries on TimeoutError', async t => {
     strictEqual(error.message, 'metadata failed 3 times.')
     strictEqual(callCount, 3)
   }
+})
+
+test('updateLeaders should take the newer leaders named by a response', async t => {
+  const client = createBase(t)
+  const topic = await createTopic(t, true)
+  const before = await client.metadata({ topics: [topic] })
+  const { leader, leaderEpoch } = before.topics.get(topic)!.partitions[0]
+
+  strictEqual(client[kUpdateLeaders]([{ topic, partition: 0, leaderId: leader, leaderEpoch: leaderEpoch + 1 }], []), true)
+
+  const after = await client.metadata({ topics: [topic] })
+  strictEqual(after.lastUpdate, before.lastUpdate)
+  strictEqual(after.topics.get(topic)!.partitions[0].leader, leader)
+  strictEqual(after.topics.get(topic)!.partitions[0].leaderEpoch, leaderEpoch + 1)
+
+  // The metadata returned before is left as it was
+  strictEqual(before.topics.get(topic)!.partitions[0].leaderEpoch, leaderEpoch)
+})
+
+test('updateLeaders should keep the cached leaders which are as new or newer', async t => {
+  const client = createBase(t)
+  const topic = await createTopic(t, true)
+  const metadata = await client.metadata({ topics: [topic] })
+  const { leader, leaderEpoch } = metadata.topics.get(topic)!.partitions[0]
+
+  // The same leader at the same epoch agrees with the cache
+  strictEqual(client[kUpdateLeaders]([{ topic, partition: 0, leaderId: leader, leaderEpoch }], []), true)
+
+  // An older or as old leader on another broker does not replace the cached one
+  for (const epoch of [leaderEpoch, leaderEpoch - 1]) {
+    strictEqual(client[kUpdateLeaders]([{ topic, partition: 0, leaderId: leader + 1, leaderEpoch: epoch }], []), false)
+  }
+
+  const partition = client.currentMetadata!.topics.get(topic)!.partitions[0]
+  deepStrictEqual([partition.leader, partition.leaderEpoch], [leader, leaderEpoch])
+})
+
+test('updateLeaders should add the broker of a new leader from the endpoints of the response', async t => {
+  const client = createBase(t)
+  const topic = await createTopic(t, true)
+  const metadata = await client.metadata({ topics: [topic] })
+  const { leaderEpoch } = metadata.topics.get(topic)!.partitions[0]
+  const leaders = [{ topic, partition: 0, leaderId: 1000, leaderEpoch: leaderEpoch + 1 }]
+
+  // A broker which is neither cached nor in the endpoints cannot be used
+  strictEqual(client[kUpdateLeaders](leaders, []), false)
+  strictEqual(client.currentMetadata!.brokers.has(1000), false)
+
+  const endpoints = [{ nodeId: 1000, host: 'localhost', port: 9999, rack: 'rack-1' }]
+  strictEqual(client[kUpdateLeaders](leaders, endpoints), true)
+
+  deepStrictEqual(client.currentMetadata!.brokers.get(1000), { host: 'localhost', port: 9999, rack: 'rack-1' })
+  strictEqual(client.currentMetadata!.topics.get(topic)!.partitions[0].leader, 1000)
+
+  // The metadata returned before is left as it was
+  strictEqual(metadata.brokers.has(1000), false)
+})
+
+test('updateLeaders should refuse the leaders it cannot apply', async t => {
+  const client = createBase(t)
+  const topic = await createTopic(t, true)
+
+  // Nothing is cached yet
+  strictEqual(client[kUpdateLeaders]([{ topic, partition: 0, leaderId: 1, leaderEpoch: 1 }], []), false)
+
+  const metadata = await client.metadata({ topics: [topic] })
+  const { leader, leaderEpoch } = metadata.topics.get(topic)!.partitions[0]
+
+  strictEqual(client[kUpdateLeaders]([], []), false)
+  strictEqual(client[kUpdateLeaders]([{ topic, partition: 0, leaderId: -1, leaderEpoch: -1 }], []), false)
+  strictEqual(client[kUpdateLeaders]([{ topic: 'unknown', partition: 0, leaderId: leader, leaderEpoch: 1 }], []), false)
+  strictEqual(client[kUpdateLeaders]([{ topic, partition: 100, leaderId: leader, leaderEpoch: 1 }], []), false)
+
+  // A leader which is taken does not make up for one which is not
+  strictEqual(
+    client[kUpdateLeaders](
+      [
+        { topic, partition: 0, leaderId: leader, leaderEpoch: leaderEpoch + 1 },
+        { topic, partition: 100, leaderId: leader, leaderEpoch: 1 }
+      ],
+      []
+    ),
+    false
+  )
+  strictEqual(client.currentMetadata!.topics.get(topic)!.partitions[0].leaderEpoch, leaderEpoch + 1)
 })

@@ -2,7 +2,7 @@ import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert'
 import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import { type AddressInfo, createConnection, createServer as createNetworkServer, type Server, Socket } from 'node:net'
-import { PassThrough } from 'node:stream'
+import { Duplex, Readable } from 'node:stream'
 import test, { before, type TestContext } from 'node:test'
 import { scheduler } from 'node:timers/promises'
 import { connect as tlsConnect, createServer as createSecureServer, TLSSocket } from 'node:tls'
@@ -21,6 +21,7 @@ import {
   connectionsApiChannel,
   connectionsConnectsChannel,
   ConnectionStatuses,
+  type ConnectionStatusValue,
   type CredentialProvider,
   findErrorBy,
   instancesChannel,
@@ -618,7 +619,7 @@ for (const value of [undefined, {}]) {
     await rejects(() => connection.connect('localhost', 9092) as Promise<unknown>, (error: NetworkError) => {
       ok(error instanceof NetworkError)
       ok(error.cause instanceof UserError)
-      strictEqual(error.cause.message, 'socketFactory must return a net.Socket.')
+      strictEqual(error.cause.message, 'socketFactory must return a net.Socket or a stream.Duplex.')
       return true
     })
 
@@ -751,21 +752,356 @@ test('Connection.close should end the connect diagnostics of a pending socketFac
   verifyTracingChannel()
 })
 
-test('Connection.connect should destroy a stream returned by socketFactory that is not a socket', async t => {
-  const stream = new PassThrough()
+test('Connection.connect should destroy a stream returned by socketFactory that is not a Duplex', async t => {
+  const stream = new Readable({ read () {} })
   const connection = new Connection('test-client', {
-    socketFactory: () => stream as unknown as Socket
+    socketFactory: () => stream as unknown as Duplex
   })
   t.after(() => connection.close())
 
   await rejects(() => connection.connect('localhost', 9092) as Promise<unknown>, (error: NetworkError) => {
     ok(error.cause instanceof UserError)
-    strictEqual(error.cause.message, 'socketFactory must return a net.Socket.')
+    strictEqual(error.cause.message, 'socketFactory must return a net.Socket or a stream.Duplex.')
     return true
   })
 
   ok(stream.destroyed)
 })
+
+// A Duplex bridged to a TCP connection: it is a stream with no file descriptor, like an SSH channel
+async function openDuplex (port: number): Promise<Duplex> {
+  const tcp = createConnection({ host: 'localhost', port })
+  const duplex = new Duplex({
+    read () {},
+    write (chunk, _encoding, callback) {
+      tcp.write(chunk, callback)
+    },
+    final (callback) {
+      tcp.end(() => callback())
+    },
+    destroy (error, callback) {
+      tcp.destroy()
+      callback(error)
+    }
+  })
+
+  tcp.on('data', chunk => duplex.push(chunk))
+  tcp.on('end', () => duplex.push(null))
+  tcp.on('error', error => duplex.destroy(error))
+  await once(tcp, 'connect')
+
+  return duplex
+}
+
+// Answers every request with an empty response carrying its correlation id
+function echoCorrelationId (server: Server): void {
+  server.on('connection', socket => {
+    socket.on('data', chunk => {
+      const response = Buffer.alloc(8)
+      response.writeInt32BE(4, 0)
+      response.writeInt32BE(chunk.readInt32BE(8), 4)
+      socket.write(response)
+    })
+  })
+}
+
+function sendRequest (connection: Connection): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    connection.send(
+      0,
+      0,
+      () => Writer.create().appendInt32(42),
+      () => 'Success',
+      false,
+      false,
+      (err, returnValue) => (err ? reject(err) : resolve(returnValue!))
+    )
+  })
+}
+
+test('Connection should exchange requests over a socketFactory stream that is not a net.Socket', async t => {
+  const { server, port } = await createServer(t)
+  echoCorrelationId(server)
+
+  let duplex: Duplex | undefined
+  const connection = new Connection('test-client', {
+    socketFactory: async ({ port }) => {
+      duplex = await openDuplex(port)
+      return duplex
+    }
+  })
+  t.after(() => connection.close())
+
+  await connection.connect('localhost', port)
+
+  ok(duplex)
+  ok(!(duplex instanceof Socket))
+  deepStrictEqual(connection.status, ConnectionStatuses.CONNECTED)
+  strictEqual(connection.socket, duplex as unknown as Socket)
+  strictEqual(await sendRequest(connection), 'Success')
+})
+
+test('Connection.connect should not tune a socketFactory stream that is not a net.Socket', async t => {
+  const { port } = await createServer(t)
+  const setKeepAlive = t.mock.method(Socket.prototype, 'setKeepAlive')
+  const setNoDelay = t.mock.method(Socket.prototype, 'setNoDelay')
+  const setTimeout = t.mock.method(Socket.prototype, 'setTimeout')
+
+  const connection = new Connection('test-client', {
+    keepAlive: { initialDelay: 1000 },
+    connectionsMaxIdle: 60000,
+    socketFactory: ({ port }) => openDuplex(port)
+  })
+  t.after(() => connection.close())
+
+  await connection.connect('localhost', port)
+
+  const own = <T extends { this: unknown }>(calls: T[]) => calls.filter(call => call.this === connection.socket)
+  deepStrictEqual(own(setKeepAlive.mock.calls), [])
+  deepStrictEqual(own(setNoDelay.mock.calls), [])
+  deepStrictEqual(own(setTimeout.mock.calls), [])
+  deepStrictEqual(connection.status, ConnectionStatuses.CONNECTED)
+})
+
+for (const alreadyFinished of [false, true]) {
+  test(`Connection.close should end and destroy a socketFactory stream whose peer never ends (finished=${alreadyFinished})`, async t => {
+    // The readable side is never ended, so only the writable side can complete the close
+    const duplex = new Duplex({
+      read () {},
+      write (_chunk, _encoding, callback) {
+        callback()
+      }
+    })
+    const end = t.mock.method(duplex, 'end')
+    const connection = new Connection('test-client', { socketFactory: () => duplex })
+
+    await connection.connect('localhost', 9092)
+
+    if (alreadyFinished) {
+      duplex.end()
+      await once(duplex, 'finish')
+      strictEqual(duplex.writableFinished, true)
+    }
+
+    await connection.close()
+
+    ok(duplex.destroyed)
+    strictEqual(end.mock.callCount(), 1)
+    deepStrictEqual(connection.status, ConnectionStatuses.CLOSED)
+  })
+}
+
+test('Connection should close a socketFactory stream that is not a net.Socket after connectionsMaxIdle', { timeout: 3000 }, async t => {
+  const { port } = await createServer(t)
+  const connection = new Connection('test-client', {
+    connectionsMaxIdle: 100,
+    socketFactory: ({ port }) => openDuplex(port)
+  })
+  t.after(() => connection.close())
+
+  let statusOnIdle: ConnectionStatusValue | undefined
+  connection.once('idle', () => {
+    statusOnIdle = connection.status
+  })
+
+  await connection.connect('localhost', port)
+  await once(connection, 'close')
+
+  strictEqual(statusOnIdle, ConnectionStatuses.CLOSING)
+  strictEqual(connection.status, ConnectionStatuses.CLOSED)
+})
+
+test('Connection should keep a socketFactory stream open while it is used before connectionsMaxIdle', { timeout: 5000 }, async t => {
+  const { server, port } = await createServer(t)
+  echoCorrelationId(server)
+
+  const connection = new Connection('test-client', {
+    connectionsMaxIdle: 300,
+    socketFactory: ({ port }) => openDuplex(port)
+  })
+  t.after(() => connection.close())
+
+  let idle = false
+  connection.once('idle', () => {
+    idle = true
+  })
+
+  await connection.connect('localhost', port)
+
+  // Well past connectionsMaxIdle in total, but never idle for as long
+  for (let i = 0; i < 6; i++) {
+    await scheduler.wait(100)
+    await sendRequest(connection)
+  }
+
+  strictEqual(idle, false)
+  deepStrictEqual(connection.status, ConnectionStatuses.CONNECTED)
+
+  await once(connection, 'idle')
+  deepStrictEqual(connection.status, ConnectionStatuses.CLOSING)
+})
+
+test('Connection should keep a socketFactory stream open while it only writes', { timeout: 5000 }, async t => {
+  // The server never answers: only the writes can refresh the idle timer
+  const { port } = await createServer(t)
+  const connection = new Connection('test-client', {
+    connectionsMaxIdle: 300,
+    socketFactory: ({ port }) => openDuplex(port)
+  })
+  t.after(() => connection.close())
+
+  let idle = false
+  connection.once('idle', () => {
+    idle = true
+  })
+
+  await connection.connect('localhost', port)
+
+  for (let i = 0; i < 7; i++) {
+    await scheduler.wait(100)
+    await new Promise<void>((resolve, reject) => {
+      connection.send(
+        0,
+        0,
+        () => {
+          const writer = Writer.create().appendInt32(42)
+          writer.context.noResponse = true
+          return writer
+        },
+        () => undefined,
+        false,
+        false,
+        err => (err ? reject(err) : resolve())
+      )
+    })
+  }
+
+  strictEqual(idle, false)
+  deepStrictEqual(connection.status, ConnectionStatuses.CONNECTED)
+
+  await once(connection, 'idle')
+})
+
+test('Connection should keep a socketFactory stream open after it reads', { timeout: 5000 }, async t => {
+  // The response arrives after 400ms. Without the refresh on read, the timer armed by the write would fire at 500ms
+  const { server, port } = await createServer(t)
+  server.on('connection', socket => {
+    socket.on('data', chunk => {
+      setTimeout(() => {
+        const response = Buffer.alloc(8)
+        response.writeInt32BE(4, 0)
+        response.writeInt32BE(chunk.readInt32BE(8), 4)
+        socket.write(response)
+      }, 400)
+    })
+  })
+
+  const connection = new Connection('test-client', {
+    connectionsMaxIdle: 500,
+    socketFactory: ({ port }) => openDuplex(port)
+  })
+  t.after(() => connection.close())
+
+  let idle = false
+  connection.once('idle', () => {
+    idle = true
+  })
+
+  await connection.connect('localhost', port)
+  strictEqual(await sendRequest(connection), 'Success')
+
+  // About 300ms after the response: idle would already have fired without the refresh
+  await scheduler.wait(300)
+  strictEqual(idle, false)
+  deepStrictEqual(connection.status, ConnectionStatuses.CONNECTED)
+
+  await once(connection, 'idle')
+})
+
+test('Connection should not emit idle for a socketFactory stream after close', async t => {
+  const { port } = await createServer(t)
+  const connection = new Connection('test-client', {
+    connectionsMaxIdle: 100,
+    socketFactory: ({ port }) => openDuplex(port)
+  })
+  connection.on('idle', () => {
+    t.assert.fail('idle must not be emitted after close')
+  })
+
+  await connection.connect('localhost', port)
+  await connection.close()
+  await scheduler.wait(400)
+
+  deepStrictEqual(connection.status, ConnectionStatuses.CLOSED)
+})
+
+test('Connection should report an error of a socketFactory stream that is not a net.Socket', async t => {
+  const { port } = await createServer(t)
+  let duplex: Duplex | undefined
+  const connection = new Connection('test-client', {
+    socketFactory: async ({ port }) => {
+      duplex = await openDuplex(port)
+      return duplex
+    }
+  })
+  t.after(() => connection.close())
+
+  await connection.connect('localhost', port)
+
+  const cause = new Error('Tunnel failure')
+  const failed = once(connection, 'error')
+  duplex!.destroy(cause)
+  const [error] = await failed
+
+  ok(error instanceof NetworkError)
+  strictEqual(error.message, 'Connection error')
+  strictEqual(error.cause, cause)
+})
+
+test('Connection.connect should refuse a destroyed stream returned by socketFactory', async t => {
+  const duplex = new Duplex({ read () {}, write (_chunk, _encoding, callback) { callback() } })
+  duplex.destroy()
+  const connection = new Connection('test-client', { socketFactory: () => duplex })
+  t.after(() => connection.close())
+
+  await rejects(() => connection.connect('localhost', 9092) as Promise<unknown>, (error: NetworkError) => {
+    ok(error.cause instanceof UserError)
+    strictEqual(error.cause.message, 'socketFactory must return a socket that is connected or connecting.')
+    return true
+  })
+
+  ok(duplex.destroyed)
+})
+
+for (const { host, expected } of [
+  { host: 'localhost', expected: 'localhost' },
+  { host: '127.0.0.1', expected: false }
+]) {
+  test(`Connection.connect should negotiate TLS on a socketFactory stream that is not a net.Socket for ${host}`, async t => {
+    const { server, port } = await createTLSServer(t)
+    const servername = Promise.withResolvers()
+    server.on('secureConnection', socket => {
+      servername.resolve(socket.servername)
+    })
+
+    let duplex: Duplex | undefined
+    const connection = new Connection('test-client', {
+      tls: { rejectUnauthorized: false },
+      async socketFactory ({ port }) {
+        duplex = await openDuplex(port)
+        return duplex
+      }
+    })
+    t.after(() => connection.close())
+
+    await connection.connect(host, port)
+
+    ok(!(duplex instanceof Socket))
+    deepStrictEqual(connection.status, ConnectionStatuses.CONNECTED)
+    ok(connection.socket instanceof TLSSocket)
+    deepStrictEqual(await servername.promise, expected)
+  })
+}
 
 test('Connection.connect should time out a pending socketFactory and destroy its late socket', async t => {
   const { port } = await createServer(t)

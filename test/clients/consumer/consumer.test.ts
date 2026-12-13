@@ -74,6 +74,7 @@ import {
   type ProducerOptions,
   ProtocolError,
   Reader,
+  readRecord,
   type RecordsBatch,
   ResponseError,
   sleep,
@@ -1124,6 +1125,29 @@ test('constructor should validate leaveGroupTimeout', async t => {
   }
 })
 
+test('constructor should validate groupLostRejoinDelay', async t => {
+  for (const groupLostRejoinDelay of [-1, NaN, Infinity, 2_147_483_648, 'invalid']) {
+    throws(
+      () =>
+        new Consumer({
+          clientId: 'test-client',
+          bootstrapBrokers: kafkaBootstrapServers,
+          groupId: 'test-group',
+          // @ts-expect-error - Intentionally passing an invalid option.
+          groupLostRejoinDelay,
+          strict: true
+        }),
+      (error: Error) =>
+        error instanceof UserError && error.code === UserError.code && error.message.includes('groupLostRejoinDelay')
+    )
+  }
+
+  for (const groupLostRejoinDelay of [undefined, 0, 20, 2_147_483_647]) {
+    const consumer = createConsumer(t, { groupLostRejoinDelay, strict: true })
+    await consumer.close()
+  }
+})
+
 for (const groupProtocol of ['classic', 'consumer'] as const) {
   const options = groupProtocol === 'consumer' ? skipConsumerGroupProtocol : {}
 
@@ -1595,6 +1619,33 @@ test('consume should validate the supplied options', async t => {
       strictEqual(error.message.includes('maxBytesPerPartition'), true)
     }
 
+    // Test with invalid commitLinger values. A timeout above 2147483647 ms would fire at once.
+    for (const commitLinger of [-1, 2147483648]) {
+      try {
+        await consumer.consume({
+          topics: [],
+          commitLinger
+        })
+        throw new Error('Expected error not thrown')
+      } catch (error) {
+        strictEqual(error instanceof UserError, true)
+        strictEqual(error.message.includes('commitLinger'), true)
+      }
+    }
+
+    // Test with invalid fallbackDuration value
+    try {
+      await consumer.consume({
+        topics: [],
+        fallbackMode: MessagesStreamFallbackModes.DURATION,
+        fallbackDuration: -1
+      })
+      throw new Error('Expected error not thrown')
+    } catch (error) {
+      strictEqual(error instanceof UserError, true)
+      strictEqual(error.message.includes('fallbackDuration'), true)
+    }
+
     try {
       const registry = new ConfluentSchemaRegistry({ url: '' })
 
@@ -1731,16 +1782,21 @@ test('consume should handle errors from joinGroup', async t => {
 })
 
 for (const groupProtocol of ['classic', 'consumer'] as const) {
+  // The consumer group protocol joins through ConsumerGroupHeartbeat
+  const joinApi = groupProtocol === 'consumer' ? 'ConsumerGroupHeartbeat' : 'JoinGroup'
+
   test(
-    `consume should untrack its topics and stop heartbeats when its join fails (${groupProtocol})`,
+    `consume should untrack its topics when its join fails, so that the next consume joins again (${groupProtocol})`,
     groupProtocol === 'consumer' ? skipConsumerGroupProtocol : {},
     async t => {
       const consumer = createConsumer(t, { groupProtocol })
       const topic = await createTopic(t, true)
+
+      // Join, then close the stream, as an application does before calling consume() again
       const first = await consumer.consume({ topics: [topic] })
       await first.close()
 
-      const joinApi = groupProtocol === 'consumer' ? 'ConsumerGroupHeartbeat' : 'JoinGroup'
+      // Every join fails until failing is reset
       let failing = true
       let joins = 0
       consumer[kOptions].retries = 0
@@ -1750,39 +1806,37 @@ for (const groupProtocol of ['classic', 'consumer'] as const) {
         () => true,
         null,
         null,
-        (original, name, callback) => {
+        (original, ...args) => {
+          const [name, callback] = args
+
           if (name === joinApi) {
             joins++
+
             if (failing) {
               callback(new ProtocolError('COORDINATOR_NOT_AVAILABLE'))
               return true
             }
           }
 
-          original(name, callback)
+          original(...args)
           return true
         }
       )
 
       await rejects(consumer.consume({ topics: [topic] }))
-      strictEqual(consumer.isActive(), false)
       deepStrictEqual(consumer.topics.current, [])
 
-      if (groupProtocol === 'consumer') {
-        // Older coordinators can fence an epoch-0 rejoin, so only classic checks recovery below.
-        // A failed consumer-protocol join must not keep retrying in the background.
-        const joinsAfterFailure = joins
-        await sleep(1200)
-        strictEqual(joins, joinsAfterFailure)
-        strictEqual(consumer.isActive(), false)
-        return
-      }
+      // With the classic protocol the failed join ends the membership. With the consumer group protocol the member
+      // only failed to change its subscription with a heartbeat at its current epoch, so it keeps that epoch.
+      strictEqual(consumer.isActive(), groupProtocol === 'consumer')
 
+      // The next consume() must send its subscription to the coordinator rather than fetch without one
       failing = false
       const joinsBefore = joins
       const stream = await consumer.consume({ topics: [topic] })
-      ok(joins > joinsBefore)
+      ok(joins > joinsBefore, `consume should send a ${joinApi} request`)
       strictEqual(consumer.isActive(), true)
+
       await stream.close()
     }
   )
@@ -1904,6 +1958,46 @@ test('consumer should properly consume messages with maxBytesPerPartition limit'
   }
 
   strictEqual(receivedMessages, publishMessages)
+})
+
+test('fetch should return compressed raw records when decoding is disabled', async t => {
+  const consumer = createConsumer(t)
+  const producer = createProducer(t, { compression: 'gzip' })
+  const topic = await createTopic(t, true)
+  await producer.send({ messages: [{ topic, partition: 0, value: Buffer.from('raw-value') }] })
+
+  const metadata = await consumer.metadata({ topics: [topic] })
+  const topicInfo = metadata.topics.get(topic)!
+  const options = {
+    node: topicInfo.partitions[0].leader,
+    maxWaitTime: 0,
+    minBytes: 0,
+    topics: [{
+      topicId: topicInfo.id,
+      partitions: [{
+        partition: 0,
+        currentLeaderEpoch: -1,
+        fetchOffset: 0n,
+        lastFetchedEpoch: -1,
+        partitionMaxBytes: 1048576
+      }]
+    }]
+  }
+  const [response, decoded] = await Promise.all([
+    consumer.fetch({ ...options, rawRecords: true }),
+    consumer.fetch(options)
+  ])
+
+  const batch = response.responses[0].partitions[0].records![0]
+  deepStrictEqual(batch.records, [])
+  strictEqual(batch.recordsCount, 1)
+  ok(Buffer.isBuffer(batch.rawRecords))
+  strictEqual(batch.attributes & 0b111, 1)
+  const record = readRecord(Reader.from(zlib.gunzipSync(batch.rawRecords)))
+  strictEqual(record.value!.toString(), 'raw-value')
+  const decodedBatch = decoded.responses[0].partitions[0].records![0]
+  strictEqual(decodedBatch.records[0].value!.toString(), 'raw-value')
+  strictEqual('rawRecords' in decodedBatch, false)
 })
 
 test('fetch should return data and support diagnostic channels', async t => {
@@ -2599,6 +2693,237 @@ test('fetch should refresh metadata and reset leader epoch when leadership moves
     { currentLeaderEpoch: 5, lastFetchedEpoch: 3 },
     { currentLeaderEpoch: -1, lastFetchedEpoch: -1 }
   ])
+})
+
+// Fails the first Fetch request as a broker does when the leader moved, naming currentLeader for its partitions
+function failFirstFetchWithLeader (
+  consumer: Consumer<any, any, any, any>,
+  errorCode: number,
+  currentLeader: { leaderId: number; leaderEpoch: number } | undefined,
+  nodeEndpoints: { nodeId: number; host: string; port: number; rack: string | null }[] = []
+): void {
+  let failed = false
+
+  mockMethod(
+    consumer,
+    kGetApi,
+    () => true,
+    null,
+    undefined,
+    (original, name: string, callback: CallbackWithPromise<any>) => {
+      if (name !== 'Fetch' || failed) {
+        original(name, callback)
+        return true
+      }
+
+      original(name, (error: Error | null, api: any) => {
+        const fetch = (...args: any[]) => {
+          if (failed) {
+            api(...args)
+            return
+          }
+
+          failed = true
+          const topics = args[7] as { topicId: string; partitions: { partition: number }[] }[]
+          const errors: Record<string, [number, null]> = {}
+          const response = {
+            throttleTimeMs: 0,
+            errorCode: 0,
+            sessionId: 0,
+            nodeEndpoints,
+            responses: topics.map(({ topicId, partitions }, i) => ({
+              topicId,
+              partitions: partitions.map(({ partition }, j) => {
+                errors[`/responses/${i}/partitions/${j}`] = [errorCode, null]
+
+                return {
+                  partitionIndex: partition,
+                  errorCode,
+                  highWatermark: -1n,
+                  lastStableOffset: -1n,
+                  logStartOffset: -1n,
+                  currentLeader,
+                  abortedTransactions: null,
+                  preferredReadReplica: -1,
+                  records: null
+                }
+              })
+            }))
+          }
+
+          args.at(-1)(new ResponseError(1, api.version, errors, response), undefined)
+        }
+
+        fetch.version = api?.version
+        callback(error, fetch)
+      })
+
+      return true
+    }
+  )
+}
+
+// The leader is moved to a new node id, whose endpoint is the address of the real leader
+const movedLeaderId = 1000
+
+test('fetch should regroup at once when the broker names the new leader (KIP-951, NOT_LEADER_OR_FOLLOWER)', async t => {
+  const topic = await createTopic(t, true)
+  // Without the leader of the response, the request is retried after 60 seconds
+  const consumer = createConsumer(t, { retryDelay: 60_000 })
+  consumer.topics.track(topic)
+
+  const metadata = await consumer.metadata({ topics: [topic] })
+  const { id: topicId, partitions } = metadata.topics.get(topic)!
+  const { leader, leaderEpoch } = partitions[0]
+  const { host, port } = metadata.brokers.get(leader)!
+  let refreshes = 0
+
+  consumer.on('client:metadata', () => {
+    refreshes++
+  })
+
+  failFirstFetchWithLeader(consumer, 6, { leaderId: movedLeaderId, leaderEpoch: leaderEpoch + 1 }, [
+    { nodeId: movedLeaderId, host, port, rack: null }
+  ])
+
+  const partition = {
+    partition: 0,
+    currentLeaderEpoch: leaderEpoch,
+    fetchOffset: 0n,
+    lastFetchedEpoch: leaderEpoch,
+    partitionMaxBytes: 1048576
+  }
+
+  const started = Date.now()
+  const response = await consumer.fetch({ node: leader, topics: [{ topicId, partitions: [partition] }] })
+
+  ok(Date.now() - started < 10_000)
+  deepStrictEqual(response.responses, [])
+  strictEqual(refreshes, 0)
+  deepStrictEqual(consumer.currentMetadata!.brokers.get(movedLeaderId), { host, port, rack: null })
+  strictEqual(consumer.currentMetadata!.topics.get(topic)!.partitions[0].leader, movedLeaderId)
+  strictEqual(consumer.currentMetadata!.topics.get(topic)!.partitions[0].leaderEpoch, leaderEpoch + 1)
+  deepStrictEqual([partition.currentLeaderEpoch, partition.lastFetchedEpoch], [-1, -1])
+})
+
+test('fetch should fetch again at once when the broker names a newer epoch of its own (KIP-951, FENCED_LEADER_EPOCH)', async t => {
+  const topic = await createTopic(t, true)
+  // Without the leader of the response, the request is retried after 60 seconds
+  const consumer = createConsumer(t, { retryDelay: 60_000 })
+  consumer.topics.track(topic)
+
+  const metadata = await consumer.metadata({ topics: [topic] })
+  const { id: topicId, partitions } = metadata.topics.get(topic)!
+  const { leader, leaderEpoch } = partitions[0]
+  let refreshes = 0
+
+  consumer.on('client:metadata', () => {
+    refreshes++
+  })
+
+  failFirstFetchWithLeader(consumer, 74, { leaderId: leader, leaderEpoch: leaderEpoch + 1 })
+
+  const partition = {
+    partition: 0,
+    currentLeaderEpoch: leaderEpoch,
+    fetchOffset: 0n,
+    lastFetchedEpoch: leaderEpoch,
+    partitionMaxBytes: 1048576
+  }
+
+  const started = Date.now()
+  const response = await consumer.fetch({ node: leader, topics: [{ topicId, partitions: [partition] }] })
+
+  ok(Date.now() - started < 10_000)
+  deepStrictEqual(response.responses, [])
+  strictEqual(refreshes, 0)
+  strictEqual(consumer.currentMetadata!.topics.get(topic)!.partitions[0].leader, leader)
+  strictEqual(consumer.currentMetadata!.topics.get(topic)!.partitions[0].leaderEpoch, leaderEpoch + 1)
+  deepStrictEqual([partition.currentLeaderEpoch, partition.lastFetchedEpoch], [-1, -1])
+})
+
+for (const [description, getCurrentLeader] of [
+  ['names no leader', () => undefined],
+  ['does not know the leader', () => ({ leaderId: -1, leaderEpoch: -1 })],
+  ['names itself', (leader: number, leaderEpoch: number) => ({ leaderId: leader, leaderEpoch: leaderEpoch + 1 })]
+] as const) {
+  test(`fetch should refresh the metadata when the broker ${description}`, async t => {
+    const topic = await createTopic(t, true)
+    const producer = createProducer(t)
+    // The partition is readable before the fetch, so that the retry does not fail too
+    await producer.send({ messages: [{ topic, key: Buffer.from('key'), value: Buffer.from('value') }] })
+
+    const consumer = createConsumer(t, { retryDelay: 100 })
+    consumer.topics.track(topic)
+
+    const metadata = await consumer.metadata({ topics: [topic] })
+    const { id: topicId, partitions } = metadata.topics.get(topic)!
+    const { leader, leaderEpoch } = partitions[0]
+    const clearMetadata = t.mock.method(consumer, 'clearMetadata')
+
+    failFirstFetchWithLeader(consumer, 6, getCurrentLeader(leader, leaderEpoch))
+
+    await consumer.fetch({
+      node: leader,
+      topics: [
+        {
+          topicId,
+          partitions: [
+            {
+              partition: 0,
+              currentLeaderEpoch: leaderEpoch,
+              fetchOffset: 0n,
+              lastFetchedEpoch: leaderEpoch,
+              partitionMaxBytes: 1048576
+            }
+          ]
+        }
+      ]
+    })
+
+    ok(clearMetadata.mock.callCount() >= 1)
+    strictEqual(consumer.currentMetadata!.topics.get(topic)!.partitions[0].leaderEpoch, leaderEpoch)
+  })
+}
+
+test('consume should not wait for the retry delay when the broker names the new leader (KIP-951)', async t => {
+  const topic = await createTopic(t, true)
+  const producer = createProducer(t)
+
+  await producer.send({
+    messages: [0, 1, 2].map(i => ({ topic, key: Buffer.from(`key-${i}`), value: Buffer.from(`value-${i}`) }))
+  })
+
+  // Only the fetch retry is slow, so that it shows
+  const consumer = createConsumer(t, {
+    retryDelay: (_client: unknown, operationId: string) => (operationId === 'fetch' ? 60_000 : 100)
+  })
+  const metadata = await consumer.metadata({ topics: [topic] })
+  const { leader, leaderEpoch } = metadata.topics.get(topic)!.partitions[0]
+  const { host, port } = metadata.brokers.get(leader)!
+
+  failFirstFetchWithLeader(consumer, 6, { leaderId: movedLeaderId, leaderEpoch: leaderEpoch + 1 }, [
+    { nodeId: movedLeaderId, host, port, rack: null }
+  ])
+
+  const started = Date.now()
+  const stream = await consumer.consume({ topics: [topic], mode: MessagesStreamModes.EARLIEST, maxWaitTime: 500 })
+  const keys: string[] = []
+  const { promise, resolve } = Promise.withResolvers<void>()
+
+  stream.on('data', message => {
+    keys.push(message.key.toString())
+
+    if (keys.length === 3) {
+      resolve()
+    }
+  })
+
+  await promise
+  await stream.close()
+
+  ok(Date.now() - started < 30_000)
+  deepStrictEqual(keys, ['key-0', 'key-1', 'key-2'])
 })
 
 async function fetchAcrossLeadershipChange (
@@ -4740,6 +5065,7 @@ test('listCommittedOffsets should normalize legacy OffsetFetch responses', async
 test('listCommittedOffsets should refresh member epoch and retry STALE_MEMBER_EPOCH with consumer group protocol', async t => {
   const clientRack = 'rack-2'
   const consumer = createConsumer(t, { groupProtocol: 'consumer', retries: 2, clientRack })
+  strictEqual(consumer.memberEpoch, 0)
   const topic = 'test-topic'
   const groupId = consumer.groupId
   const connection = { instanceId: 1, send () {} }
@@ -4855,6 +5181,7 @@ test('listCommittedOffsets should refresh member epoch and retry STALE_MEMBER_EP
   strictEqual(offsetFetchCalls, 2)
   strictEqual(heartbeatCalls, 1)
   strictEqual(heartbeatRackId, clientRack)
+  strictEqual(consumer.memberEpoch, 2)
 })
 
 test('listCommittedOffsets should handle unavailable API errors', async t => {
@@ -6270,6 +6597,71 @@ test('keepPositionsOnRebalance should not deliver again the records of the parti
   await stream1.close()
 })
 
+for (const { rebalance, groupOptions, streamOptions, testOptions } of [
+  { rebalance: 'cooperative', groupOptions: { protocols: [{ name: COOPERATIVE_STICKY_ASSIGNOR, version: 3 }] } },
+  {
+    rebalance: 'consumer protocol',
+    groupOptions: { groupProtocol: 'consumer' as const },
+    testOptions: skipConsumerGroupProtocol
+  },
+  { rebalance: 'eager', groupOptions: {} },
+  {
+    rebalance: 'eager with waitForPendingCommitsOnRebalance',
+    groupOptions: {},
+    streamOptions: { waitForPendingCommitsOnRebalance: true }
+  }
+]) {
+  test(`commitLinger should commit the waiting messages before partitions are revoked (${rebalance})`, testOptions ?? {}, async t => {
+    const topic = await createTopic(t, true, 4)
+    const groupId = createGroupId()
+    const baseStreamOptions = {
+      topics: [topic],
+      mode: MessagesStreamModes.COMMITTED,
+      fallbackMode: MessagesStreamFallbackModes.EARLIEST,
+      autocommit: false,
+      maxWaitTime: 500
+    }
+
+    await produceTestMessages({
+      t,
+      messages: Array.from({ length: 8 }, (_, i) => ({ topic, key: `key-${i}`, value: `value-${i}`, partition: i % 4 }))
+    })
+
+    const consumer1 = createConsumer(t, { groupId, ...groupOptions })
+    const consumer2 = createConsumer(t, { groupId, ...groupOptions })
+
+    // The linger is longer than the test, so only the rebalance can send the commits
+    const stream1 = await consumer1.consume({ ...baseStreamOptions, ...streamOptions, commitLinger: 600_000 })
+    const commits: (void | Promise<void>)[] = []
+    stream1.on('data', message => {
+      commits.push(message.commit())
+    })
+
+    await waitFor(() => strictEqual(commits.length, 8), { timeout: 15_000 })
+
+    const stream2 = await consumer2.consume(baseStreamOptions)
+    stream2.on('data', () => {})
+
+    await waitFor(() => strictEqual(consumer2.assignments?.[0]?.partitions.length, 2), { timeout: 15_000 })
+
+    const revoked = consumer2.assignments![0].partitions
+    await waitFor(
+      async () => {
+        const offsets = await consumer1.listCommittedOffsets({ topics: [{ topic, partitions: revoked }] })
+        deepStrictEqual(
+          revoked.map(partition => offsets.get(topic)![partition]),
+          [2n, 2n]
+        )
+      },
+      { timeout: 5_000 }
+    )
+
+    await stream2.close()
+    await stream1.close()
+    await Promise.all(commits)
+  })
+}
+
 for (const cooperative of [false, true]) {
   test(`manual commits during ${cooperative ? 'cooperative' : 'eager'} revocation`, async t => {
     const topic = await createTopic(t, true, 2)
@@ -6309,6 +6701,33 @@ for (const cooperative of [false, true]) {
     await stream.close()
   })
 }
+
+test('eager revocation should stop waiting for commits in time to rejoin the group', async t => {
+  const topic = await createTopic(t, true, 2)
+  const options = { groupId: createGroupId(), heartbeatInterval: 200, sessionTimeout: 10000, rebalanceTimeout: 10000 }
+  const first = createConsumer(t, options)
+  const second = createConsumer(t, options)
+  await produceTestMessages({ t, messages: [0, 1].map(partition => ({ topic, partition, value: 'value' })) })
+  const stream = await first.consume({
+    topics: [topic],
+    mode: MessagesStreamModes.EARLIEST,
+    batch: true,
+    autocommit: false,
+    waitForPendingCommitsOnRebalance: true
+  })
+
+  // The batches are never committed, so the revocation waits until its timeout
+  let batches = 0
+  stream.on('data', () => batches++)
+  await waitFor(() => strictEqual(batches, 2))
+
+  await second.topics.trackAll(topic)
+  await second.joinGroup()
+
+  strictEqual(second.assignments?.[0]?.partitions.length, 1)
+  await waitFor(() => strictEqual(first.assignments?.[0]?.partitions.length, 1))
+  await stream.close()
+})
 
 test('cooperative sticky rebalance should autocommit revoked partition offsets before rejoin', async t => {
   const topic = await createTopic(t, true, 4)
@@ -7752,6 +8171,122 @@ test('group loss should not report an initial join failure or voluntary leave', 
   strictEqual(losses.length, 0)
 })
 
+// Answers JoinGroup with COORDINATOR_NOT_AVAILABLE while failing() is true, and counts the JoinGroup requests.
+function failJoinGroupWhile (consumer: Consumer, failing: () => boolean): { joins: number } {
+  const counter = { joins: 0 }
+
+  mockMethod(
+    consumer,
+    kGetApi,
+    () => true,
+    null,
+    null,
+    (original, ...args) => {
+      const [name, callback] = args
+      if (name === 'JoinGroup') {
+        counter.joins++
+
+        if (failing()) {
+          callback(new ProtocolError('COORDINATOR_NOT_AVAILABLE'))
+          return true
+        }
+      }
+
+      original(...args)
+      return true
+    }
+  )
+
+  return counter
+}
+
+// A heartbeat asks for a rejoin, and the rejoin fails at once, so the membership is lost.
+async function loseGroup (consumer: Consumer, failing: () => boolean): Promise<{ joins: number }> {
+  await consumer.joinGroup()
+  consumer[kOptions].retries = 0
+
+  const counter = failJoinGroupWhile(consumer, failing)
+  const lost = once(consumer, 'consumer:group:lost')
+  mockAPI(consumer[kConnections], heartbeatV4.api.key, new ProtocolError('REBALANCE_IN_PROGRESS'))
+  await lost
+
+  strictEqual(consumer.isActive(), false)
+  return counter
+}
+
+test('group loss should not join again without groupLostRejoinDelay', async t => {
+  const consumer = createConsumer(t, { heartbeatInterval: 300 })
+  consumer.on('error', () => {})
+
+  let failing = true
+  const counter = await loseGroup(consumer, () => failing)
+  failing = false
+  await sleep(1000)
+
+  strictEqual(counter.joins, 1)
+  strictEqual(consumer.isActive(), false)
+})
+
+test('group loss should join again after groupLostRejoinDelay until a join succeeds', async t => {
+  const consumer = createConsumer(t, { heartbeatInterval: 300, groupLostRejoinDelay: 200 })
+  consumer.on('error', () => {})
+  const losses: ConsumerGroupLostPayload[] = []
+  consumer.on('consumer:group:lost', payload => losses.push(payload))
+
+  let failing = true
+  const counter = await loseGroup(consumer, () => failing)
+
+  // Each failed join is followed by another one, without another consumer:group:lost
+  await waitFor(() => ok(counter.joins >= 3), { timeout: 5000 })
+  strictEqual(consumer.isActive(), false)
+  strictEqual(losses.length, 1)
+
+  failing = false
+  await once(consumer, 'consumer:group:join')
+  await waitFor(() => strictEqual(consumer.isActive(), true), { timeout: 5000 })
+
+  // Once joined, it stops joining again
+  const joins = counter.joins
+  await sleep(600)
+  strictEqual(counter.joins, joins)
+  strictEqual(losses.length, 1)
+})
+
+test('group loss should join again after groupLostRejoinDelay on every loss', async t => {
+  const consumer = createConsumer(t, { heartbeatInterval: 300, groupLostRejoinDelay: 200 })
+  consumer.on('error', () => {})
+
+  for (let episode = 0; episode < 2; episode++) {
+    let failing = true
+    const counter = await loseGroup(consumer, () => failing)
+    failing = false
+
+    await once(consumer, 'consumer:group:join')
+    await waitFor(() => strictEqual(consumer.isActive(), true), { timeout: 5000 })
+    ok(counter.joins >= 2)
+  }
+})
+
+test('group loss should not join again after groupLostRejoinDelay once the group is left or the consumer closed', async t => {
+  for (const stop of ['leaveGroup', 'close'] as const) {
+    const consumer = createConsumer(t, { heartbeatInterval: 300, groupLostRejoinDelay: 300 })
+    consumer.on('error', () => {})
+
+    let failing = true
+    const counter = await loseGroup(consumer, () => failing)
+    failing = false
+    if (stop === 'leaveGroup') {
+      await consumer.leaveGroup()
+    } else {
+      await consumer.close(true)
+    }
+    await sleep(1000)
+
+    strictEqual(counter.joins, 1, stop)
+    strictEqual(consumer.isActive(), false, stop)
+  }
+})
+
 test('a late UNKNOWN_MEMBER_ID from OffsetCommit should preserve the rejoined membership', async t => {
   const topic = await createTopic(t, true)
   const consumer = createConsumer(t, { protocols: [{ name: COOPERATIVE_STICKY_ASSIGNOR, version: 3 }] })
@@ -8549,3 +9084,48 @@ test(
     await streamC.close()
   }
 )
+
+for (const recoverFetchErrors of [true, false]) {
+  test(`consume should ${recoverFetchErrors ? 'keep' : 'destroy'} the stream when its fetches run out of retries (recoverFetchErrors: ${recoverFetchErrors})`, async t => {
+    const topic = await createTopic(t, true)
+    const producer = createProducer(t)
+    await producer.send({ messages: [{ topic, key: Buffer.from('key'), value: Buffer.from('value') }] })
+
+    const consumer = createConsumer(t, { retries: 1, fetchErrorBackoff: 100, ...(recoverFetchErrors ? { recoverFetchErrors } : {}) })
+    const stream = await consumer.consume({ topics: [topic], mode: MessagesStreamModes.EARLIEST })
+
+    // The connections of the stream are refused four times: two fetches of two attempts each
+    let refused = 0
+    mockConnectionPoolGet(stream[kConnections], () => true, null, null, (_original, _broker, callback) => {
+      refused++
+      callback(new NetworkError('Connection refused by the test.'))
+      return refused < 4
+    })
+
+    const fetchErrors: Error[] = []
+    stream.on('fetchError', (error: Error) => {
+      fetchErrors.push(error)
+    })
+
+    if (!recoverFetchErrors) {
+      stream.resume()
+      const [error] = await once(stream, 'error')
+      ok(error instanceof MultipleErrors)
+      strictEqual(error.message, 'fetch failed 2 times.')
+      strictEqual(stream.destroyed, true)
+      strictEqual(fetchErrors.length, 0)
+      return
+    }
+
+    const [message] = await once(stream, 'data')
+    strictEqual(message.value.toString(), 'value')
+    strictEqual(refused, 4)
+    strictEqual(fetchErrors.length, 2)
+    for (const error of fetchErrors) {
+      ok(error instanceof MultipleErrors)
+      ok(findErrorBy(error, 'code', 'PLT_KFK_NETWORK'))
+    }
+    strictEqual(stream.destroyed, false)
+    await stream.close()
+  })
+}

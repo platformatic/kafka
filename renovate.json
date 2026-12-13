@@ -15,9 +15,17 @@
     "**/fixtures/**"
   ],
   "rangeStrategy": "update-lockfile",
+  "minimumReleaseAge": "1 day",
   "prHourlyLimit": 3,
   "prConcurrentLimit": 10,
   "packageRules": [
+    {
+      "description": "Matches pnpm-workspace.yaml minimumReleaseAgeExclude for @platformatic/*",
+      "matchPackageNames": [
+        "@platformatic/*"
+      ],
+      "minimumReleaseAge": null
+    },
     {
       "matchUpdateTypes": [
         "minor",
@@ -36,9 +44,18 @@
       "groupSlug": "all-minor-patch"
     },
     {
-      "matchPackageNames": ["@opentelemetry/**"],
+      "matchPackageNames": [
+        "@opentelemetry/**"
+      ],
       "groupName": "opentelemetry packages",
       "groupSlug": "opentelemetry"
+    },
+    {
+      "description": "typescript-eslint does not support TypeScript 7 yet",
+      "matchPackageNames": [
+        "typescript"
+      ],
+      "allowedVersions": "<7"
     }
   ],
   "lockFileMaintenance": {

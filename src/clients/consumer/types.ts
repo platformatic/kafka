@@ -148,6 +148,7 @@ export type MessagesStreamModeValue = (typeof MessagesStreamModes)[keyof typeof 
 export const MessagesStreamFallbackModes = {
   LATEST: 'latest',
   EARLIEST: 'earliest',
+  DURATION: 'duration',
   FAIL: 'fail'
 } as const
 export const allowedMessagesStreamFallbackModes = Object.values(
@@ -185,11 +186,13 @@ export interface ConsumeBaseOptions<Key, Value, HeaderKey, HeaderValue> {
   autocommit?: boolean | number
   waitForPendingCommitsOnRebalance?: boolean
   keepPositionsOnRebalance?: boolean
+  commitLinger?: number
   minBytes?: number
   maxBytes?: number
   maxBytesPerPartition?: number
   maxWaitTime?: number
   fetchErrorBackoff?: number
+  recoverFetchErrors?: boolean
   isolationLevel?: number
   deserializers?: Partial<Deserializers<Key, Value, HeaderKey, HeaderValue>>
   highWaterMark?: number
@@ -202,6 +205,7 @@ export interface StreamOptions {
   context?: unknown
   mode?: MessagesStreamModeValue
   fallbackMode?: MessagesStreamFallbackModeValue
+  fallbackDuration?: number
   maxFetches?: number
   batch?: boolean | number
   offsets?: TopicWithPartitionAndOffset[]
@@ -230,6 +234,7 @@ export type ConsumerOptions<Key, Value, HeaderKey, HeaderValue> = BaseOptions & 
   context?: unknown
   streamContext?: unknown
   leaveGroupTimeout?: number
+  groupLostRejoinDelay?: number
 } & (GroupOptions | ConsumerGroupOptions) &
   ConsumeBaseOptions<Key, Value, HeaderKey, HeaderValue>
 
@@ -240,6 +245,7 @@ export type FetchOptions<Key, Value, HeaderKey, HeaderValue> = Pick<
   node: number
   topics: FetchRequestTopic[]
   connectionPool?: ConnectionPool
+  rawRecords?: boolean
 }
 
 export interface CommitOptionsPartition extends TopicWithPartitionAndOffset {

@@ -11,12 +11,67 @@ import {
   Reader,
   readRecord,
   readRecordsBatch,
+  readRecordsBatches,
   Writer,
   type CompressionAlgorithmSpecification,
   type Message,
   type MessageRecord
 } from '../../src/index.ts'
 import { clearBufferPool, idlePooledBytes, releaseBuffer } from '../../src/protocol/buffer-pool.ts'
+
+for (const compression of ['none', 'gzip', 'snappy', 'lz4', 'zstd'] as const) {
+  test(`raw batches preserve ${compression} records without decoding`, t => {
+    const algorithm = compressionsAlgorithms[compression]
+    if (!algorithm.available) {
+      t.skip('Compression algorithm is unavailable.')
+      return
+    }
+
+    const writer = createRecordsBatch(
+      [{ topic: 'topic', value: Buffer.from('value'), headers: new Map([[Buffer.from('key'), Buffer.from('header')]]) }],
+      { compression }
+    )
+    const decoded = readRecordsBatch(Reader.from(writer))
+    const decompress = t.mock.method(algorithm, 'decompressSync', () => {
+      throw new Error('Raw records must not be decompressed.')
+    })
+    const reader = Reader.from(Buffer.concat([writer.buffer, writer.buffer]))
+    const batches = readRecordsBatches(reader, true)
+
+    strictEqual(batches.length, 2)
+    strictEqual(reader.remaining, 0)
+    strictEqual(decompress.mock.callCount(), 0)
+    for (const batch of batches) {
+      deepStrictEqual(batch.records, [])
+      strictEqual(batch.recordsCount, 1)
+      ok(Buffer.isBuffer(batch.rawRecords))
+      deepStrictEqual(batch.rawRecords, writer.buffer.subarray(61))
+      const { rawRecords, recordsCount, ...metadata } = batch
+      deepStrictEqual(metadata, { ...decoded, records: [] })
+    }
+    strictEqual('rawRecords' in decoded, false)
+    strictEqual('recordsCount' in decoded, false)
+  })
+}
+
+test('raw batches do not parse malformed records', () => {
+  const writer = createRecordsBatch([{ topic: 'topic', value: Buffer.from('value') }])
+  const buffer = Buffer.from(writer.buffer)
+  buffer.fill(0xff, 61)
+
+  const reader = Reader.from(buffer)
+  const batch = readRecordsBatch(reader, true)
+  deepStrictEqual(batch.records, [])
+  strictEqual(batch.recordsCount, 1)
+  deepStrictEqual(batch.rawRecords, buffer.subarray(61))
+})
+
+test('raw parsing does not affect default decoding', () => {
+  const writer = createRecordsBatch([{ topic: 'topic', value: Buffer.from('value') }])
+  const reader = Reader.from(writer)
+  deepStrictEqual(readRecordsBatch(reader, true).records, [])
+  strictEqual(readRecordsBatch(Reader.from(writer)).records.length, 1)
+})
 
 test('custom messages and their JSON representation can omit timestampType', () => {
   const message: Message = {
@@ -689,6 +744,48 @@ test('readRecordsBatch throws when the records are truncated', () => {
   encoded.writeInt32BE(5, 57)
 
   throws(() => readRecordsBatch(Reader.from(encoded)), { code: 'OUT_OF_BOUNDS' })
+})
+
+function createHeaderOnlyBatch (length: number): Buffer {
+  const messages: MessageRecord[] = [
+    { topic: 'topic', partition: 0, key: Buffer.from('key'), value: Buffer.from('value'), timestamp: 1n }
+  ]
+  const batch = Buffer.from(createRecordsBatch(messages).buffer.subarray(0, 61))
+
+  batch.writeInt32BE(length, 8) // Length
+  batch.writeInt32BE(0, 57) // Records count
+
+  return batch
+}
+
+test('readRecordsBatch throws when the batch is shorter than its header', () => {
+  for (let length = -64; length <= 48; length++) {
+    throws(() => readRecordsBatch(Reader.from(createHeaderOnlyBatch(length))), { code: 'OUT_OF_BOUNDS' }, `length ${length}`)
+  }
+})
+
+test('readRecordsBatch decodes a batch that only has its header', () => {
+  const reader = Reader.from(createHeaderOnlyBatch(49))
+  const batch = readRecordsBatch(reader)
+
+  strictEqual(batch.length, 49)
+  deepStrictEqual(batch.records, [])
+  strictEqual(reader.position, 61)
+})
+
+test('readRecordsBatches throws when a batch is shorter than its header', () => {
+  const messages: MessageRecord[] = [
+    { topic: 'topic', partition: 0, key: Buffer.from('key'), value: Buffer.from('value'), timestamp: 1n }
+  ]
+  const valid = createRecordsBatch(messages).buffer
+
+  for (const length of [0, 48]) {
+    throws(
+      () => readRecordsBatches(Reader.from(Buffer.concat([valid, createHeaderOnlyBatch(length)]))),
+      { code: 'OUT_OF_BOUNDS' },
+      `length ${length}`
+    )
+  }
 })
 
 test('readRecordsBatch throws when the headers count of a record exceeds the remaining data', () => {

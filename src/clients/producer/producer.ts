@@ -27,6 +27,7 @@ import {
   producerTransactionsChannel
 } from '../../diagnostic.ts'
 import {
+  BufferFullError,
   findErrorBy,
   type GenericError,
   NetworkError,
@@ -57,6 +58,7 @@ import {
 import { emitExperimentalApiWarning, NumericMap } from '../../utils.ts'
 import {
   Base,
+  type PartitionLeader,
   kAfterCreate,
   kCheckNotClosed,
   kClosed,
@@ -68,6 +70,7 @@ import {
   kPerformDeduplicated,
   kPerformWithRetry,
   kPrometheus,
+  kUpdateLeaders,
   kValidateOptions
 } from '../base/base.ts'
 import { type ClusterMetadata } from '../base/types.ts'
@@ -212,6 +215,8 @@ interface DestinationSend {
   node: number
   messages: MessageRecord[]
   produced: ProduceResponse[]
+  // Whether the last attempt failed only because the leaders moved, and named the new ones (KIP-951)
+  leadersMoved?: boolean
 }
 
 function messagesBytes (messages: MessageRecord[]): number {
@@ -250,6 +255,10 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   #streams: Set<ProducerStream<Key, Value, HeaderKey, HeaderValue>>
   #linger: number
   #batchMaxBytes: number
+  #maxBufferedMessages: number
+  #maxBufferedBytes: number
+  #bufferedMessages: number
+  #bufferedBytes: number
   #pendingSends: PendingSends | undefined
   #lingerInflight: number
   // For each partition with operations which have not completed, the last of them
@@ -311,6 +320,10 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     this.#partitionTails = new Map()
     this.#orderedSends = options.orderedSends ?? false
     this.#batchMaxBytes = options.batchMaxBytes ?? defaultBatchMaxBytes
+    this.#maxBufferedMessages = options.maxBufferedMessages ?? Number.POSITIVE_INFINITY
+    this.#maxBufferedBytes = options.maxBufferedBytes ?? Number.POSITIVE_INFINITY
+    this.#bufferedMessages = 0
+    this.#bufferedBytes = 0
     this.#lingerInflight = 0
     this[kOptions].transactionalId ??= randomUUID()
 
@@ -1303,6 +1316,40 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       })
     }
 
+    /*
+      The messages accepted and not produced yet are bounded by maxBufferedMessages and maxBufferedBytes, so that a
+      producer which is faster than the brokers fails its sends instead of growing its memory without limit.
+      They are counted until the send completes, which for a send which timed out is when its request is done.
+    */
+    if (this.#maxBufferedMessages !== Number.POSITIVE_INFINITY || this.#maxBufferedBytes !== Number.POSITIVE_INFINITY) {
+      const bytes = messagesBytes(messages)
+
+      if (
+        this.#bufferedMessages + messages.length > this.#maxBufferedMessages ||
+        this.#bufferedBytes + bytes > this.#maxBufferedBytes
+      ) {
+        callback(
+          new BufferFullError('Too many messages are waiting to be produced.', {
+            bufferedMessages: this.#bufferedMessages,
+            bufferedBytes: this.#bufferedBytes
+          })
+        )
+        return
+      }
+
+      this.#bufferedMessages += messages.length
+      this.#bufferedBytes += bytes
+
+      const buffered = callback
+      const release: TimedCallback = (error, result) => {
+        this.#bufferedMessages -= messages.length
+        this.#bufferedBytes -= bytes
+        buffered(error, result)
+      }
+      release[kTimedOut] = timedOutCheckOf(buffered)
+      callback = release
+    }
+
     const topicsArray = Array.from(topics)
 
     if (this.#linger > 0) {
@@ -2094,7 +2141,14 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           return
         }
 
-        this.clearMetadata()
+        // When every failed request named the new leaders, they are in the cached metadata already (KIP-951)
+        const leadersMoved = destinations.every(
+          (destination, i) => typeof apiResults![i] !== 'undefined' || destination.leadersMoved
+        )
+
+        if (!leadersMoved) {
+          this.clearMetadata()
+        }
         this[kMetadata]({ topics, autocreateTopics: sendOptions.autocreateTopics }, (error, metadata) => {
           if (error) {
             callback(error, results)
@@ -2208,6 +2262,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                   this.#acknowledge(destination, error, response as ProduceResponse)
                 }
 
+                destination.leadersMoved = this.#updateProduceLeaders(error, leader)
                 refreshMetadata = NetworkError.isRetryable(error)
                 retryCallback(error, response)
               })
@@ -2275,6 +2330,39 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         return !!findErrorBy(error, 'hasStaleMetadata', true)
       }
     )
+  }
+
+  /*
+    Applies the leaders which a failed Produce response names for the partitions it refused (KIP-951). False when a
+    partition failed for another reason or without a leader, or when the cached metadata does not take every leader.
+  */
+  #updateProduceLeaders (error: Error | null, node: number): boolean {
+    const response: ProduceResponse | undefined = error
+      ? findErrorBy(error, 'code', 'PLT_KFK_RESPONSE')?.response
+      : undefined
+
+    if (!response) {
+      return false
+    }
+
+    const leaders: PartitionLeader[] = []
+
+    for (const { name, partitionResponses } of response.responses ?? []) {
+      for (const { index, errorCode, currentLeader } of partitionResponses) {
+        if (errorCode === 0) {
+          continue
+        }
+
+        // NOT_LEADER_OR_FOLLOWER, from a broker which does not name itself
+        if (errorCode !== 6 || !currentLeader || currentLeader.leaderId === node) {
+          return false
+        }
+
+        leaders.push({ topic: name, partition: index, ...currentLeader })
+      }
+    }
+
+    return this[kUpdateLeaders](leaders, response.nodeEndpoints ?? [])
   }
 
   /*

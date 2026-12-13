@@ -66,6 +66,7 @@ export const consumeOptionsProperties = {
   maxBytesPerPartition: { type: 'number', minimum: 0 },
   maxWaitTime: { type: 'number', minimum: 0 },
   fetchErrorBackoff: { type: 'number', minimum: 0, maximum: 2_147_483_647 },
+  recoverFetchErrors: { type: 'boolean' },
   isolationLevel: { type: 'number', enum: allowedFetchIsolationLevels },
   deserializers: serdeProperties,
   highWaterMark: { type: 'number', minimum: 1 },
@@ -86,6 +87,7 @@ export const consumeOptionsSchema = {
     context: true,
     mode: { type: 'string', enum: allowedMessagesStreamModes },
     fallbackMode: { type: 'string', enum: allowedMessagesStreamFallbackModes },
+    fallbackDuration: { type: 'integer', minimum: 0 },
     maxFetches: { type: 'number', minimum: 0, default: 0 },
     offsets: {
       type: 'array',
@@ -101,6 +103,7 @@ export const consumeOptionsSchema = {
     ...groupOptionsProperties,
     ...consumeOptionsProperties,
     batch: { oneOf: [{ type: 'boolean' }, { type: 'integer', minimum: 1 }] },
+    commitLinger: { type: 'number', minimum: 0, maximum: 2147483647 },
     keepPositionsOnRebalance: { type: 'boolean' },
     waitForPendingCommitsOnRebalance: { type: 'boolean' }
   },
@@ -115,8 +118,10 @@ export const consumerOptionsSchema = {
     context: true,
     streamContext: true,
     leaveGroupTimeout: { type: 'number', minimum: 0 },
+    groupLostRejoinDelay: { type: 'number', minimum: 0, maximum: 2_147_483_647 },
     ...groupOptionsProperties,
     ...consumeOptionsProperties,
+    commitLinger: { type: 'number', minimum: 0, maximum: 2147483647 },
     keepPositionsOnRebalance: { type: 'boolean' },
     waitForPendingCommitsOnRebalance: { type: 'boolean' }
   },
@@ -153,6 +158,7 @@ export const fetchOptionsSchema = {
       }
     },
     connectionPool: { type: 'object' },
+    rawRecords: { type: 'boolean' },
     ...groupOptionsProperties,
     ...consumeOptionsProperties
   },

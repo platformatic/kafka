@@ -46,6 +46,8 @@ export const producerOptionsSchema = {
     ...produceOptionsProperties,
     linger: { type: 'number', minimum: 0 },
     batchMaxBytes: { type: 'integer', minimum: 1 },
+    maxBufferedMessages: { type: 'integer', minimum: 1 },
+    maxBufferedBytes: { type: 'integer', minimum: 1 },
     orderedSends: { type: 'boolean' },
     serializers: serdeProperties,
     beforeSerialization: { function: true },

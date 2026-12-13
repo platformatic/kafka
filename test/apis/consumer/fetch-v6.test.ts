@@ -327,8 +327,8 @@ test('parseResponse correctly processes a successful simple response', () => {
             // Empty records (no records to return)
               .appendBytes(Buffer.alloc(0), false) // Empty records
           }, false, false)
-      }
-      , false, false)
+      },
+      false, false)
 
   const response = parseResponse(1, 1, 6, Reader.from(writer))
 
@@ -405,8 +405,8 @@ test('parseResponse handles partition-level error code', () => {
             // Empty records (no records with error)
               .appendBytes(Buffer.alloc(0), false) // Empty records
           }, false, false)
-      }
-      , false, false)
+      },
+      false, false)
 
   // Verify that parsing throws ResponseError
   throws(
@@ -508,8 +508,8 @@ test('parseResponse handles multiple topics and partitions', () => {
             // Empty records
               .appendBytes(Buffer.alloc(0), false) // Empty records
           }, false, false)
-      }
-      , false, false)
+      },
+      false, false)
 
   const response = parseResponse(1, 1, 6, Reader.from(writer))
 
@@ -630,8 +630,8 @@ test('parseResponse handles aborted transactions', () => {
             // Add empty records batch
               .appendBytes(partition.recordsBatch.buffer, false)
           }, false, false)
-      }
-      , false, false)
+      },
+      false, false)
 
   const response = parseResponse(1, 1, 6, Reader.from(writer))
 
@@ -699,8 +699,8 @@ test('parseResponse parses record data', () => {
               // Add records batch
               .appendBytes(partition.recordsBatch.buffer, false)
           }, false, false)
-      }
-      , false, false)
+      },
+      false, false)
 
   const response = parseResponse(1, 1, 6, Reader.from(writer))
 
@@ -777,8 +777,8 @@ test('parseResponse handles truncated records', () => {
               // Add records batch
               .appendBytes(partition.recordsBatch.buffer, false)
           }, false, false)
-      }
-      , false, false)
+      },
+      false, false)
 
   const response = parseResponse(1, 1, 6, Reader.from(writer))
 

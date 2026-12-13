@@ -2,6 +2,7 @@ import { deepStrictEqual, ok, strictEqual } from 'assert'
 import { test } from 'node:test'
 import {
   AuthenticationError,
+  BufferFullError,
   ERROR_PREFIX,
   GenericError,
   MultipleErrors,
@@ -302,6 +303,15 @@ test('UnsupportedError', () => {
   deepStrictEqual(error.message, 'unsupported feature')
   deepStrictEqual(error.code, 'PLT_KFK_UNSUPPORTED')
   deepStrictEqual(error.feature, 'transactions')
+  ok(GenericError.isGenericError(error))
+})
+
+test('BufferFullError', () => {
+  const error = new BufferFullError('too many messages', { bufferedMessages: 10 })
+  deepStrictEqual(error.message, 'too many messages')
+  deepStrictEqual(error.code, 'PLT_KFK_BUFFER_FULL')
+  deepStrictEqual(error.bufferedMessages, 10)
+  deepStrictEqual(error.canRetry, true)
   ok(GenericError.isGenericError(error))
 })
 

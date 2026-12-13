@@ -1,11 +1,37 @@
 // This file uses internal APIs to check the general low-level API developer experience.
 
-import { deepStrictEqual } from 'assert'
+import { deepStrictEqual, strictEqual } from 'assert'
 import test from 'node:test'
+import { createAPI } from '../../src/apis/definitions.ts'
 // Technically V4 is the latest version, but we use V3 in the tests so that it is also compatible with older brokers (2.4.0+)
-import { api } from '../../src/apis/metadata/api-versions-v3.ts'
+import { api, createRequest, parseResponse } from '../../src/apis/metadata/api-versions-v3.ts'
 import { Connection } from '../../src/index.ts'
 import { kafkaBootstrapServers } from '../helpers.ts'
+
+test('API invocation contexts survive concurrent requests on the same connection', async t => {
+  const connection = new Connection('clientId')
+  t.after(() => connection.close())
+  const [host, port] = kafkaBootstrapServers[0].split(':')
+  await connection.connect(host, Number(port))
+  const contextual = createAPI(
+    api.key, api.version, createRequest,
+    (correlationId, key, version, reader, context) => {
+      parseResponse(correlationId, key, version, reader)
+      return context
+    },
+    true, false
+  )
+  const firstContext = { rawRecords: true }
+  const secondContext = { rawRecords: false }
+  const [first, second, normal] = await Promise.all([
+    contextual.async.call(firstContext, connection, 'test-client', '1.0.0'),
+    contextual.async.call(secondContext, connection, 'test-client', '1.0.0'),
+    contextual.async.call(undefined, connection, 'test-client', '1.0.0')
+  ])
+  strictEqual(first, firstContext)
+  strictEqual(second, secondContext)
+  strictEqual(normal, undefined)
+})
 
 test('any API should work in promise mode or callback mode', async t => {
   const connection = new Connection('clientId')

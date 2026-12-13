@@ -1226,6 +1226,10 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                 }
               }
 
+              if (options.rawRecords === true) {
+                api = api!.bind({ rawRecords: true })
+              }
+
               api!(
                 connection!,
                 options.maxWaitTime ?? this[kOptions].maxWaitTime!,

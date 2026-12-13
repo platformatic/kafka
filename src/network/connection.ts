@@ -129,6 +129,7 @@ export interface ConnectionOptions {
 }
 
 export interface Request {
+  context?: unknown
   correlationId: number
   apiKey: number
   apiVersion: number
@@ -593,7 +594,8 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
     responseParser: ResponseParser<ReturnType>,
     hasRequestHeaderTaggedFields: boolean,
     hasResponseHeaderTaggedFields: boolean,
-    callback: Callback<ReturnType>
+    callback: Callback<ReturnType>,
+    context?: unknown
   ) {
     if (
       (this.#status === ConnectionStatuses.REAUTHENTICATING ||
@@ -615,7 +617,8 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
               responseParser,
               hasRequestHeaderTaggedFields,
               hasResponseHeaderTaggedFields,
-              callback
+              callback,
+              context
             )
           }
         })
@@ -681,6 +684,7 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
             writer.appendFrom(payload).prependLength()
 
             const request: PendingRequest = {
+              context,
               runInAsyncScope: resource.runInAsyncScope.bind(resource),
               correlationId,
               apiKey,
@@ -1250,7 +1254,8 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
         correlationId,
         apiKey,
         apiVersion,
-        new Reader(this.#responseReader.buffer.subarray(this.#responseReader.position, this.#nextMessage + INT32_SIZE))
+        new Reader(this.#responseReader.buffer.subarray(this.#responseReader.position, this.#nextMessage + INT32_SIZE)),
+        request.context
       )
     } catch (error) {
       responseError = error

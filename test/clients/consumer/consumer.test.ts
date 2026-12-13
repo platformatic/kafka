@@ -1730,6 +1730,64 @@ test('consume should handle errors from joinGroup', async t => {
   }
 })
 
+for (const groupProtocol of ['classic', 'consumer'] as const) {
+  test(
+    `consume should untrack its topics and stop heartbeats when its join fails (${groupProtocol})`,
+    groupProtocol === 'consumer' ? skipConsumerGroupProtocol : {},
+    async t => {
+      const consumer = createConsumer(t, { groupProtocol })
+      const topic = await createTopic(t, true)
+      const first = await consumer.consume({ topics: [topic] })
+      await first.close()
+
+      const joinApi = groupProtocol === 'consumer' ? 'ConsumerGroupHeartbeat' : 'JoinGroup'
+      let failing = true
+      let joins = 0
+      consumer[kOptions].retries = 0
+      mockMethod(
+        consumer,
+        kGetApi,
+        () => true,
+        null,
+        null,
+        (original, name, callback) => {
+          if (name === joinApi) {
+            joins++
+            if (failing) {
+              callback(new ProtocolError('COORDINATOR_NOT_AVAILABLE'))
+              return true
+            }
+          }
+
+          original(name, callback)
+          return true
+        }
+      )
+
+      await rejects(consumer.consume({ topics: [topic] }))
+      strictEqual(consumer.isActive(), false)
+      deepStrictEqual(consumer.topics.current, [])
+
+      if (groupProtocol === 'consumer') {
+        // Older coordinators can fence an epoch-0 rejoin, so only classic checks recovery below.
+        // A failed consumer-protocol join must not keep retrying in the background.
+        const joinsAfterFailure = joins
+        await sleep(1200)
+        strictEqual(joins, joinsAfterFailure)
+        strictEqual(consumer.isActive(), false)
+        return
+      }
+
+      failing = false
+      const joinsBefore = joins
+      const stream = await consumer.consume({ topics: [topic] })
+      ok(joins > joinsBefore)
+      strictEqual(consumer.isActive(), true)
+      await stream.close()
+    }
+  )
+}
+
 test('consume should integrate with custom deserializers', async t => {
   // Define custom string deserializers
   const stringDeserializers = {

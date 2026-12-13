@@ -2321,6 +2321,11 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       if (this.#useConsumerGroupProtocol) {
         this.#joinGroupConsumerProtocol(options as Required<GroupOptions>, error => {
           if (error) {
+            // A failed consume must not recover its subscription through a scheduled heartbeat.
+            this.#cancelHeartbeat()
+            this.#resetHeartbeatStall()
+            this.#memberEpoch = 0
+            this.topics.untrackAll(...options.topics)
             callback(error)
             return
           }
@@ -2332,6 +2337,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       // Classic consumer protocol join
       this.joinGroup(options, error => {
         if (error) {
+          this.topics.untrackAll(...options.topics)
           callback(error)
           return
         }

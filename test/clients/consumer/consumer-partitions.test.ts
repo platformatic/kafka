@@ -38,6 +38,11 @@ for (const protocol of ['roundrobin', COOPERATIVE_STICKY_ASSIGNOR]) {
       deepStrictEqual(consumer.assignments, [{ topic, partitions: [0, 1] }])
 
       await admin.createPartitions({ topics: [{ name: topic, count: 4 }] })
+      // Wait for the producer's broker to observe the expansion before selecting partitions.
+      await waitFor(async () => {
+        const metadata = await producer.metadata({ topics: [topic], forceUpdate: true })
+        strictEqual(metadata.topics.get(topic)!.partitionsCount, 4)
+      })
       await producer.send({
         messages: [2, 3].map(partition => ({ topic, partition, value: Buffer.from(`partition-${partition}`) }))
       })
@@ -52,7 +57,10 @@ for (const protocol of ['roundrobin', COOPERATIVE_STICKY_ASSIGNOR]) {
 
       // A second expansion must be compared with the most recent group assignment.
       await admin.createPartitions({ topics: [{ name: topic, count: 6 }] })
-      producer.clearMetadata()
+      await waitFor(async () => {
+        const metadata = await producer.metadata({ topics: [topic], forceUpdate: true })
+        strictEqual(metadata.topics.get(topic)!.partitionsCount, 6)
+      })
       await producer.send({
         messages: [4, 5].map(partition => ({ topic, partition, value: Buffer.from(`partition-${partition}`) }))
       })

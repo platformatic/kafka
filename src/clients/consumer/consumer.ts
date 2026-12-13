@@ -2595,7 +2595,8 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     options: Required<GroupOptions>,
     callback: CallbackWithPromise<string>,
     attempt: number,
-    attemptErrors: Error[]
+    attemptErrors: Error[],
+    deadline: number = performance.now() + options.rebalanceTimeout
   ): void {
     if (!this.#membershipActive) {
       callback(null)
@@ -2606,7 +2607,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
     this.#createJoinGroupProtocols(options, (error, protocols) => {
       if (error) {
-        this.#retryJoinGroup(options, callback, attempt, attemptErrors, error)
+        this.#retryJoinGroup(options, callback, attempt, attemptErrors, error, deadline)
         return
       }
 
@@ -2640,7 +2641,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           }
 
           if (error) {
-            this.#retryJoinGroup(options, callback, attempt, attemptErrors, error)
+            this.#retryJoinGroup(options, callback, attempt, attemptErrors, error, deadline)
             return
           }
 
@@ -2666,7 +2667,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
             }
 
             if (error) {
-              this.#retryJoinGroup(options, callback, attempt, attemptErrors, error, 'syncGroup')
+              this.#retryJoinGroup(options, callback, attempt, attemptErrors, error, deadline, 'syncGroup')
               return
             }
 
@@ -2683,28 +2684,41 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     attempt: number,
     attemptErrors: Error[],
     error: Error,
+    deadline: number,
     operation: ConsumerGroupLostPayload['operation'] = 'joinGroup'
   ): void {
     const retries = this[kOptions].retries! as number
     const memberId = this.memberId
     const rejoinError = this.#getRejoinError(error)
+    const loadingError =
+      !findErrorBy(error, 'canRetry', false) &&
+      findErrorBy<ProtocolError>(error, 'apiId', 'COORDINATOR_LOAD_IN_PROGRESS')
 
     // MEMBER_ID_REQUIRED is the normal first-join handshake. The broker assigns a member ID and
     // expects the JoinGroup request to be sent again; this progress must not consume a retry.
     if (rejoinError?.apiId === 'MEMBER_ID_REQUIRED' && this.memberId !== memberId) {
-      this.#performJoinGroupAttempt(options, callback, attempt, attemptErrors)
+      this.#performJoinGroupAttempt(options, callback, attempt, attemptErrors, deadline)
       return
     }
 
-    attemptErrors.push(error)
+    // Coordinator loading is bounded by the rebalance window, not the generic retry budget.
+    // Retain only the latest loading error so a long recovery does not accumulate errors.
+    if (!loadingError) {
+      attemptErrors.push(error)
+    }
 
-    if (!rejoinError) {
+    if (!rejoinError && !loadingError) {
       this.#reportGroupLost(error, operation)
       callback(error)
       return
     }
 
-    if (attempt >= retries) {
+    const remaining = deadline - performance.now()
+    if (loadingError ? remaining <= 0 : attempt >= retries) {
+      if (loadingError) {
+        attemptErrors.push(error)
+      }
+
       const terminalError =
         attempt > 0 ? new MultipleErrors(`joinGroup failed ${attempt + 1} times.`, attemptErrors) : error
       this.#reportGroupLost(terminalError, operation)
@@ -2716,6 +2730,9 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     if (typeof delay === 'function') {
       delay = delay(this, 'joinGroup', attempt + 1, retries, error)
     }
+    if (loadingError) {
+      delay = Math.min(delay!, remaining)
+    }
 
     function onClose () {
       clearTimeout(timeout)
@@ -2725,7 +2742,13 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
     const timeout = setTimeout(() => {
       this.removeListener('client:close', onClose)
-      this.#performJoinGroupAttempt(options, callback, attempt + 1, attemptErrors)
+      if (loadingError && performance.now() >= deadline) {
+        this.#reportGroupLost(error, operation)
+        callback(error)
+        return
+      }
+
+      this.#performJoinGroupAttempt(options, callback, loadingError ? attempt : attempt + 1, attemptErrors, deadline)
     }, delay)
 
     this.once('client:close', onClose)
@@ -3153,7 +3176,11 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       },
       0,
       [],
-      () => this[kClosed]
+      // Join retries own the loading deadline; generic request retries must not overrun it.
+      error =>
+        this[kClosed] ||
+        ((operationId === 'joinGroup' || operationId === 'syncGroup') &&
+          !!findErrorBy(error, 'apiId', 'COORDINATOR_LOAD_IN_PROGRESS'))
     )
   }
 

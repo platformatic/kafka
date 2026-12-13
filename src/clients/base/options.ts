@@ -84,7 +84,8 @@ export const baseOptionsSchema = {
     maxAbsentKnownBrokers: { type: 'number', minimum: 0 },
     autocreateTopics: { type: 'boolean' },
     strict: { type: 'boolean' },
-    metrics: { type: 'object', additionalProperties: true }
+    metrics: { type: 'object', additionalProperties: true },
+    maxResponseBytes: { type: 'number', minimum: 1 }
   },
   required: ['clientId', 'bootstrapBrokers'],
   additionalProperties: true

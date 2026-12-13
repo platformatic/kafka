@@ -364,6 +364,27 @@ const producer = new Producer({
 })
 ```
 
+### SCRAM iteration limits
+
+The built-in `SCRAM-SHA-256` and `SCRAM-SHA-512` authenticators accept broker-requested iteration counts
+from **4,096 to 16,384**, inclusive. The broker supplies the count during authentication; it is not a
+client configuration option. The upper limit bounds the PBKDF2 key-derivation work requested by a broker.
+
+An iteration count outside this range, or a malformed count (for example, an empty, non-numeric,
+fractional, or partially numeric value), fails authentication with an `AuthenticationError` whose code
+is `PLT_KFK_AUTHENTICATION`. Validation happens before PBKDF2 key derivation. For example, a count of
+16,385 with `SCRAM-SHA-256` produces:
+
+```text
+Algorithm SHA-256 allows at most 16384 iterations, while 16385 were requested.
+```
+
+These limits apply to all clients using the built-in SCRAM authenticators, including reauthentication,
+regardless of the `strict` option. They cannot be raised through `SASLOptions`. Deployments with SCRAM
+credentials configured above 16,384 iterations must update those credentials on the broker to use a
+count in the supported range before connecting with this client. Changing the client password alone
+does not change the broker's iteration count.
+
 ### `SASLOptions`
 
 | Property                | Type                                                                   | Default | Description                                                                                                   |

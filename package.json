@@ -106,7 +106,7 @@
     "kafkajs": "^2.2.4",
     "kerberos": "^7.0.0",
     "lz4-napi": "^2.10.0",
-    "neostandard": "^0.13.0",
+    "neostandard": "^0.14.0",
     "parse5": "^8.0.1",
     "prettier": "^3.9.9",
     "prettier-plugin-space-before-function-paren": "^0.1.0",

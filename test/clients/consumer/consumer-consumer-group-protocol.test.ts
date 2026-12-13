@@ -71,6 +71,27 @@ async function produceTestMessages ({
 
 const skipConsumerGroupProtocol = { skip: isKafka(['7.5.0', '7.6.0', '7.7.0', '7.8.0', '7.9.0']) }
 
+for (const groupInstanceId of [undefined, randomUUID()]) {
+  test(
+    `consumer.memberEpoch exposes the current epoch for ${groupInstanceId ? 'static' : 'dynamic'} members`,
+    skipConsumerGroupProtocol,
+    async t => {
+      const topic = await createTopic(t, true)
+      const consumer = createConsumer(t, { groupProtocol: 'consumer', groupInstanceId, autocommit: false })
+      strictEqual(consumer.memberEpoch, 0)
+      strictEqual(Reflect.set(consumer, 'memberEpoch', 42), false)
+      strictEqual(consumer.memberEpoch, 0)
+
+      const stream = await consumer.consume({ topics: [topic] })
+      t.after(() => stream.close())
+      ok(consumer.memberEpoch > 0)
+
+      await consumer.close(true)
+      strictEqual(consumer.memberEpoch, groupInstanceId ? -2 : -1)
+    }
+  )
+}
+
 test('consumer should consume messages with new consumer protocol', skipConsumerGroupProtocol, async t => {
   const topic = await createTopic(t, true, 3)
   await produceTestMessages({
@@ -293,6 +314,7 @@ test('consumer should handle fenced member epoch error', skipConsumerGroupProtoc
   const [{ error }] = await heartbeatError
   strictEqual(error.response.errorCode, 110)
   strictEqual(consumer.isActive(), false)
+  strictEqual(consumer.memberEpoch, 0)
   await stream.close()
 })
 

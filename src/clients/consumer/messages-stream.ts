@@ -144,7 +144,6 @@ export class MessagesStream<
   #paused: boolean
   #refreshOffsetsInflight: boolean
   #refreshOffsetsPending: boolean
-  #refreshOffsetsDestroyOnError: boolean
   #offsetsEpoch: number
   #fetches: number
   #maxFetches: number
@@ -282,7 +281,6 @@ export class MessagesStream<
     this.#paused = false
     this.#refreshOffsetsInflight = false
     this.#refreshOffsetsPending = false
-    this.#refreshOffsetsDestroyOnError = false
     this.#offsetsEpoch = 0
     this.#fetches = 0
     this.#maxFetches = maxFetches ?? 0
@@ -2126,7 +2124,7 @@ export class MessagesStream<
     )
   }
 
-  #scheduleRefreshOffsetsAndFetch (destroyOnError = true) {
+  #scheduleRefreshOffsetsAndFetch () {
     // The epoch is bumped right below, so revocations need no separate invalidation here.
     this.#forgetRevokedPartitions()
 
@@ -2134,7 +2132,6 @@ export class MessagesStream<
     this.#offsetsEpoch++
     this.#pendingDeserializations = 0
     this.#backoffFetchPending = false
-    this.#refreshOffsetsDestroyOnError ||= destroyOnError
 
     /* c8 ignore next 4 - Hard to test */
     if (this.#refreshOffsetsInflight) {
@@ -2145,24 +2142,19 @@ export class MessagesStream<
     this.#refreshOffsetsInflight = true
 
     this.#refreshOffsets(error => {
-      const shouldDestroyOnError = this.#refreshOffsetsDestroyOnError
       const wasPending = this.#refreshOffsetsPending
       this.#refreshOffsetsInflight = false
-      this.#refreshOffsetsDestroyOnError = false
       this.#refreshOffsetsPending = false
 
-      /* c8 ignore next 9 - Hard to test */
       if (error) {
-        if (shouldDestroyOnError) {
-          this.destroy(error)
-        }
-
+        // A failed refresh leaves gained partitions without a position, so fetching cannot safely resume.
+        this.destroy(error)
         return
       }
 
       // A new one was scheduled while the previous one was inflight, we need to run it immediately
       if (wasPending) {
-        this.#scheduleRefreshOffsetsAndFetch(shouldDestroyOnError)
+        this.#scheduleRefreshOffsetsAndFetch()
         return
       }
 
@@ -2194,7 +2186,7 @@ export class MessagesStream<
   }
 
   [kRefreshOffsetsAndFetch] () {
-    this.#scheduleRefreshOffsetsAndFetch(false)
+    this.#scheduleRefreshOffsetsAndFetch()
   }
 
   // When a partition is revoked, the position this stream reached on it is no longer meaningful:

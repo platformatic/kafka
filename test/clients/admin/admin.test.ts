@@ -8760,25 +8760,25 @@ for (const testCase of aclTestCases) {
       }
     }
 
-    await scheduler.wait(1000)
-
-    const describeResult = await admin.describeAcls(describeOptions)
-
-    deepStrictEqual(describeResult, [
-      {
-        resourceType: testCase.resourceType,
-        resourceName: testCase.resourceName,
-        resourcePatternType: testCase.resourcePatternType,
-        acls: [
-          {
-            principal: testCase.principal,
-            host: testCase.host,
-            operation: testCase.operation,
-            permissionType: testCase.permissionType
-          }
-        ]
-      }
-    ])
+    // ACL changes propagate asynchronously from the controller to the brokers.
+    await waitFor(async () => {
+      const describeResult = await admin.describeAcls(describeOptions)
+      deepStrictEqual(describeResult, [
+        {
+          resourceType: testCase.resourceType,
+          resourceName: testCase.resourceName,
+          resourcePatternType: testCase.resourcePatternType,
+          acls: [
+            {
+              principal: testCase.principal,
+              host: testCase.host,
+              operation: testCase.operation,
+              permissionType: testCase.permissionType
+            }
+          ]
+        }
+      ])
+    }, { interval: 100, timeout: 10_000 })
 
     const deleteOptions = {
       filters: [testCase]
@@ -8788,10 +8788,10 @@ for (const testCase of aclTestCases) {
 
     deepStrictEqual(deleteResult, [testCase])
 
-    await scheduler.wait(1000)
-
-    const verifyResult = await admin.describeAcls(describeOptions)
-    deepStrictEqual(verifyResult, [])
+    await waitFor(async () => {
+      const verifyResult = await admin.describeAcls(describeOptions)
+      deepStrictEqual(verifyResult, [])
+    }, { interval: 100, timeout: 10_000 })
   })
 }
 

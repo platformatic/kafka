@@ -46,7 +46,7 @@ test('webpack-bundled Admin can list topics while the original codecs are on dis
   const server = createServer(socket => {
     let pending: Buffer = Buffer.alloc(0)
     socket.on('data', chunk => {
-      pending = Buffer.concat([pending, chunk])
+      pending = Buffer.concat([pending, typeof chunk === 'string' ? Buffer.from(chunk) : chunk])
       while (pending.length >= 4 && pending.length >= 4 + pending.readInt32BE(0)) {
         const frameLength = 4 + pending.readInt32BE(0)
         const apiKey = pending.readInt16BE(4)

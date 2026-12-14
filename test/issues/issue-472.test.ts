@@ -9,7 +9,7 @@ import { createConsumer, createProducer, createTopic, kafkaSingleBootstrapServer
 function readFrames (socket: Socket, handle: (frame: Buffer) => void): void {
   let pending: Buffer = Buffer.alloc(0)
   socket.on('data', chunk => {
-    pending = Buffer.concat([pending, chunk])
+    pending = Buffer.concat([pending, typeof chunk === 'string' ? Buffer.from(chunk) : chunk])
     while (pending.length >= 4) {
       const size = 4 + pending.readInt32BE()
       if (pending.length < size) {

@@ -2498,7 +2498,8 @@ test('should report correct isConnected status', async t => {
   const stream = await consumer.consume({
     topics: [topic],
     mode: MessagesStreamModes.EARLIEST,
-    maxWaitTime: 1000
+    maxWaitTime: 1000,
+    autocommit: false
   })
 
   await once(stream, 'data')
@@ -2524,29 +2525,28 @@ test('should automatically reconnect and resume operations when retries=true', a
   // Create a sample server that forwards data to the Kafka broker
   const broker = parseBroker(kafkaSingleBootstrapServers[0])
 
-  let server: Socket
+  const upstreams = new Set<Socket>()
   const proxy = createServer(client => {
-    server = connect(broker.port, broker.host, () => {
+    const server = connect(broker.port, broker.host, () => {
       client.pipe(server)
       server.pipe(client)
     })
 
+    upstreams.add(server)
+    server.once('close', () => upstreams.delete(server))
     client.on('error', () => server.end())
     server.on('error', () => client.end())
   }).listen(0)
-  t.after(() => {
-    proxy.close()
-    server.end()
-  })
 
-  // Produce data every 100ms
+  function disconnect () {
+    proxy.close()
+    for (const server of upstreams) {
+      server.end()
+    }
+  }
+  t.after(disconnect)
+
   const producer = createProducer(t, { bootstrapBrokers: kafkaSingleBootstrapServers })
-  const interval = setInterval(async () => {
-    producer.send({
-      messages: [{ topic, key: randomUUID(), value: randomUUID() }],
-      acks: ProduceAcks.NO_RESPONSE
-    })
-  }, 100)
   const port = (proxy.address() as AddressInfo).port
 
   // Create the consumer to the proxy
@@ -2566,25 +2566,41 @@ test('should automatically reconnect and resume operations when retries=true', a
     messages.push(message)
 
     if (message.value === 'end') {
-      clearInterval(interval)
       endPromise.resolve()
       stream.removeAllListeners('data')
     }
   })
 
-  // Close the proxy, simulating a network failure
-  proxy.close()
-  server!.end()
-  await disconnectPromise.promise
+  // Keep producing during the outage, but never leave a send running after the test.
+  const stop = new AbortController()
+  const signal = AbortSignal.any([stop.signal, t.signal])
+  async function produce () {
+    while (!signal.aborted) {
+      await producer.send({
+        messages: [{ topic, key: randomUUID(), value: randomUUID() }],
+        acks: ProduceAcks.NO_RESPONSE
+      })
+      await sleep(100)
+    }
+  }
 
-  // Wait a bit for the consumer to attempt reconnection, then reopen the proxy
-  await sleep(1000)
-  consumer.on('client:broker:connect', reconnectionPromise.resolve)
-  proxy.listen(port)
-  await reconnectionPromise.promise
+  const production = produce()
+  try {
+    disconnect()
+    await Promise.race([disconnectPromise.promise, production])
+
+    // Let the consumer attempt reconnection before reopening the proxy.
+    await sleep(1000)
+    consumer.once('client:broker:connect', reconnectionPromise.resolve)
+    proxy.listen(port)
+    await Promise.race([reconnectionPromise.promise, production])
+  } finally {
+    stop.abort()
+    await production
+  }
 
   // End the production and wait for all messages to be consumed
-  producer.send({ messages: [{ topic, key: randomUUID(), value: 'end' }], acks: ProduceAcks.NO_RESPONSE })
+  await producer.send({ messages: [{ topic, key: randomUUID(), value: 'end' }], acks: ProduceAcks.NO_RESPONSE })
   await endPromise.promise
 
   // Verify that no messages were lost

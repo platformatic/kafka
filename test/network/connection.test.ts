@@ -1,7 +1,14 @@
 import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert'
 import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
-import { type AddressInfo, createConnection, createServer as createNetworkServer, type Server, Socket } from 'node:net'
+import {
+  type AddressInfo,
+  createConnection,
+  createServer as createNetworkServer,
+  type Server,
+  type SetKeepAliveOptions,
+  Socket
+} from 'node:net'
 import { Duplex, Readable } from 'node:stream'
 import test, { before, type TestContext } from 'node:test'
 import { scheduler } from 'node:timers/promises'
@@ -394,7 +401,12 @@ test('Connection.connect should pass keep-alive interval and count', async t => 
 
   // Stands in for Node.js 24.19+ and 26.4+ so the test runs on every supported version
   const original = Socket.prototype.setKeepAlive
-  Socket.prototype.setKeepAlive = function (enable?: boolean, initialDelay?: number, interval?: number, count?: number) {
+  Socket.prototype.setKeepAlive = function (
+    enable?: boolean | SetKeepAliveOptions,
+    initialDelay?: number,
+    interval?: number,
+    count?: number
+  ) {
     calls.push([enable, initialDelay, interval, count])
     return this
   }
@@ -412,7 +424,7 @@ test('Connection.connect should pass keep-alive interval and count', async t => 
 
 test('Connection should reject keep-alive interval and count on Node.js versions without them', t => {
   const original = Socket.prototype.setKeepAlive
-  Socket.prototype.setKeepAlive = function (_enable?: boolean, _initialDelay?: number) {
+  Socket.prototype.setKeepAlive = function (_enable?: boolean | SetKeepAliveOptions, _initialDelay?: number) {
     return this
   }
   t.after(() => {
@@ -795,7 +807,8 @@ async function openDuplex (port: number): Promise<Duplex> {
 // Answers every request with an empty response carrying its correlation id
 function echoCorrelationId (server: Server): void {
   server.on('connection', socket => {
-    socket.on('data', chunk => {
+    socket.on('data', data => {
+      const chunk = typeof data === 'string' ? Buffer.from(data) : data
       const response = Buffer.alloc(8)
       response.writeInt32BE(4, 0)
       response.writeInt32BE(chunk.readInt32BE(8), 4)
@@ -985,7 +998,8 @@ test('Connection should keep a socketFactory stream open after it reads', { time
   // The response arrives after 400ms. Without the refresh on read, the timer armed by the write would fire at 500ms
   const { server, port } = await createServer(t)
   server.on('connection', socket => {
-    socket.on('data', chunk => {
+    socket.on('data', data => {
+      const chunk = typeof data === 'string' ? Buffer.from(data) : data
       setTimeout(() => {
         const response = Buffer.alloc(8)
         response.writeInt32BE(4, 0)
@@ -1479,7 +1493,9 @@ test('Connection.send should enqueue request and process response', async t => {
   // Create a mock server that responds to requests
   server.on('connection', socket => {
     // Handle data coming from client
-    socket.on('data', data => {
+    socket.on('data', chunk => {
+      const data = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
+
       // Read the correlation ID from the request
       const correlationId = data.readInt32BE(4 + 2 + 2) // Skip size, apiKey, apiVersion
       deepStrictEqual(data.readUInt8(data.length - 3), 0) // Check tagged fields
@@ -2601,7 +2617,9 @@ test('Connection should discard partial responses of a previous socket when reco
         socket.write(Buffer.from([0x00, 0x00, 0x00, 0x08, 0x00, 0x00]))
       })
     } else {
-      socket.on('data', data => respondToRequests(socket, data))
+      socket.on('data', data => {
+        respondToRequests(socket, typeof data === 'string' ? Buffer.from(data) : data)
+      })
     }
   })
 
@@ -2624,7 +2642,8 @@ test('Connection should not complete requests of a previous socket again when re
   let respond = false
   server.on('connection', socket => {
     socket.on('error', () => {})
-    socket.on('data', data => {
+    socket.on('data', chunk => {
+      const data = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
       if (respond) {
         respondToRequests(socket, data)
       }
@@ -2723,7 +2742,9 @@ test('Connection should handle response parsing errors', async t => {
 
   // Mock server that sends valid response
   server.on('connection', socket => {
-    socket.on('data', data => {
+    socket.on('data', chunk => {
+      const data = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
+
       // Read the correlation ID from the request
       const correlationId = data.readInt32BE(4 + 2 + 2) // Skip size, apiKey, apiVersion
 
@@ -2781,7 +2802,9 @@ test('Connection should handle response with tagged fields', async t => {
 
   // Mock server that sends response with tagged fields
   server.on('connection', socket => {
-    socket.on('data', data => {
+    socket.on('data', chunk => {
+      const data = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
+
       // Read the correlation ID from the request
       const correlationId = data.readInt32BE(4 + 2 + 2) // Skip size, apiKey, apiVersion
 

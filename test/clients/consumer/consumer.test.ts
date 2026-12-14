@@ -2907,7 +2907,13 @@ test('consume should not wait for the retry delay when the broker names the new 
   ])
 
   const started = Date.now()
-  const stream = await consumer.consume({ topics: [topic], mode: MessagesStreamModes.EARLIEST, maxWaitTime: 500 })
+  // The simulated leader epoch is only valid for the fetch, not for a real offset commit.
+  const stream = await consumer.consume({
+    topics: [topic],
+    mode: MessagesStreamModes.EARLIEST,
+    maxWaitTime: 500,
+    autocommit: false
+  })
   const keys: string[] = []
   const { promise, resolve } = Promise.withResolvers<void>()
 
@@ -6687,7 +6693,7 @@ for (const cooperative of [false, true]) {
 
     await second.topics.trackAll(topic)
     const join = second.joinGroup()
-    await waitFor(() => strictEqual(first[kRevokingPartitions]?.size, cooperative ? 1 : 2))
+    await waitFor(() => strictEqual(first[kRevokingPartitions]?.size, cooperative ? 1 : 2), { timeout: 10_000 })
     const generation = first.generationId
     if (cooperative) {
       // Hold the commit beyond the 6s session timeout, but within the rebalance deadline.

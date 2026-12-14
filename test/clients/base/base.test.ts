@@ -716,9 +716,9 @@ test('metadata should only fetch missing topics if requested to', async t => {
     metadataMaxAge: 2000 // 2 second
   })
 
-  // Create two unique test topics
-  const testTopic1 = `test-topic-${randomUUID()}`
-  const testTopic2 = `test-topic-${randomUUID()}`
+  // Keep topic creation outside the cache lifetime being measured.
+  const testTopic1 = await createTopic(t, true)
+  const testTopic2 = await createTopic(t, true)
 
   // First metadata request should fetch from broker
   const metadata1 = await client.metadata({
@@ -736,6 +736,9 @@ test('metadata should only fetch missing topics if requested to', async t => {
 
   // The timestamps should be the same if cache was used
   strictEqual(metadata2.lastUpdate, lastUpdate1)
+
+  // Make the two updates distinguishable even on a fast broker.
+  await sleep(1)
 
   // Third request for a different topic should fetch from broker
   const metadata3 = await client.metadata({
@@ -774,8 +777,7 @@ test('metadata should support force update option', async t => {
     metadataMaxAge: 60000 // 1 minute
   })
 
-  // Create a unique test topic
-  const testTopic = `test-topic-${randomUUID()}`
+  const testTopic = await createTopic(t, true)
 
   // First metadata request
   const metadata1 = await client.metadata({

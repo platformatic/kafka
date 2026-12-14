@@ -201,7 +201,13 @@ test('send should not wait for the linger time once batchMaxBytes are waiting', 
 })
 
 test('send should send what is waiting before a call which would exceed batchMaxBytes', async t => {
-  const producer = createProducer(t, { serializers: stringSerializers, linger: 60_000, batchMaxBytes: 100 })
+  // The two flushes must retain their order even if the first request needs a retry.
+  const producer = createProducer(t, {
+    serializers: stringSerializers,
+    linger: 60_000,
+    batchMaxBytes: 100,
+    orderedSends: true
+  })
   const topic = await createTopic(t, true)
   await producer.metadata({ topics: [topic] })
 

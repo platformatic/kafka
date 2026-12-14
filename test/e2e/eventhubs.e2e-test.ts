@@ -1,7 +1,6 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import { randomUUID } from 'node:crypto'
-import { once } from 'node:events'
-import { addAbortSignal } from 'node:stream'
+import { addAbortListener, once } from 'node:events'
 import { test } from 'node:test'
 import {
   Consumer,
@@ -90,8 +89,13 @@ test('supports the Azure Event Hubs Kafka workflow', { timeout: 240_000 }, async
       fallbackMode: MessagesStreamFallbackModes.FAIL,
       maxWaitTime: 1000
     })
+
     // Abort a stalled fetch when the test deadline expires, allowing cleanup to close the clients.
-    addAbortSignal(t.signal, stream)
+    const abortListener = addAbortListener(t.signal, () => {
+      stream.destroy(new DOMException('The operation was aborted', 'AbortError'))
+    })
+    stream.once('close', () => abortListener[Symbol.dispose]())
+    t.after(() => abortListener[Symbol.dispose]())
 
     // LATEST starts beyond retained records. Wait for an actual fetch before publishing, rather than
     // sleeping or assuming consume() has already initialized offsets and started fetching.

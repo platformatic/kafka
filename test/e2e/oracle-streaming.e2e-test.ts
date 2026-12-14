@@ -1,7 +1,6 @@
 import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import { randomUUID } from 'node:crypto'
-import { once } from 'node:events'
-import { addAbortSignal } from 'node:stream'
+import { addAbortListener, once } from 'node:events'
 import { test } from 'node:test'
 import {
   Consumer,
@@ -92,7 +91,13 @@ test('supports the Oracle Streaming Kafka workflow', { timeout: 240_000 }, async
       maxBytes: 1_048_576,
       maxBytesPerPartition: 1_048_576
     })
-    addAbortSignal(t.signal, stream)
+
+    // Abort a stalled fetch when the test deadline expires, allowing cleanup to close the clients.
+    const abortListener = addAbortListener(t.signal, () => {
+      stream.destroy(new DOMException('The operation was aborted', 'AbortError'))
+    })
+    stream.once('close', () => abortListener[Symbol.dispose]())
+    t.after(() => abortListener[Symbol.dispose]())
 
     let publishAfterFetch = Promise.resolve()
     if (batch === 2) {

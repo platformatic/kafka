@@ -89,6 +89,7 @@ jobs:
       - name: Bump Version
         id: bump
         run: |
+          printf 'previous_tag=v%s\n' "$(jq -r .version package.json)" >> "$GITHUB_OUTPUT"
           node scripts/bump-version.ts "${{ inputs.version }}" "${{ github.actor }}"
           version=$(node -p "require('./package.json').version")
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
@@ -106,27 +107,21 @@ jobs:
           RELEASE_VERSION: ${{ steps.bump.outputs.version }}
         run: |
           pnpx @matteo.collina/release-notes -t "v$RELEASE_VERSION" -r kafka -o platformatic -d ${{ github.event.inputs.prerelease == 'true' && '-p' || '' }} -c "$(git rev-parse HEAD)"
-      - name: Complete release notes for maintenance branches
+      - name: Generate release notes from maintenance branch commits
         if: ${{ github.ref_name != 'main' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          PREVIOUS_TAG: ${{ steps.bump.outputs.previous_tag }}
           RELEASE_VERSION: ${{ steps.bump.outputs.version }}
         run: |
-          # GitHub omits direct cherry-picks because they have no associated PR.
-          notes=$(gh release view "v$RELEASE_VERSION" --repo "$GITHUB_REPOSITORY" --json body --jq .body)
-          range=$(sed -n 's|^\*\*Full Changelog\*\*: .*/compare/||p' <<< "$notes")
-          if [[ "$range" == *"...v$RELEASE_VERSION" ]] && ! grep -qE '^[*-] ' <<< "$notes"; then
-            # The release tag does not exist until the draft is published.
-            base=${range%"...v$RELEASE_VERSION"}
-            head=$(git rev-parse HEAD)
-            changes=$(gh api --paginate \
-              "repos/$GITHUB_REPOSITORY/compare/$base...$head?per_page=100" \
-              --jq '.commits[].commit.message | split("\n")[0] | select(startswith("chore: Bumped v") | not) | "* " + .')
-            if [ -n "$changes" ]; then
-              printf "## What's Changed\n%s\n\n%s\n" "$changes" "$notes" |
-                gh release edit "v$RELEASE_VERSION" --repo "$GITHUB_REPOSITORY" --notes-file -
-            fi
-          fi
+          # GitHub's PR list misses cherry-picks. Compare up to the commit before the version bump.
+          changes=$(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/compare/$PREVIOUS_TAG...$GITHUB_SHA?per_page=100" \
+            --jq '.commits[].commit.message | split("\n")[0] | "* " + .')
+
+          compare="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$PREVIOUS_TAG...v$RELEASE_VERSION"
+          printf "## What's Changed\n%s\n\n**Full Changelog**: %s\n" "$changes" "$compare" |
+            gh release edit "v$RELEASE_VERSION" --repo "$GITHUB_REPOSITORY" --notes-file -
       - name: Attach regression summary
         if: ${{ inputs.skip_regression != true }}
         env:

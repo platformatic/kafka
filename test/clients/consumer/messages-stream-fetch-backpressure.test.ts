@@ -24,10 +24,18 @@ const total = 2000
 const highWaterMark = 16
 
 async function produceRecords (t: TestContext, transactional = false): Promise<string> {
-  // A transaction occasionally gets fenced on the test cluster: retry it on a new topic, so no aborted record is left
+  /*
+    The timeout of the producer is also the timeout of its transactions. With the default of 5 seconds a
+    slow test cluster aborts the transaction before it is committed, and the commit then fails as fenced.
+
+    Should it still fail, it is retried on a new topic, so no aborted record is left.
+  */
   return retry(transactional ? 3 : 0, 500, async () => {
     const topic = await createTopic(t, true)
-    const producer = createProducer(t, transactional ? { idempotent: true, transactionalId: randomUUID() } : {})
+    const producer = createProducer(
+      t,
+      transactional ? { idempotent: true, transactionalId: randomUUID(), timeout: 60_000 } : {}
+    )
     const messages = Array.from({ length: total }, (_, i) => ({ topic, value: Buffer.from(String(i)) }))
 
     if (transactional) {

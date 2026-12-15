@@ -1,9 +1,9 @@
 import type { FetchResponse } from '../../apis/consumer/fetch-v17.ts'
-import { MultipleErrors, ResponseError } from '../../errors.ts'
+import { findErrorBy, ResponseError } from '../../errors.ts'
 
 export function recoverableFetchResponse (error: Error | null): FetchResponse | undefined {
-  const latest = error instanceof MultipleErrors && !(error instanceof ResponseError) ? error.errors.at(-1) : error
-  const response = latest instanceof ResponseError ? latest.response as FetchResponse : undefined
+  const latest = findErrorBy<ResponseError>(error, 'code', ResponseError.code, { latestAttempt: true })
+  const response = latest?.response as FetchResponse | undefined
 
   // Only partition-local unknown server errors can be treated as empty partitions.
   if (

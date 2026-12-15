@@ -27,6 +27,7 @@ import {
   MessagesStreamFallbackModes,
   MessagesStreamModes,
   MultipleErrors,
+  NetworkError,
   noopCallback,
   parseBroker,
   ProduceAcks,
@@ -2103,6 +2104,43 @@ test('should handle errors from Consumer.fetch', async t => {
 
   strictEqual(dataOrError instanceof MultipleErrors, true)
   strictEqual((dataOrError as Error).message.includes(mockedErrorMessage), true)
+})
+
+test('should consume retained records after a fetch retry returns OFFSET_OUT_OF_RANGE', { timeout: 30_000 }, async t => {
+  const topic = await createTopic(t, true)
+  await produceTestMessages(t, topic, 10)
+  const admin = createAdmin(t)
+  await admin.deleteRecords({ topics: [{ name: topic, partitions: [{ partition: 0, offset: 5n }] }] })
+
+  const consumer = createConsumer(t)
+  await consumer.topics.trackAll(topic)
+  await consumer.joinGroup()
+
+  // Simulate a dropped connection before the broker rejects the expired offset.
+  mockMethod(consumer, 'fetch', 1, null, undefined, (original, options, callback) => {
+    original(options, (error: Error | null) => {
+      ok(error instanceof ResponseError)
+      ok(error.findBy('apiId', 'OFFSET_OUT_OF_RANGE'))
+      callback(new MultipleErrors('fetch failed 2 times.', [new NetworkError('Connection closed'), error]))
+    })
+  })
+
+  const stream = await consumer.consume({
+    topics: [topic],
+    mode: MessagesStreamModes.MANUAL,
+    offsets: [{ topic, partition: 0, offset: 0n }],
+    fallbackMode: MessagesStreamFallbackModes.EARLIEST
+  })
+
+  const offsets: bigint[] = []
+  for await (const message of stream) {
+    offsets.push(message.offset)
+    if (offsets.length === 5) {
+      break
+    }
+  }
+
+  deepStrictEqual(offsets, [5n, 6n, 7n, 8n, 9n])
 })
 
 test('should apply fallback mode after offset out of range fetch errors', async t => {

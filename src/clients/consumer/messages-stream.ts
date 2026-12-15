@@ -14,8 +14,7 @@ import {
   notifyCreation,
   type DiagnosticContext
 } from '../../diagnostic.ts'
-import type { GenericError } from '../../errors.ts'
-import { findErrorBy, ProtocolError, protocolErrors, UserError } from '../../errors.ts'
+import { findErrorBy, ProtocolError, protocolErrors, ResponseError, UserError } from '../../errors.ts'
 import type { ConnectionPool, ConnectionPoolEventPayload } from '../../network/connection-pool.ts'
 import {
   IS_CONTROL,
@@ -996,7 +995,7 @@ export class MessagesStream<
             }
 
             if (this.#fallbackMode !== MessagesStreamFallbackModes.FAIL) {
-              this.#handleOffsetOutOfRange(error as GenericError, topicIds, (recoveryError, recovered) => {
+              this.#handleOffsetOutOfRange(error, topicIds, (recoveryError, recovered) => {
                 if (this.#closed || this.closed || this.destroyed || this.#maxFetchesReached()) {
                   return
                 }
@@ -1056,13 +1055,14 @@ export class MessagesStream<
     })
   }
 
-  #handleOffsetOutOfRange (error: GenericError, topicIds: Map<string, string>, callback: Callback<boolean>): void {
-    if (!findErrorBy(error, 'apiId', 'OFFSET_OUT_OF_RANGE')) {
+  #handleOffsetOutOfRange (error: Error, topicIds: Map<string, string>, callback: Callback<boolean>): void {
+    const latest = findErrorBy<ResponseError>(error, 'code', ResponseError.code, { latestAttempt: true })
+    if (!findErrorBy(latest, 'apiId', 'OFFSET_OUT_OF_RANGE')) {
       callback(null, false)
       return
     }
 
-    const response = error.response as FetchResponse | undefined
+    const response = latest?.response as FetchResponse | undefined
     if (!response || response.errorCode !== 0) {
       callback(null, false)
       return

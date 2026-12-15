@@ -318,6 +318,8 @@ An example on how to use [Avro](https://avro.apache.org/) for (de)serialisation 
 `@platformatic/kafka` defines its hierarchy of errors.
 Errors inherit from `GenericError`, or from `MultipleErrors` when they group several errors, and have a `code` property starting with `PLT_KFK_`.
 When an operation fails after its retries, the error of each attempt is in the `errors` property of a `MultipleErrors`.
+By default, `error.findBy(property, value)` and `findErrorBy(error, property, value)` search all attempts in order.
+Pass `{ latestAttempt: true }` as the last argument to search only the last attempt, including all partition errors in its `ResponseError`.
 The full list of codes is exported as `errorCodes`.
 
 ```typescript

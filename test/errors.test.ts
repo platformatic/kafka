@@ -365,6 +365,23 @@ test('findErrorBy - traverses causes and aggregate entries together', () => {
   strictEqual(findErrorBy(errors, 'code', AuthenticationError.code), authentication)
 })
 
+test('latestAttempt skips earlier attempts but searches every partition of the last response', () => {
+  const first = new ResponseError(1, 17, { '/responses/0/partitions/0': [3, null] }, {})
+  const last = new ResponseError(1, 17, {
+    '/responses/0/partitions/0': [1, null],
+    '/responses/0/partitions/1': [5, null]
+  }, {})
+  const attempts = new MultipleErrors('fetch failed 2 times.', [first, last])
+  const error = new NetworkError('Fetch failed', { cause: attempts })
+  const options = { latestAttempt: true }
+
+  strictEqual(findErrorBy(error, 'code', ResponseError.code), first)
+  strictEqual(findErrorBy<ResponseError>(error, 'code', ResponseError.code, options), last)
+  strictEqual(error.findBy('apiId', 'UNKNOWN_TOPIC_OR_PARTITION', options), null)
+  strictEqual(attempts.findBy('apiId', 'OFFSET_OUT_OF_RANGE', options), last.errors[0])
+  strictEqual(attempts.findBy('apiId', 'LEADER_NOT_AVAILABLE', options), last.errors[1])
+})
+
 test('findErrorBy - terminates on cyclic cause and aggregate graphs', () => {
   const first = new NetworkError('first')
   const second = new MultipleErrors('second', [first])

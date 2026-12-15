@@ -14,6 +14,8 @@ import {
   MessagesStream,
   MessagesStreamFallbackModes,
   MessagesStreamModes,
+  MultipleErrors,
+  NetworkError,
   ProtocolError,
   ResponseError
 } from '../../../src/index.ts'
@@ -1015,6 +1017,57 @@ test('should ignore data for partitions which were not part of the fetch request
   strictEqual(fetchedOffsets[1], 2n)
 
   stream.destroy()
+})
+
+function createOutOfRangeError (): ResponseError {
+  const response = createFetchResponse(-1)
+  const partition = response.responses[0].partitions[0]
+  partition.errorCode = 1
+  partition.logStartOffset = 5n
+  partition.highWatermark = 10n
+
+  return new ResponseError(1, 17, { '/responses/0/partitions/0': [1, null] }, response)
+}
+
+test('should reset the offset when a fetch retry returns OFFSET_OUT_OF_RANGE', async t => {
+  const error = new MultipleErrors('fetch failed 2 times.', [
+    new NetworkError('Connection closed'),
+    createOutOfRangeError()
+  ])
+  const recovered = Promise.withResolvers<bigint>()
+  let first = true
+  const consumer = createConsumerMock(t, (options, callback) => {
+    if (first) {
+      first = false
+      callback(error)
+      return
+    }
+
+    recovered.resolve(options.topics[0].partitions[0].fetchOffset)
+  })
+
+  const stream = createStream(consumer)
+  stream.once('error', recovered.reject)
+  stream.resume()
+  strictEqual(await recovered.promise, 5n)
+  stream.destroy()
+})
+
+test('should propagate a failed fetch retry when only an earlier attempt returned OFFSET_OUT_OF_RANGE', async t => {
+  const error = new MultipleErrors('fetch failed 2 times.', [
+    createOutOfRangeError(),
+    new NetworkError('Connection closed')
+  ])
+  let fetchCalls = 0
+  const consumer = createConsumerMock(t, (_options, callback) => {
+    strictEqual(++fetchCalls, 1)
+    callback(error)
+  })
+  const stream = createStream(consumer)
+  const failed = once(stream, 'error')
+  stream.resume()
+  const [actual] = await failed
+  strictEqual(actual, error)
 })
 
 test('should refresh fallback offsets when offset out of range fetch errors omit log start offset', async t => {

@@ -31,7 +31,17 @@ export type ErrorCode = (typeof errorCodes)[number]
 
 export type ErrorProperties = { cause?: Error } & Record<string, any>
 
-export function findNestedErrorBy (error: Error, property: string, value: unknown, visited: Set<Error>): Error | null {
+export interface FindErrorOptions {
+  latestAttempt?: boolean
+}
+
+export function findNestedErrorBy (
+  error: Error,
+  property: string,
+  value: unknown,
+  visited: Set<Error>,
+  options?: FindErrorOptions
+): Error | null {
   if (!error || visited.has(error)) {
     return null
   }
@@ -41,11 +51,12 @@ export function findNestedErrorBy (error: Error, property: string, value: unknow
     return error
   }
 
-  // Visit aggregate entries before the cause, preserving the existing search order.
+  // ResponseError groups partitions from the same attempt, so search all of them.
   if (MultipleErrors.isMultipleErrors(error)) {
-    for (const nested of error.errors) {
+    const entries = options?.latestAttempt && !(error instanceof ResponseError) ? error.errors.slice(-1) : error.errors
+    for (const nested of entries) {
       if (nested && typeof nested === 'object') {
-        const found = findNestedErrorBy(nested, property, value, visited)
+        const found = findNestedErrorBy(nested, property, value, visited, options)
         if (found) {
           return found
         }
@@ -54,7 +65,7 @@ export function findNestedErrorBy (error: Error, property: string, value: unknow
   }
 
   if (error.cause && typeof error.cause === 'object') {
-    return findNestedErrorBy(error.cause as Error, property, value, visited)
+    return findNestedErrorBy(error.cause as Error, property, value, visited, options)
   }
 
   return null
@@ -88,8 +99,12 @@ export class GenericError extends Error {
     Reflect.defineProperty(this, kGenericError, { value: true, enumerable: false })
   }
 
-  findBy<ErrorType extends GenericError = GenericError> (property: string, value: unknown): ErrorType | null {
-    return findNestedErrorBy(this, property, value, new Set<Error>()) as ErrorType | null
+  findBy<ErrorType extends GenericError | MultipleErrors = GenericError> (
+    property: string,
+    value: unknown,
+    options?: FindErrorOptions
+  ): ErrorType | null {
+    return findNestedErrorBy(this, property, value, new Set<Error>(), options) as ErrorType | null
   }
 
   toString () {
@@ -136,9 +151,10 @@ export class MultipleErrors extends AggregateError {
 
   findBy<ErrorType extends GenericError | MultipleErrors = MultipleErrors> (
     property: string,
-    value: unknown
+    value: unknown,
+    options?: FindErrorOptions
   ): ErrorType | null {
-    return findNestedErrorBy(this, property, value, new Set<Error>()) as ErrorType | null
+    return findNestedErrorBy(this, property, value, new Set<Error>(), options) as ErrorType | null
   }
 
   toString () {
@@ -150,18 +166,17 @@ export class MultipleErrors extends AggregateError {
 // internals and third parties. This brand checks first, so classification is total: an error that
 // cannot be classified reports no match instead of throwing. Use it for any error whose origin is
 // not statically known.
-export function findErrorBy<ErrorType extends GenericError = GenericError> (
+export function findErrorBy<ErrorType extends GenericError | MultipleErrors = GenericError> (
   error: Error | null | undefined,
   property: string,
-  value: unknown
+  value: unknown,
+  options?: FindErrorOptions
 ): ErrorType | null {
   if (!error || !GenericError.isGenericError(error)) {
     return null
   }
 
-  // GenericError and MultipleErrors declare findBy with different generic defaults, so the union is
-  // not callable. The brand check above guarantees the call is safe either way.
-  return (error as GenericError).findBy<ErrorType>(property, value)
+  return error.findBy<ErrorType>(property, value, options)
 }
 
 export * from './protocol/errors.ts'

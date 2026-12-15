@@ -104,3 +104,15 @@ for (const [name, implementation] of Object.entries(implementations)) {
     deepStrictEqual(implementation(new DynamicBuffer(Buffer.from('\u0000'))), 1383945041)
   })
 }
+
+test('skip the native implementation when bundled with webpack', () => {
+  const globals = globalThis as { __webpack_require__?: unknown }
+
+  globals.__webpack_require__ = () => {}
+
+  try {
+    deepStrictEqual(loadNativeCRC32C(), null)
+  } finally {
+    delete globals.__webpack_require__
+  }
+})

@@ -28,7 +28,7 @@ importers:
         version: 4.4.3(supports-color@7.2.0)
       fastq:
         specifier: ^1.20.3
-        version: 1.20.3
+        version: 1.20.5
       mnemonist:
         specifier: ^0.40.5
         version: 0.40.8
@@ -116,10 +116,10 @@ importers:
         version: 8.1.1
       prettier:
         specifier: ^3.9.9
-        version: 3.10.2
+        version: 3.10.3
       prettier-plugin-space-before-function-paren:
         specifier: ^0.1.0
-        version: 0.1.0(prettier@3.10.2)
+        version: 0.1.0(prettier@3.10.3)
       prom-client:
         specifier: ^15.1.3
         version: 15.1.3
@@ -1828,8 +1828,8 @@ packages:
     resolution: {integrity: sha512-R9iDuNrQYeQut46cn2r2wHKn4HYzVDvDm5J1wW+koZewykv0yuO2HChTYeZtrULyHIDM9cj9TUXloCsueCQUog==}
     hasBin: true
 
-  fastq@1.20.3:
-    resolution: {integrity: sha512-XKv5nnLs6nLF71NgiKJLIZFLkPyIEuOselLG7ujZnGrRfQK8HpvY+WqKhAJUAdLomwVHErVS4LfxFlPq0/FTAw==}
+  fastq@1.20.5:
+    resolution: {integrity: sha512-+dv5giXJKX0KDuv811PTv40wzmuwvan6gane0VJdtiThfHRFUzPIKp+Q9e1kT/oanUDCgj7ppIp8X2E2JWt8KQ==}
 
   fdir@6.5.0:
     resolution: {integrity: sha512-tIbYtZbucOs0BRGqPJkshJUYdL+SDH7dVM8gjy+ERp3WAUjLEFJE+02kanyHtwjWOnwrKYBiwAmM0p4kLJAnXg==}
@@ -2527,8 +2527,8 @@ packages:
     peerDependencies:
       prettier: '>=3.0.0'
 
-  prettier@3.10.2:
-    resolution: {integrity: sha512-VQGIFOC0JNYLvfT57+Tre9wvgpc1Njx0JcnTDwRD6IFQGPTfPMghvi2A7gSwa/I0emKTK4KpBIN4mWYHyCDNDQ==}
+  prettier@3.10.3:
+    resolution: {integrity: sha512-BTnIlluKDaNehpeqxmLdnGWzqQymkp9A7bk0oPcKBeXaTGreVa0Kc/Wmu/T1baKNCbxvDPBVCaRP4ZGCfL16QA==}
     engines: {node: '>=14'}
     hasBin: true
 
@@ -4723,7 +4723,7 @@ snapshots:
       strnum: 2.5.1
       xml-naming: 0.3.0
 
-  fastq@1.20.3:
+  fastq@1.20.5:
     dependencies:
       reusify: 1.1.0
 
@@ -5384,11 +5384,11 @@ snapshots:
 
   prelude-ls@1.2.1: {}
 
-  prettier-plugin-space-before-function-paren@0.1.0(prettier@3.10.2):
+  prettier-plugin-space-before-function-paren@0.1.0(prettier@3.10.3):
     dependencies:
-      prettier: 3.10.2
+      prettier: 3.10.3
 
-  prettier@3.10.2: {}
+  prettier@3.10.3: {}
 
   process-nextick-args@2.0.1: {}
 

@@ -1,4 +1,4 @@
-import { deepStrictEqual, strictEqual } from 'node:assert'
+import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import { once } from 'node:events'
 import { test } from 'node:test'
 import {
@@ -210,6 +210,70 @@ for (const protocol of ['roundrobin', COOPERATIVE_STICKY_ASSIGNOR]) {
         { timeout: 10_000, interval: 50 }
       )
       deepStrictEqual(leader.assignments, [{ topic: leaderTopic, partitions: [0] }])
+    }
+  )
+
+  test(
+    `the leader keeps heartbeating when a topic subscribed only by a follower is deleted (${protocol})`,
+    { timeout: 30_000 },
+    async t => {
+      const leaderTopic = await createTopic(t, true)
+      const followerTopic = await createTopic(t, true)
+      const admin = createAdmin(t)
+      const partitionAssigner: GroupPartitionsAssigner = (_current, members, _topics, metadata) => {
+        return [...members].map(([memberId, subscription]) => ({
+          memberId,
+          assignments: new Map(
+            subscription.topics!.map(topic => [
+              topic,
+              { topic, partitions: Array.from({ length: metadata.topics.get(topic)!.partitionsCount }, (_, i) => i) }
+            ])
+          )
+        }))
+      }
+      const options = {
+        metadataMaxAge: 100,
+        heartbeatInterval: 100,
+        protocols: [{ name: protocol, version: 1 }],
+        partitionAssigner
+      }
+      const leader = createConsumer(t, options)
+      const follower = createConsumer(t, { ...options, groupId: leader.groupId })
+
+      leader.topics.track(leaderTopic)
+      await leader.joinGroup()
+      follower.topics.track(followerTopic)
+      await follower.joinGroup()
+      await waitFor(
+        () => {
+          deepStrictEqual(leader.assignments, [{ topic: leaderTopic, partitions: [0] }])
+          deepStrictEqual(follower.assignments, [{ topic: followerTopic, partitions: [0] }])
+        },
+        { timeout: 10_000, interval: 50 }
+      )
+      const generationId = leader.generationId
+
+      let heartbeats = 0
+      leader.on('consumer:heartbeat:end', () => {
+        heartbeats++
+      })
+      await admin.deleteTopics({ topics: [followerTopic] })
+
+      // The heartbeats of the leader reach the coordinator again, so the leader rejoins
+      // once the follower, which cannot heartbeat anymore, is removed from the group.
+      await waitFor(
+        () => {
+          ok(heartbeats >= 10)
+        },
+        { timeout: 10_000, interval: 50 }
+      )
+      await waitFor(
+        () => {
+          ok(leader.generationId > generationId)
+          deepStrictEqual(leader.assignments, [{ topic: leaderTopic, partitions: [0] }])
+        },
+        { timeout: 15_000, interval: 50 }
+      )
     }
   )
 }

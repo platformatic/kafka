@@ -13,6 +13,8 @@ import {
 import { type Callback, type ResponseParser } from '../apis/definitions.ts'
 import { allowedSASLMechanisms, SASLMechanisms, type SASLMechanismValue } from '../apis/enumerations.ts'
 import * as apiVersionsV1 from '../apis/metadata/api-versions-v1.ts'
+import { type ApiVersionsResponse } from '../apis/metadata/api-versions-v3.ts'
+import * as apiVersionsV3 from '../apis/metadata/api-versions-v3.ts'
 import * as saslAuthenticateV0 from '../apis/security/sasl-authenticate-v0.ts'
 import * as saslAuthenticateV1 from '../apis/security/sasl-authenticate-v1.ts'
 import * as saslAuthenticateV2 from '../apis/security/sasl-authenticate-v2.ts'
@@ -28,6 +30,7 @@ import {
 } from '../diagnostic.ts'
 import {
   AuthenticationError,
+  findErrorBy,
   type MultipleErrors,
   NetworkError,
   type ProtocolError,
@@ -861,6 +864,10 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
    * to happen before SaslHandshake: once the handshake is sent the connection only accepts
    * SaslAuthenticate. The result is cached because reauthentication runs this path again.
    *
+   * This is the only ApiVersions request most connections send, and brokers learn the name and the
+   * version of the client from it (KIP-511). Those fields only exist from v3, so v1 is only used when
+   * the broker refuses v3. Such a refusal leaves the connection open and waiting for another request.
+   *
    * SaslHandshake itself stays at v1. v0 signals the pre-1.0 flow, where the SASL tokens are written
    * raw on the wire rather than wrapped in SaslAuthenticate requests, which this package does not
    * implement.
@@ -877,7 +884,7 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
       [0, saslAuthenticateV0.api]
     ]
 
-    apiVersionsV1.api(this, clientSoftwareName, clientSoftwareVersion, (error, response) => {
+    const onApiVersions: Callback<ApiVersionsResponse> = (error, response) => {
       let selected: SASLAuthenticationAPI | undefined
 
       /* c8 ignore next 3 - Only reachable against a broker which refuses ApiVersions before authentication */
@@ -895,6 +902,15 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
       // answer the probe, rather than failing a connection which would otherwise have worked.
       this.#saslAuthenticateApi = selected ?? saslAuthenticateV2.api
       callback(this.#saslAuthenticateApi)
+    }
+
+    apiVersionsV3.api(this, clientSoftwareName, clientSoftwareVersion, (error, response) => {
+      if (error && findErrorBy(error, 'apiId', 'UNSUPPORTED_VERSION')) {
+        apiVersionsV1.api(this, clientSoftwareName, clientSoftwareVersion, onApiVersions)
+        return
+      }
+
+      onApiVersions(error, response)
     })
   }
 

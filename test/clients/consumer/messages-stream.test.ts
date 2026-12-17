@@ -2503,7 +2503,7 @@ for (const groupProtocol of ['classic', 'consumer'] as const) {
     const kept = await createTopic(t, true, 2)
     const removed = await createTopic(t, true, 2)
     const received = new Set<string>()
-    const options = { groupProtocol, groupRemoteAssignor: 'range', retryDelay: 100, heartbeatInterval: 300 }
+    const options = { groupProtocol, groupRemoteAssignor: 'range', heartbeatInterval: 300 }
     const consumers = [createConsumer(t, groupId, options), createConsumer(t, groupId, { ...options, recoverFetchErrors: true })]
     const deletions: string[][] = []
 

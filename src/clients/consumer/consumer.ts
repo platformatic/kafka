@@ -1083,6 +1083,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   ): void {
     const isolationLevel = options.isolationLevel ?? this[kOptions].isolationLevel!
     let refreshMetadata = false
+    let previousTopicIds: Map<string, string> | undefined
 
     this[kPerformWithRetry]<FetchResponse>(
       'fetch',
@@ -1096,13 +1097,18 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
           refreshMetadata = false
 
+          // Direct fetches may use untracked IDs. Only regroup if a previously known ID disappeared.
           const topicIds = this.#topicIdsById(metadata!)
+          const removed = attempt > 0 && options.topics.some(t => previousTopicIds?.has(t.topicId) && !topicIds.has(t.topicId))
+          previousTopicIds = topicIds
+
           const now = Date.now()
           const node = this.#fetchNodeForRequest(metadata!, options.node, options.topics, topicIds, now)
 
           // On a retry after leadership moved off options.node, answer empty so the caller regroups the partitions:
           // resending collides with another fetch session (INVALID_FETCH_SESSION_EPOCH) or hits NOT_LEADER_OR_FOLLOWER.
           if (
+            removed ||
             node === undefined ||
             (attempt > 0 &&
               (node !== options.node || !this.#nodeServesRequest(metadata!, node, options.topics, topicIds, now)))
@@ -1301,6 +1307,13 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                         findErrorBy(error, 'apiId', 'UNKNOWN_TOPIC_ID'))
                     ) {
                       this.#fetchSessions.delete(node)
+                      // Give metadata time to converge before routing the next attempt.
+                      if (attempt < (this[kOptions].retries as number)) {
+                        refreshMetadata = true
+                        retryCallback(error)
+                        return
+                      }
+
                       const topics = options.topics.map(t => topicIds.get(t.topicId)!).filter(Boolean)
                       this[kMetadata]({ topics, forceUpdate: true }, (metadataError, updated) => {
                         if (updated?.topics.values().some(topic => topic.partitionsCount === 0)) {
@@ -1598,11 +1611,28 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         },
         (error, responses) => {
           if (error) {
-            // Refresh once when a leadership change or deletion races the offset lookup.
+            // A new partition may be visible in metadata before its leader serves it. Rebuild the
+            // request on each retry so even unlimited retries stop targeting deleted partitions.
+            if (
+              !forceUpdateMetadata &&
+              this.#streams.size &&
+              findErrorBy(error, 'apiId', 'UNKNOWN_TOPIC_OR_PARTITION')
+            ) {
+              this[kPerformWithRetry]<Offsets | OffsetsWithTimestamps>(
+                'listOffsets',
+                retryCallback => this.#listOffsets(withTimestamps, options, retryCallback, true),
+                callback,
+                0,
+                [],
+                error => !findErrorBy(error, 'apiId', 'UNKNOWN_TOPIC_OR_PARTITION')
+              )
+              return
+            }
+
+            // Refresh once when a leadership change races the offset lookup.
             if (
               !forceUpdateMetadata &&
               (NetworkError.isRetryable(error) ||
-                (this.#streams.size > 0 && !!findErrorBy(error, 'apiId', 'UNKNOWN_TOPIC_OR_PARTITION')) ||
                 findErrorBy(error, 'apiId', 'FENCED_LEADER_EPOCH') ||
                 findErrorBy(error, 'apiId', 'NOT_LEADER_OR_FOLLOWER') ||
                 findErrorBy(error, 'apiId', 'LEADER_NOT_AVAILABLE'))
@@ -3429,8 +3459,8 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     if (membersSize === 1 && !partitionsAssigner) {
       const assignments: GroupAssignment[] = []
 
-      for (const topic of this.topics.current) {
-        const partitionsCount = metadata.topics.get(topic)!.partitionsCount
+      // Another stream may have subscribed since JoinGroup. Assign only this generation's topics.
+      for (const [topic, { partitionsCount }] of metadata.topics) {
         const partitions: number[] = []
         for (let i = 0; i < partitionsCount; i++) {
           partitions.push(i)

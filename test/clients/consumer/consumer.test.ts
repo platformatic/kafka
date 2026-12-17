@@ -27,6 +27,7 @@ import {
   joinGroupV5,
   joinGroupV9,
   leaveGroupV5,
+  listOffsetsV9,
   offsetCommitV9,
   offsetFetchV3,
   offsetFetchV9,
@@ -2935,7 +2936,8 @@ test('consume should not wait for the retry delay when the broker names the new 
 async function fetchAcrossLeadershipChange (
   t: TestContext,
   leadersBefore: number[],
-  leadersAfter: number[]
+  leadersAfter: number[],
+  replaceTopic = false
 ): Promise<{ sentTo: number[]; response: FetchResponse }> {
   const topic = 'test-topic'
   const topicId = '00000000-0000-0000-0000-000000000001'
@@ -2977,7 +2979,11 @@ async function fetchAcrossLeadershipChange (
     null,
     null,
     (_original, _options, callback: CallbackWithPromise<unknown>) => {
-      callback(null, createMetadata(metadataCalls++ === 0 ? leadersBefore : leadersAfter))
+      const metadata = createMetadata(metadataCalls++ === 0 ? leadersBefore : leadersAfter)
+      if (replaceTopic && metadataCalls > 1) {
+        metadata.topics.get(topic)!.id = randomUUID()
+      }
+      callback(null, metadata)
       return true
     }
   )
@@ -3037,6 +3043,13 @@ async function fetchAcrossLeadershipChange (
 
   return { sentTo, response }
 }
+
+test('fetch should regroup when the topic UUID changes before a retry', async t => {
+  const { sentTo, response } = await fetchAcrossLeadershipChange(t, [0], [0], true)
+
+  deepStrictEqual(sentTo, [0])
+  deepStrictEqual(response.responses, [])
+})
 
 test('fetch should regroup when the topic ID still resolves but its partitions disappeared', async t => {
   const { sentTo, response } = await fetchAcrossLeadershipChange(t, [0], [])
@@ -4618,6 +4631,24 @@ test('listOffsets should accept a custom isolation level in strict mode', async 
 
   strictEqual(offsets instanceof Map, true, 'Should return a Map of offsets')
   strictEqual(offsets.has(topic), true, 'Should contain the requested topic')
+})
+
+test('listOffsets should retry when a partition is still unknown after refreshing metadata', async t => {
+  const topic = await createTopic(t, true, 1)
+  const consumer = createConsumer(t, { retryDelay: 10 })
+  const stream = await consumer.consume({ topics: [topic], mode: 'earliest' })
+  await once(stream, 'offsets')
+
+  // The leader is not ready for either the initial request or the immediate metadata refresh.
+  let failures = 0
+  mockAPI(consumer[kConnections], listOffsetsV9.api.key, null, null, (_original, ...args) => {
+    args.at(-1)(new ProtocolError('UNKNOWN_TOPIC_OR_PARTITION'))
+    return ++failures < 2
+  })
+
+  const offsets = await consumer.listOffsets({ topics: [topic] })
+  strictEqual(failures, 2)
+  deepStrictEqual(offsets.get(topic), [0n])
 })
 
 test('listOffsets should refresh metadata and retry when leadership moves (NOT_LEADER_OR_FOLLOWER)', async t => {

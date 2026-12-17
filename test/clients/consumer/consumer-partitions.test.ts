@@ -273,4 +273,28 @@ for (const protocol of ['roundrobin', COOPERATIVE_STICKY_ASSIGNOR]) {
       )
     }
   )
+
+  test(
+    `the default assigner assigns the topics subscribed only by a follower (${protocol})`,
+    { timeout: 30_000 },
+    async t => {
+      const leaderTopic = await createTopic(t, true, 2)
+      const followerTopic = await createTopic(t, true, 2)
+      const options = { protocols: [{ name: protocol, version: 1 }] }
+      const leader = createConsumer(t, options)
+      const follower = createConsumer(t, { ...options, groupId: leader.groupId })
+
+      leader.topics.track(leaderTopic)
+      await leader.joinGroup()
+      follower.topics.track(followerTopic)
+      await follower.joinGroup()
+      await waitFor(
+        () => {
+          deepStrictEqual(leader.assignments, [{ topic: leaderTopic, partitions: [0, 1] }])
+          deepStrictEqual(follower.assignments, [{ topic: followerTopic, partitions: [0, 1] }])
+        },
+        { timeout: 10_000, interval: 50 }
+      )
+    }
+  )
 }

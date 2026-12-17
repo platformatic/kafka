@@ -159,6 +159,14 @@ export type MessagesStreamFallbackMode = keyof typeof MessagesStreamFallbackMode
 export type MessagesStreamFallbackModeValue =
   (typeof MessagesStreamFallbackModes)[keyof typeof MessagesStreamFallbackModes]
 
+export interface OffsetRecoveredEvent {
+  topic: string
+  partition: number
+  previousOffset: bigint
+  newOffset: bigint
+  fallbackMode: Exclude<MessagesStreamFallbackModeValue, 'fail'>
+}
+
 export interface GroupOptions {
   groupProtocol?: typeof GroupProtocols.CLASSIC
   groupInstanceId?: string

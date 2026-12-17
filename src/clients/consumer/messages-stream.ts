@@ -72,6 +72,8 @@ import {
   type MessageDeserializationError,
   type MessagesBatch,
   type MessagesBatchJSON,
+  type MessagesStreamFallbackModeValue,
+  type OffsetRecoveredEvent,
   type Offsets,
   type PartitionFetchError
 } from './types.ts'
@@ -95,6 +97,8 @@ export function defaultCorruptedMessageHandler (): boolean {
 type MessageToConsumeWithDeserializationError = MessageToConsume & {
   [kDeserializationError]?: MessageDeserializationError
 }
+
+type RecoveredOffset = [topic: string, partition: number, offset: bigint]
 
 // The arguments of a #pushRecords call whose delivery was suspended by backpressure
 type FetchResidual = [
@@ -264,7 +268,7 @@ export class MessagesStream<
   [kPendingCommitTargets]?: Map<string, bigint>
   #consumer: Consumer<Key, Value, HeaderKey, HeaderValue>
   #mode: string
-  #fallbackMode: string
+  #fallbackMode: MessagesStreamFallbackModeValue
   #fallbackDuration: number
   #paused: boolean
   #refreshOffsetsInflight: boolean
@@ -745,6 +749,7 @@ export class MessagesStream<
   addListener (event: 'partitionError', listener: (error: PartitionFetchError) => void): this
   addListener (event: 'fetchError', listener: (error: Error) => void): this
   addListener (event: 'offsets', listener: () => void): this
+  addListener (event: 'offsetRecovered', listener: (event: OffsetRecoveredEvent) => void): this
   addListener (event: 'data', listener: (item: Item) => void): this
   addListener (event: 'close', listener: () => void): this
   addListener (event: 'end', listener: () => void): this
@@ -762,6 +767,7 @@ export class MessagesStream<
   on (event: 'partitionError', listener: (error: PartitionFetchError) => void): this
   on (event: 'fetchError', listener: (error: Error) => void): this
   on (event: 'offsets', listener: () => void): this
+  on (event: 'offsetRecovered', listener: (event: OffsetRecoveredEvent) => void): this
   on (event: 'data', listener: (item: Item) => void): this
   on (event: 'close', listener: () => void): this
   on (event: 'end', listener: () => void): this
@@ -779,6 +785,7 @@ export class MessagesStream<
   once (event: 'partitionError', listener: (error: PartitionFetchError) => void): this
   once (event: 'fetchError', listener: (error: Error) => void): this
   once (event: 'offsets', listener: () => void): this
+  once (event: 'offsetRecovered', listener: (event: OffsetRecoveredEvent) => void): this
   once (event: 'data', listener: (item: Item) => void): this
   once (event: 'close', listener: () => void): this
   once (event: 'end', listener: () => void): this
@@ -796,6 +803,7 @@ export class MessagesStream<
   prependListener (event: 'partitionError', listener: (error: PartitionFetchError) => void): this
   prependListener (event: 'fetchError', listener: (error: Error) => void): this
   prependListener (event: 'offsets', listener: () => void): this
+  prependListener (event: 'offsetRecovered', listener: (event: OffsetRecoveredEvent) => void): this
   prependListener (event: 'data', listener: (item: Item) => void): this
   prependListener (event: 'close', listener: () => void): this
   prependListener (event: 'end', listener: () => void): this
@@ -813,6 +821,7 @@ export class MessagesStream<
   prependOnceListener (event: 'partitionError', listener: (error: PartitionFetchError) => void): this
   prependOnceListener (event: 'fetchError', listener: (error: Error) => void): this
   prependOnceListener (event: 'offsets', listener: () => void): this
+  prependOnceListener (event: 'offsetRecovered', listener: (event: OffsetRecoveredEvent) => void): this
   prependOnceListener (event: 'data', listener: (item: Item) => void): this
   prependOnceListener (event: 'close', listener: () => void): this
   prependOnceListener (event: 'end', listener: () => void): this
@@ -1136,7 +1145,8 @@ export class MessagesStream<
                   return
                 }
 
-                if (recovered) {
+                if (recovered?.length) {
+                  this.#applyRecoveredOffsets(recovered, requestedOffsets)
                   process.nextTick(() => {
                     this.#fetch()
                   })
@@ -1186,27 +1196,27 @@ export class MessagesStream<
     })
   }
 
-  #handleOffsetOutOfRange (error: Error, topicIds: Map<string, string>, callback: Callback<boolean>): void {
+  #handleOffsetOutOfRange (error: Error, topicIds: Map<string, string>, callback: Callback<RecoveredOffset[]>): void {
     const latest = findErrorBy<ResponseError>(error, 'code', ResponseError.code, { latestAttempt: true })
     if (!findErrorBy(latest, 'apiId', 'OFFSET_OUT_OF_RANGE')) {
-      callback(null, false)
+      callback(null)
       return
     }
 
     const response = latest?.response as FetchResponse | undefined
     if (!response || response.errorCode !== 0) {
-      callback(null, false)
+      callback(null)
       return
     }
 
-    const recoveredOffsets: [string, bigint][] = []
+    const recoveredOffsets: RecoveredOffset[] = []
     const partitionsToRefresh = new Map<string, number[]>()
     const durationPartitions = new Map<string, number[]>()
 
     for (const topicResponse of response.responses) {
       const topic = topicIds.get(topicResponse.topicId)
       if (!topic) {
-        callback(null, false)
+        callback(null)
         return
       }
 
@@ -1216,7 +1226,7 @@ export class MessagesStream<
         }
 
         if (partitionResponse.errorCode !== protocolErrors.OFFSET_OUT_OF_RANGE.code) {
-          callback(null, false)
+          callback(null)
           return
         }
 
@@ -1236,7 +1246,7 @@ export class MessagesStream<
             : partitionResponse.highWatermark
 
         if (offset >= 0n) {
-          recoveredOffsets.push([partitionKey(topic, partitionResponse.partitionIndex), offset])
+          recoveredOffsets.push([topic, partitionResponse.partitionIndex, offset])
           continue
         }
 
@@ -1259,13 +1269,13 @@ export class MessagesStream<
       return
     }
 
-    callback(null, this.#applyRecoveredOffsets(recoveredOffsets))
+    callback(null, recoveredOffsets)
   }
 
   #recoverOffsetsWithFallbackDuration (
     durationPartitions: Map<string, number[]>,
-    recoveredOffsets: [string, bigint][],
-    callback: Callback<boolean>
+    recoveredOffsets: RecoveredOffset[],
+    callback: Callback<RecoveredOffset[]>
   ): void {
     this.#listFallbackDurationOffsets(durationPartitions, (error, offsets) => {
       if (error) {
@@ -1283,7 +1293,7 @@ export class MessagesStream<
           const offset = topicOffsets?.[partition]
 
           if (typeof offset === 'bigint' && offset >= 0n) {
-            recoveredOffsets.push([partitionKey(topic, partition), offset])
+            recoveredOffsets.push([topic, partition, offset])
             continue
           }
 
@@ -1301,7 +1311,7 @@ export class MessagesStream<
         return
       }
 
-      callback(null, this.#applyRecoveredOffsets(recoveredOffsets))
+      callback(null, recoveredOffsets)
     })
   }
 
@@ -1322,8 +1332,8 @@ export class MessagesStream<
 
   #refreshOutOfRangeOffsets (
     partitionsToRefresh: Map<string, number[]>,
-    recoveredOffsets: [string, bigint][],
-    callback: Callback<boolean>
+    recoveredOffsets: RecoveredOffset[],
+    callback: Callback<RecoveredOffset[]>
   ): void {
     const partitions = Object.fromEntries(partitionsToRefresh)
 
@@ -1353,26 +1363,31 @@ export class MessagesStream<
               return
             }
 
-            recoveredOffsets.push([partitionKey(topic, partition), offset])
+            recoveredOffsets.push([topic, partition, offset])
           }
         }
 
-        callback(null, this.#applyRecoveredOffsets(recoveredOffsets))
+        callback(null, recoveredOffsets)
       }
     )
   }
 
-  #applyRecoveredOffsets (recoveredOffsets: [string, bigint][]): boolean {
-    for (const [key, offset] of recoveredOffsets) {
+  #applyRecoveredOffsets (offsets: RecoveredOffset[], requestedOffsets: Map<string, bigint>): void {
+    // Apply the entire recovery before listeners can inspect the stream.
+    for (const [topic, partition, offset] of offsets) {
+      const key = partitionKey(topic, partition)
       this.#offsetsToFetch.set(key, offset)
       this.#offsetsCommitted.set(key, offset)
     }
 
-    if (recoveredOffsets.length > 0) {
-      this.emit('offsets')
+    for (const [topic, partition, newOffset] of offsets) {
+      const previousOffset = requestedOffsets.get(partitionKey(topic, partition))
+      if (previousOffset !== undefined) {
+        this.emit('offsetRecovered', { topic, partition, previousOffset, newOffset, fallbackMode: this.#fallbackMode })
+      }
     }
 
-    return recoveredOffsets.length > 0
+    this.emit('offsets')
   }
 
   #pushRecords (

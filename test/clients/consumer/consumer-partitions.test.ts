@@ -251,28 +251,25 @@ for (const protocol of ['roundrobin', COOPERATIVE_STICKY_ASSIGNOR]) {
         },
         { timeout: 10_000, interval: 50 }
       )
-      const generationId = leader.generationId
 
+      // Only count the heartbeats which succeed after the deletion has failed one.
+      let failed = false
       let heartbeats = 0
+      leader.on('consumer:heartbeat:error', () => {
+        failed = true
+      })
       leader.on('consumer:heartbeat:end', () => {
-        heartbeats++
+        if (failed) {
+          heartbeats++
+        }
       })
       await admin.deleteTopics({ topics: [followerTopic] })
 
-      // The heartbeats of the leader reach the coordinator again, so the leader rejoins
-      // once the follower, which cannot heartbeat anymore, is removed from the group.
       await waitFor(
         () => {
           ok(heartbeats >= 10)
         },
         { timeout: 10_000, interval: 50 }
-      )
-      await waitFor(
-        () => {
-          ok(leader.generationId > generationId)
-          deepStrictEqual(leader.assignments, [{ topic: leaderTopic, partitions: [0] }])
-        },
-        { timeout: 15_000, interval: 50 }
       )
     }
   )

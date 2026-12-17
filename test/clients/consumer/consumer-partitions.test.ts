@@ -9,6 +9,19 @@ import {
 } from '../../../src/index.ts'
 import { createAdmin, createConsumer, createProducer, createTopic, waitFor } from '../../helpers.ts'
 
+// Each member subscribes to a different topic in these tests.
+const assignDisjointTopics: GroupPartitionsAssigner = (_current, members, _topics, metadata) => {
+  return [...members].map(([memberId, subscription]) => ({
+    memberId,
+    assignments: new Map(
+      subscription.topics!.map(topic => [
+        topic,
+        { topic, partitions: Array.from({ length: metadata.topics.get(topic)!.partitionsCount }, (_, i) => i) }
+      ])
+    )
+  }))
+}
+
 for (const protocol of ['roundrobin', COOPERATIVE_STICKY_ASSIGNOR]) {
   test(
     `new topic partitions are assigned and consumed without another member joining (${protocol})`,
@@ -169,22 +182,11 @@ for (const protocol of ['roundrobin', COOPERATIVE_STICKY_ASSIGNOR]) {
       const leaderTopic = await createTopic(t, true)
       const followerTopic = await createTopic(t, true, 2)
       const admin = createAdmin(t)
-      const partitionAssigner: GroupPartitionsAssigner = (_current, members, _topics, metadata) => {
-        return [...members].map(([memberId, subscription]) => ({
-          memberId,
-          assignments: new Map(
-            subscription.topics!.map(topic => [
-              topic,
-              { topic, partitions: Array.from({ length: metadata.topics.get(topic)!.partitionsCount }, (_, i) => i) }
-            ])
-          )
-        }))
-      }
       const options = {
         metadataMaxAge: 100,
         heartbeatInterval: 100,
         protocols: [{ name: protocol, version: 1 }],
-        partitionAssigner
+        partitionAssigner: assignDisjointTopics
       }
       const leader = createConsumer(t, options)
       const follower = createConsumer(t, { ...options, groupId: leader.groupId })
@@ -210,6 +212,54 @@ for (const protocol of ['roundrobin', COOPERATIVE_STICKY_ASSIGNOR]) {
         { timeout: 10_000, interval: 50 }
       )
       deepStrictEqual(leader.assignments, [{ topic: leaderTopic, partitions: [0] }])
+    }
+  )
+
+  test(
+    `the leader can assign a new member after a follower's topic is deleted (${protocol})`,
+    { timeout: 30_000 },
+    async t => {
+      const admin = createAdmin(t)
+      const leaderTopic = await createTopic(t, true)
+      const followerTopic = await createTopic(t, true)
+      const thirdTopic = await createTopic(t, true)
+      const options = {
+        metadataMaxAge: 0,
+        heartbeatInterval: 100,
+        protocols: [{ name: protocol, version: 1 }],
+        partitionAssigner: assignDisjointTopics
+      }
+      const leader = createConsumer(t, options)
+      const follower = createConsumer(t, { ...options, groupId: leader.groupId })
+      const third = createConsumer(t, { ...options, groupId: leader.groupId })
+      const leaderStream = await leader.consume({ topics: [leaderTopic] })
+      const deleted: string[] = []
+      leaderStream.on('topicDeleted', topic => deleted.push(topic))
+      const followerStream = await follower.consume({ topics: [followerTopic] })
+      const followerDeleted = once(followerStream, 'topicDeleted')
+      await waitFor(() => deepStrictEqual(follower.assignments, [{ topic: followerTopic, partitions: [0] }]), {
+        timeout: 10_000
+      })
+
+      await admin.deleteTopics({ topics: [followerTopic] })
+      deepStrictEqual(await followerDeleted, [followerTopic])
+
+      // The follower keeps its subscription, so the leader needs the missing topic for this new generation.
+      third.topics.track(thirdTopic)
+      await third.joinGroup()
+      await waitFor(
+        () => {
+          strictEqual(leader.generationId, third.generationId)
+          strictEqual(follower.generationId, third.generationId)
+          strictEqual(leader.currentMetadata?.topics.get(followerTopic)?.partitionsCount, 0)
+          deepStrictEqual(leader.assignments, [{ topic: leaderTopic, partitions: [0] }])
+          deepStrictEqual(follower.assignments, [])
+          deepStrictEqual(third.assignments, [{ topic: thirdTopic, partitions: [0] }])
+        },
+        { timeout: 10_000 }
+      )
+      deepStrictEqual(follower.topics.current, [followerTopic])
+      deepStrictEqual(deleted, [])
     }
   )
 }

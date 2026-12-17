@@ -3227,7 +3227,12 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     const missing: string[] = []
     for (const { name, errorCode, partitions } of response.topics) {
       if (errorCode === protocolErrors.UNKNOWN_TOPIC_OR_PARTITION.code && name && !partitions.length) {
-        if (!this.#streams.values().some(stream => stream.topics.includes(name))) {
+        // The classic leader also needs metadata for topics consumed only by other members.
+        const subscribedByFollower =
+          this.#membershipActive &&
+          this.#isLeader &&
+          this.#members.entries().some(([id, member]) => id !== this.memberId && member.topics?.includes(name))
+        if (!subscribedByFollower && !this.#streams.values().some(stream => stream.topics.includes(name))) {
           return false
         }
         missing.push(name)

@@ -1122,6 +1122,55 @@ test('should report both latest offsets after recovery and before offsets', asyn
   ])
 })
 
+for (const outcome of ['success', 'error']) {
+  test(`should ignore a stale recovery ${outcome} after revocation`, { timeout: 5000 }, async t => {
+    const metadata = createMetadata()
+    const info = metadata.topics.get(topic)!
+    info.partitions.push({ ...info.partitions[0] })
+    info.partitionsCount = 2
+    const resumed = Promise.withResolvers<void>()
+    let first = true
+    const consumer = createConsumerMock(t, (options, callback) => {
+      if (!first) {
+        const partitions: FetchRequestTopic['partitions'] = options.topics[0].partitions
+        deepStrictEqual(partitions.map(p => [p.partition, p.fetchOffset]), [[1, 3n]])
+        resumed.resolve()
+        return
+      }
+
+      first = false
+      // Revoke partition 0 while the recovery lookup is outstanding, without a new group join.
+      t.mock.method(consumer, 'listOffsets', (_request: unknown, done: CallbackWithPromise<Map<string, bigint[]>>) => {
+        consumer.assignments = [{ topic, partitions: [1] }]
+        stream[kForgetRevokedPartitions]()
+        if (outcome === 'error') {
+          done(new NetworkError('Connection closed'))
+        } else {
+          done(null, new Map([[topic, [5n]]]))
+        }
+      })
+      callback(createOutOfRangeError())
+    }, metadata)
+    consumer.assignments = [{ topic, partitions: [0, 1] }]
+    mockMethod(consumer, 'listOffsets', 1, null, new Map([[topic, [0n, 3n]]]))
+    mockMethod(consumer, 'listCommittedOffsets', 1, null, new Map([[topic, [0n, 3n]]]))
+
+    const stream = createStream(consumer, {
+      mode: MessagesStreamModes.COMMITTED,
+      fallbackMode: MessagesStreamFallbackModes.DURATION,
+      fallbackDuration: 1000
+    })
+    t.after(() => stream.destroy())
+    const onRecovery = t.mock.fn()
+    stream.on('offsetRecovered', onRecovery)
+    stream.once('error', resumed.reject)
+    stream.resume()
+    await resumed.promise
+    strictEqual(stream.offsetsToFetch.has(`${topic}:0`), false)
+    strictEqual(onRecovery.mock.callCount(), 0)
+  })
+}
+
 test('should not emit offsetRecovered when the duration lookup fails', async t => {
   const error = new NetworkError('Connection closed')
   const consumer = createConsumerMock(t, (_options, callback) => {

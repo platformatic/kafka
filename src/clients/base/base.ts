@@ -22,7 +22,15 @@ import {
   notifyCreation,
   type ClientType
 } from '../../diagnostic.ts'
-import { findErrorBy, GenericError, MultipleErrors, NetworkError, UnsupportedApiError, UserError } from '../../errors.ts'
+import {
+  findErrorBy,
+  GenericError,
+  MultipleErrors,
+  NetworkError,
+  ResponseError,
+  UnsupportedApiError,
+  UserError
+} from '../../errors.ts'
 import { TypedEventEmitter, type TypedEvents } from '../../events.ts'
 import { ConnectionPool, type ConnectionPoolEventPayload } from '../../network/connection-pool.ts'
 import { type Broker, type Connection } from '../../network/connection.ts'
@@ -54,6 +62,7 @@ export const kCreateConnectionPool = Symbol('plt.kafka.base.createConnectionPool
 export const kClosed = Symbol('plt.kafka.base.closed')
 export const kListApis = Symbol('plt.kafka.base.listApis')
 export const kMetadata = Symbol('plt.kafka.base.metadata')
+export const kAcceptMetadataResponse = Symbol('plt.kafka.base.acceptMetadataResponse')
 export const kCheckNotClosed = Symbol('plt.kafka.base.checkNotClosed')
 export const kPerformWithRetry = Symbol('plt.kafka.base.performWithRetry')
 export const kPerformDeduplicated = Symbol('plt.kafka.base.performDeduplicated')
@@ -795,6 +804,10 @@ export class Base<
     notifyCreation(type, this)
   }
 
+  [kAcceptMetadataResponse] (_response: MetadataResponse): boolean {
+    return false
+  }
+
   #performMetadata (options: MetadataOptions, callback: CallbackWithPromise<ClusterMetadata>): void {
     const expiralDate = Date.now() - (options.metadataMaxAge ?? this[kOptions].metadataMaxAge!)
     let topicsToFetch: string[] = []
@@ -851,6 +864,11 @@ export class Base<
                 // AccessDenied per denied op (CreateTopic/DeleteTopic/...) — pure
                 // audit-log noise for permissions the client never exercises.
                 api!(connection!, topicsToFetch, autocreateTopics, false, (error, response) => {
+                  if (error instanceof ResponseError && this[kAcceptMetadataResponse](error.response)) {
+                    response = error.response
+                    error = null
+                  }
+
                   // Metadata v0-v8 do not carry topic UUIDs. Topic names are stable
                   // surrogates for the consumer paths that use internal topic IDs.
                   if (!error && api!.version <= 8) {

@@ -3038,6 +3038,13 @@ async function fetchAcrossLeadershipChange (
   return { sentTo, response }
 }
 
+test('fetch should regroup when the topic ID still resolves but its partitions disappeared', async t => {
+  const { sentTo, response } = await fetchAcrossLeadershipChange(t, [0], [])
+
+  deepStrictEqual(sentTo, [0])
+  deepStrictEqual(response.responses, [])
+})
+
 test('fetch should not retry against the new leader when the request partitions move to another node', async t => {
   // Retrying against node 1 would reuse the fetch session of the caller's own requests to node 1
   const { sentTo, response } = await fetchAcrossLeadershipChange(t, [0], [1])

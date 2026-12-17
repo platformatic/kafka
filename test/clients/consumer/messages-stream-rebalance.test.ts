@@ -19,7 +19,7 @@ import {
   ProtocolError,
   ResponseError
 } from '../../../src/index.ts'
-import { kAutocommit, kForgetRevokedPartitions, kGetFetchNode, kRefreshOffsetsAndFetch } from '../../../src/symbols.ts'
+import { kAutocommit, kForgetRevokedPartitions, kGetFetchNode, kRefreshOffsetsAndFetch, kTopicDeleted } from '../../../src/symbols.ts'
 import { createConsumer, mockConnectionPoolGet, mockMetadata, mockMethod } from '../../helpers.ts'
 
 const topic = 'test-topic'
@@ -1133,6 +1133,25 @@ test('should refresh fallback offsets when offset out of range fetch errors omit
   strictEqual(listOffsetRequests.at(-1).partitions[topic][0], 0)
 
   stream.destroy()
+})
+
+test('a late ListOffsets response cannot restore a deleted topic', async t => {
+  const consumer = createConsumerMock(t, () => {})
+  const stream = createStream(consumer)
+  t.after(() => stream.destroy())
+  await once(stream, 'offsets')
+
+  // Even if metadata already shows a recreation, the pending offsets belong to the old topic.
+  t.mock.getter(consumer, 'currentMetadata', () => createMetadata())
+  mockMethod(consumer, 'listOffsets', 1, null, null, (_original, _options, callback) => {
+    stream[kTopicDeleted](topic)
+    callback(null, new Map([[topic, [42n]]]))
+  })
+
+  stream[kRefreshOffsetsAndFetch]()
+  strictEqual(stream.offsetsToFetch.has(`${topic}:0`), false)
+  stream[kRefreshOffsetsAndFetch]()
+  strictEqual(stream.offsetsToFetch.get(`${topic}:0`), 0n)
 })
 
 test('autocommit callback should wait for commit completion', async t => {

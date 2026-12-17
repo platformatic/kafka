@@ -48,6 +48,7 @@ import {
 import { type Callback } from '../../apis/definitions.ts'
 import { FetchIsolationLevels, FindCoordinatorKeyTypes } from '../../apis/enumerations.ts'
 import { type FindCoordinatorRequest, type FindCoordinatorResponse } from '../../apis/metadata/find-coordinator-v6.ts'
+import type { MetadataResponse } from '../../apis/metadata/metadata-v12.ts'
 import {
   consumerCommitsChannel,
   consumerConsumesChannel,
@@ -81,6 +82,7 @@ import {
   kForgetRevokedPartitions,
   kGetFetchNode,
   kRefreshOffsetsAndFetch,
+  kTopicDeleted,
   kUpdateCommittedOffset
 } from '../../symbols.ts'
 import { emitExperimentalApiWarning } from '../../utils.ts'
@@ -88,6 +90,7 @@ import {
   Base,
   type BaseEvents,
   type PartitionLeader,
+  kAcceptMetadataResponse,
   kAfterCreate,
   kCheckNotClosed,
   kClosed,
@@ -980,7 +983,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     topics: FetchRequestTopic[],
     topicIds: Map<string, string>,
     now: number
-  ): number {
+  ): number | undefined {
     let requestNode: number | undefined
 
     for (const topicRequest of topics) {
@@ -991,6 +994,11 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       }
 
       for (const { partition } of topicRequest.partitions) {
+        // Legacy brokers keep the topic name as its ID even after its partitions disappear.
+        if (!metadata.topics.get(topic)!.partitions[partition]) {
+          return undefined
+        }
+
         const node = this[kGetFetchNode](metadata, topic, partition, now)
 
         if (requestNode === undefined) {
@@ -1021,8 +1029,9 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
       for (const { partition } of topicRequest.partitions) {
         if (
-          metadata.topics.get(topic)!.partitions[partition].leader !== node &&
-          this[kGetFetchNode](metadata, topic, partition, now) !== node
+          !metadata.topics.get(topic)!.partitions[partition] ||
+          (metadata.topics.get(topic)!.partitions[partition].leader !== node &&
+            this[kGetFetchNode](metadata, topic, partition, now) !== node)
         ) {
           return false
         }
@@ -1094,8 +1103,9 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           // On a retry after leadership moved off options.node, answer empty so the caller regroups the partitions:
           // resending collides with another fetch session (INVALID_FETCH_SESSION_EPOCH) or hits NOT_LEADER_OR_FOLLOWER.
           if (
-            attempt > 0 &&
-            (node !== options.node || !this.#nodeServesRequest(metadata!, node, options.topics, topicIds, now))
+            node === undefined ||
+            (attempt > 0 &&
+              (node !== options.node || !this.#nodeServesRequest(metadata!, node, options.topics, topicIds, now)))
           ) {
             retryCallback(null, { throttleTimeMs: 0, errorCode: 0, sessionId: 0, responses: [], nodeEndpoints: [] })
             return
@@ -1283,11 +1293,29 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                       return
                     }
 
+                    // Fetch alone cannot distinguish a deleted topic from a stale partition.
+                    if (
+                      this.#streams.size &&
+                      !findErrorBy(error, 'canRetry', false) &&
+                      (findErrorBy(error, 'apiId', 'UNKNOWN_TOPIC_OR_PARTITION') ||
+                        findErrorBy(error, 'apiId', 'UNKNOWN_TOPIC_ID'))
+                    ) {
+                      this.#fetchSessions.delete(node)
+                      const topics = options.topics.map(t => topicIds.get(t.topicId)!).filter(Boolean)
+                      this[kMetadata]({ topics, forceUpdate: true }, (metadataError, updated) => {
+                        if (updated?.topics.values().some(topic => topic.partitionsCount === 0)) {
+                          retryCallback(null, { throttleTimeMs: 0, errorCode: 0, sessionId: 0, responses: [], nodeEndpoints: [] })
+                          return
+                        }
+
+                        retryCallback(metadataError ?? error)
+                      })
+                      return
+                    }
+
                     // NOT_LEADER_OR_FOLLOWER/LEADER_NOT_AVAILABLE mean leadership just moved (broker
                     // rebalance/leader election); without a refresh here, kPerformWithRetry repeats
                     // the same request against the stale cached leader until retries exhaust.
-                    // UNKNOWN_TOPIC_OR_PARTITION also carries hasStaleMetadata but is deliberately
-                    // excluded: broadening this to it breaks deleted-topic handling (see git history).
                     if (
                       findErrorBy(error, 'apiId', 'FENCED_LEADER_EPOCH') ||
                       findErrorBy(error, 'apiId', 'NOT_LEADER_OR_FOLLOWER') ||
@@ -1563,19 +1591,18 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
               })
             },
             concurrentCallback,
-            0
+            0,
+            [],
+            error => this.#streams.size > 0 && !!findErrorBy(error, 'apiId', 'UNKNOWN_TOPIC_OR_PARTITION')
           )
         },
         (error, responses) => {
           if (error) {
-            // Mirrors the fetch() handling: right after a topic is created or its leadership moves,
-            // the cached leader is briefly stale and the broker answers with one of these three
-            // errors. Retrying once against fresh metadata clears the race instead of surfacing it.
-            // UNKNOWN_TOPIC_OR_PARTITION also carries hasStaleMetadata but is deliberately excluded,
-            // same as in fetch(), to avoid masking deleted-topic handling.
+            // Refresh once when a leadership change or deletion races the offset lookup.
             if (
               !forceUpdateMetadata &&
               (NetworkError.isRetryable(error) ||
+                (this.#streams.size > 0 && !!findErrorBy(error, 'apiId', 'UNKNOWN_TOPIC_OR_PARTITION')) ||
                 findErrorBy(error, 'apiId', 'FENCED_LEADER_EPOCH') ||
                 findErrorBy(error, 'apiId', 'NOT_LEADER_OR_FOLLOWER') ||
                 findErrorBy(error, 'apiId', 'LEADER_NOT_AVAILABLE'))
@@ -2273,7 +2300,10 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   }
 
   #updateAssignments (newAssignments: TopicPartition[], callback: CallbackWithPromise<void>): void {
-    this[kMetadata]({ topics: this.topics.current }, (error, metadata) => {
+    // A recreated topic has a new UUID, even if its old metadata has not expired yet.
+    const topics = this.topics.current
+    const forceUpdate = topics.some(topic => this.currentMetadata?.topics.get(topic)?.partitionsCount === 0)
+    this[kMetadata]({ topics, forceUpdate }, (error, metadata) => {
       if (!this.#membershipActive) {
         callback(null)
         return
@@ -3148,6 +3178,30 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       },
       callback
     )
+  }
+
+  // Kafka returns an empty partition list for a deleted topic. Keep the healthy topics and
+  // let the normal metadata refresh and group assignment discover a recreation.
+  override [kAcceptMetadataResponse] (response: MetadataResponse): boolean {
+    const missing: string[] = []
+    for (const { name, errorCode, partitions } of response.topics) {
+      if (errorCode === protocolErrors.UNKNOWN_TOPIC_OR_PARTITION.code && name && !partitions.length) {
+        if (!this.#streams.values().some(stream => stream.topics.includes(name))) {
+          return false
+        }
+        missing.push(name)
+      } else if (errorCode || partitions.some(partition => partition.errorCode)) {
+        return false
+      }
+    }
+
+    for (const topic of missing) {
+      for (const stream of this.#streamsConsuming(new Set([topic]))) {
+        stream[kTopicDeleted](topic)
+      }
+    }
+
+    return missing.length > 0
   }
 
   #performGroupOperation<ReturnType> (

@@ -6,6 +6,11 @@ deliver records. The failed partition retains its offset and is excluded from fe
 `fetchErrorBackoff` milliseconds (default: `500`). Set this consumer or `consume()` option
 to `0` to retry on the next fetch without backoff. Other errors retain their existing handling.
 
+When metadata confirms that a subscribed topic has been deleted, each affected stream emits
+`topicDeleted` with the topic name and continues fetching its other topics. This works with both
+group protocols, independently of `recoverFetchErrors`. If all its topics disappear, the stream
+stays open and idle. The subscription is retained so a recreated topic can be assigned again.
+
 With `recoverFetchErrors: true`, a fetch which fails with errors that can all be retried, after the client's
 `retries`, does not destroy the stream either: the stream emits `fetchError` with the error, and fetches the
 partitions of that request again from the same offsets after `fetchErrorBackoff`. A failed metadata refresh before

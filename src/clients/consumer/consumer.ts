@@ -1529,7 +1529,18 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       topics = this.topics.current
     }
 
-    this[kMetadata]({ topics, forceUpdate: forceUpdateMetadata }, (error, metadata) => {
+    // A classic follower can receive partitions for a recreated topic before its cached deletion expires.
+    const forceUpdate =
+      forceUpdateMetadata ||
+      (!this.#useConsumerGroupProtocol &&
+        !!this.assignments?.some(
+          ({ topic, partitions }) =>
+            partitions.length > 0 &&
+            this.currentMetadata?.topics.get(topic)?.partitionsCount === 0 &&
+            topics.includes(topic)
+        ))
+
+    this[kMetadata]({ topics, forceUpdate }, (error, metadata) => {
       if (error) {
         callback(error)
         return

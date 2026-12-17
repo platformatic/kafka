@@ -27,7 +27,6 @@ import {
   joinGroupV5,
   joinGroupV9,
   leaveGroupV5,
-  listOffsetsV9,
   offsetCommitV9,
   offsetFetchV3,
   offsetFetchV9,
@@ -4634,20 +4633,63 @@ test('listOffsets should accept a custom isolation level in strict mode', async 
 })
 
 test('listOffsets should retry when a partition is still unknown after refreshing metadata', async t => {
-  const topic = await createTopic(t, true, 1)
-  const consumer = createConsumer(t, { retryDelay: 10 })
+  const topic = 'test-topic'
+  const consumer = createConsumer(t, { retryDelay: 0 })
+  const metadata = createPreferredReplicaMetadata(topic, randomUUID())
+  const refreshes: boolean[] = []
+  let attempts = 0
+
+  mockMethod(consumer, 'joinGroup', 1, null, null, (_original, _options, callback) => {
+    consumer.memberId = 'member'
+    callback(null, consumer.memberId)
+  })
+  mockMetadata(consumer, () => true, null, null, (_original, options, callback) => {
+    refreshes.push(!!options.forceUpdate)
+    callback(null, metadata)
+    return true
+  })
+  mockConnectionPoolGet(consumer[kConnections], () => true, null, null, (_original, _broker, callback) => {
+    callback(null, { instanceId: 1 })
+    return true
+  })
+  mockMethod(consumer, kGetApi, () => true, null, null, (_original, name, callback) => {
+    strictEqual(name, 'ListOffsets')
+    callback(null, (...args: unknown[]) => {
+      const done = args.at(-1) as Callback<unknown>
+      // The leader is still unavailable immediately after the first metadata refresh.
+      if (++attempts <= 2) {
+        done(new ProtocolError('UNKNOWN_TOPIC_OR_PARTITION'))
+        return
+      }
+
+      done(null, { topics: [{ name: topic, partitions: [{ partitionIndex: 0, offset: 42n }] }] })
+    })
+    return true
+  })
+
   const stream = await consumer.consume({ topics: [topic], mode: 'earliest' })
   await once(stream, 'offsets')
+  deepStrictEqual(refreshes, [false, true, true])
+  strictEqual(stream.offsetsToFetch.get(`${topic}:0`), 42n)
+})
 
-  // The leader is not ready for either the initial request or the immediate metadata refresh.
-  let failures = 0
-  mockAPI(consumer[kConnections], listOffsetsV9.api.key, null, null, (_original, ...args) => {
-    args.at(-1)(new ProtocolError('UNKNOWN_TOPIC_OR_PARTITION'))
-    return ++failures < 2
+test('listOffsets should refresh a cached deletion when a classic follower receives partitions again', async t => {
+  const topic = 'test-topic'
+  const consumer = createConsumer(t, { groupProtocol: 'classic' })
+  const deleted = createPreferredReplicaMetadata(topic, randomUUID(), 0)
+  const recreated = createPreferredReplicaMetadata(topic, randomUUID())
+  consumer.assignments = [{ topic, partitions: [0] }]
+  t.mock.getter(consumer, 'currentMetadata', () => deleted)
+  mockMetadata(consumer, 1, null, null, (_original, options, callback) => {
+    callback(null, options.forceUpdate ? recreated : deleted)
+  })
+  mockConnectionPoolGet(consumer[kConnections], 1, null, { instanceId: 1 })
+  mockMethod(consumer, kGetApi, 1, null, (...args: unknown[]) => {
+    const done = args.at(-1) as Callback<unknown>
+    done(null, { topics: [{ name: topic, partitions: [{ partitionIndex: 0, offset: 0n }] }] })
   })
 
   const offsets = await consumer.listOffsets({ topics: [topic] })
-  strictEqual(failures, 2)
   deepStrictEqual(offsets.get(topic), [0n])
 })
 

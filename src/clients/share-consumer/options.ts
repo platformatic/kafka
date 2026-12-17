@@ -19,6 +19,7 @@ export const shareConsumerOptionsSchema = {
     groupId: idProperty,
     context: true,
     leaveGroupTimeout: { type: 'number', minimum: 0 },
+    checkCrcs: { type: 'boolean' },
     ...shareFetchOptionsProperties
   },
   required: ['groupId'],

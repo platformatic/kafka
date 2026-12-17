@@ -94,6 +94,7 @@ Options:
 | streamContext                   | `unknown`                                                    |                           | Default opaque user data for `MessagesStream` instances created by this consumer. It is forwarded to stream-owned `ConnectionPool` and `Connection` instances. Kafka never reads, mutates, or interprets this value.                                                                                                                                                                                 |
 | leaveGroupTimeout               | `number`                                                     | Unset                     | Maximum time in milliseconds to wait for a leave request during [`close()`](#closeforce-callback). `0` skips the request, including the temporary leave heartbeat for static members. Defaults to `requestTimeout`. |
 | groupLostRejoinDelay            | `number`                                                     | `0`                       | Time in milliseconds after `consumer:group:lost` before the consumer joins the group again, then between further tries until one succeeds. `0` does not join again. Classic group protocol only. See [Events](#events). |
+| checkCrcs                       | `boolean`                                                    | `false`                   | Verifies the CRC of each fetched record batch. See [Verifying fetched records](#verifying-fetched-records). |
 
 It also supports all the constructor options of `Base`.
 
@@ -403,6 +404,21 @@ the message metadata, so applications can report it at whatever rate they choose
 | `EARLIEST` | Consume messages from the earliest available on the broker. |
 | `DURATION` | Consume messages not older than `fallbackDuration`.         |
 | `FAIL`     | Throw an exception.                                         |
+
+### Verifying fetched records
+
+Each record batch carries a CRC32C of its content, which is computed by the producer. A broker verifies it when
+the batch is produced, but not when it is fetched, so a batch which is damaged on the disk of the broker or on
+the way to the consumer is delivered as it is.
+
+With `checkCrcs: true` the consumer verifies the CRC of each batch it fetches, including the ones read with
+[`fetch`](#fetchkey-value-headerkey-headervalueoptions-callback). A batch which does not match fails the request
+with a `CorruptedRecordsBatchError` (code `PLT_KFK_CORRUPTED_RECORDS_BATCH`), which destroys the stream: none of
+the records of the response are delivered. The error has the `firstOffset` of the batch, the `crc` it carries and
+the `computedCrc` of its content.
+
+The option is off by default. The verification reads every byte of the fetched batches once more, which uses
+additional CPU time on the consumer.
 
 ### `close([force][, callback])`
 

@@ -992,3 +992,37 @@ test('parseResponse preserves nullable records', () => {
 
   deepStrictEqual(response.responses[0]!.partitions.map(partition => partition.records?.length === 1 ? partition.records[0].records[0].value?.toString() : partition.records), [null, [], 'value'])
 })
+
+test('parseResponse verifies the CRC of the records only when the reader asks for it', () => {
+  const recordsBatch = Buffer.from(
+    createRecordsBatch([{ topic: 'test-topic', value: Buffer.from('test-value'), timestamp: 1720000000000n }]).buffer
+  )
+  // The last byte of the value
+  recordsBatch[recordsBatch.length - 2] ^= 0xff
+
+  const writer = Writer.create()
+    .appendInt32(0) // throttleTimeMs
+    .appendInt16(0) // errorCode (success)
+    .appendInt32(123) // sessionId
+    .appendArray([{ topicId: '12345678-1234-1234-1234-123456789abc' }], (w, topic) => {
+      w.appendUUID(topic.topicId).appendArray([0], (w, partitionIndex) => {
+        w.appendInt32(partitionIndex)
+          .appendInt16(0) // errorCode
+          .appendInt64(100n) // highWatermark
+          .appendInt64(100n) // lastStableOffset
+          .appendInt64(0n) // logStartOffset
+          .appendArray([], () => {}) // abortedTransactions
+          .appendInt32(-1) // preferredReadReplica
+          .appendUnsignedVarInt(recordsBatch.length + 1)
+          .append(recordsBatch)
+      })
+    })
+    .appendInt8(0) // Root tagged fields
+
+  const response = parseResponse(1, 1, 17, Reader.from(writer))
+  strictEqual(response.responses[0].partitions[0].records![0].records.length, 1)
+
+  const reader = Reader.from(writer)
+  reader.checkCrcs = true
+  throws(() => parseResponse(1, 1, 17, reader), { code: 'PLT_KFK_CORRUPTED_RECORDS_BATCH' })
+})

@@ -50,6 +50,7 @@ import {
   createTopic,
   createTracingChannelVerifier,
   executeWithTimeout,
+  isKafka,
   kafkaBootstrapServers,
   kafkaSingleBootstrapServers,
   mockedErrorMessage,
@@ -2499,13 +2500,65 @@ test('metrics should track the number of consumed messages', async t => {
   }
 })
 
-test('should properly handle deleting topics in between', async t => {
+for (const groupProtocol of ['classic', 'consumer'] as const) {
+  const skip = groupProtocol === 'consumer' && isKafka(['7.5.0', '7.6.0', '7.7.0', '7.8.0', '7.9.0'])
+  test(`a deleted topic does not stop the other topic (${groupProtocol})`, { skip, timeout: 60_000 }, async t => {
+    const admin = createAdmin(t)
+    const producer = createProducer(t)
+    const groupId = createTestGroupId()
+    const kept = await createTopic(t, true, 2)
+    const removed = await createTopic(t, true, 2)
+    const received = new Set<string>()
+    const options = { groupProtocol, groupRemoteAssignor: 'range', heartbeatInterval: 300 }
+    const consumers = [createConsumer(t, groupId, options), createConsumer(t, groupId, { ...options, recoverFetchErrors: true })]
+    const deletions: string[][] = []
+
+    for (const consumer of consumers) {
+      const stream = await consumer.consume({
+        topics: [kept, removed],
+        mode: MessagesStreamModes.COMMITTED,
+        fallbackMode: MessagesStreamFallbackModes.EARLIEST,
+        autocommit: 1000
+      })
+      const deleted: string[] = []
+      deletions.push(deleted)
+      stream.on('topicDeleted', topic => deleted.push(topic))
+      stream.on('data', message => received.add(message.value!))
+    }
+
+    async function deliver (topic: string, stage: string) {
+      const messages = [0, 1].map(partition => ({ topic, partition, value: `${stage}-${partition}` }))
+      await producer.send({ messages })
+      await waitFor(() => {
+        for (const { value } of messages) {
+          ok(received.has(value), value)
+        }
+      }, { timeout: 15_000 })
+    }
+
+    const assigned = () => consumers.map(c => c.assignments?.find(a => a.topic === removed)?.partitions.length ?? 0)
+    await waitFor(() => deepStrictEqual(assigned(), [1, 1]), { timeout: 15_000 })
+    await deliver(kept, 'before')
+
+    await admin.deleteTopics({ topics: [removed] })
+    await waitFor(() => deepStrictEqual(deletions, [[removed], [removed]]), { timeout: 15_000 })
+    await deliver(kept, 'after')
+
+    // Let the group revoke the old partitions before recreating the topic with the same name.
+    await waitFor(() => deepStrictEqual(assigned(), [0, 0]), { timeout: 15_000 })
+    await admin.createTopics({ topics: [removed], partitions: 2 })
+    await deliver(removed, 'recreated')
+    deepStrictEqual(deletions, [[removed], [removed]])
+  })
+}
+
+test('should properly handle deleting topics in between', { timeout: 30_000 }, async t => {
   const admin = createAdmin(t)
   const topic1 = await createTopic(t)
   const topic2 = await createTopic(t)
   const topic3 = await createTopic(t)
 
-  const consumer = createConsumer(t, undefined, { retries: 5 })
+  const consumer = createConsumer(t, undefined, { retries: true })
   await admin.createTopics({ topics: [topic1, topic2, topic3] })
 
   const stream1 = await consumer.consume({
@@ -2518,7 +2571,7 @@ test('should properly handle deleting topics in between', async t => {
   t.after(() => stream1.close())
   stream1.resume()
 
-  const errorPromise = once(stream1, 'error')
+  const deleted = once(stream1, 'topicDeleted')
 
   await admin.deleteTopics({ topics: [topic1] })
 
@@ -2533,14 +2586,9 @@ test('should properly handle deleting topics in between', async t => {
   t.after(() => stream2.close())
   stream2.resume()
 
-  // Depending on timing, stream1 can either emit a stale metadata error
-  // or stop fetching once the assignment changes after metadata refresh.
-  const error = await Promise.race([errorPromise.then(([err]) => err), once(stream2, 'fetch').then(() => null)])
-
-  if (error) {
-    const protocolError = error.findBy('hasStaleMetadata', true)
-    strictEqual(protocolError?.apiId, 'UNKNOWN_TOPIC_OR_PARTITION')
-  }
+  deepStrictEqual(await deleted, [topic1])
+  await once(stream2, 'fetch')
+  strictEqual(stream1.destroyed, false)
 
   // Create a third stream. Since it adds a new topic, it will force a metadata refresh
   const stream3 = await consumer.consume({

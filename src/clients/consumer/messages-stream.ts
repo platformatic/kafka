@@ -29,6 +29,7 @@ import {
   kDeserializationError,
   kFlushLingeringCommits,
   kForgetRevokedPartitions,
+  kTopicDeleted,
   kHasLingeringCommits,
   kGetFetchNode,
   kInstance,
@@ -153,6 +154,7 @@ export class MessagesStream<
   #batchSize: number
   #options: ConsumeOptions<Key, Value, HeaderKey, HeaderValue>
   #topics: string[]
+  #deletedTopics: Set<string>
   #offsetsToFetch: Map<string, bigint>
   #assignedPartitions: Set<string>
   #offsetsToCommit: Map<string, CommitOptionsPartition>
@@ -289,6 +291,7 @@ export class MessagesStream<
     this.#maxFetches = maxFetches ?? 0
     this.#batchSize = batchSize
     this.#topics = structuredClone(options.topics)
+    this.#deletedTopics = new Set()
     this.#inflightNodes = new Map()
     this.#residuals = []
     this.#partitionBackoffs = new Map()
@@ -617,6 +620,7 @@ export class MessagesStream<
   addListener (event: 'fetch', listener: () => void): this
   addListener (event: 'partitionError', listener: (error: PartitionFetchError) => void): this
   addListener (event: 'fetchError', listener: (error: Error) => void): this
+  addListener (event: 'topicDeleted', listener: (topic: string) => void): this
   addListener (event: 'offsets', listener: () => void): this
   addListener (event: 'offsetRecovered', listener: (event: OffsetRecoveredEvent) => void): this
   addListener (event: 'data', listener: (item: Item) => void): this
@@ -635,6 +639,7 @@ export class MessagesStream<
   on (event: 'fetch', listener: () => void): this
   on (event: 'partitionError', listener: (error: PartitionFetchError) => void): this
   on (event: 'fetchError', listener: (error: Error) => void): this
+  on (event: 'topicDeleted', listener: (topic: string) => void): this
   on (event: 'offsets', listener: () => void): this
   on (event: 'offsetRecovered', listener: (event: OffsetRecoveredEvent) => void): this
   on (event: 'data', listener: (item: Item) => void): this
@@ -653,6 +658,7 @@ export class MessagesStream<
   once (event: 'fetch', listener: () => void): this
   once (event: 'partitionError', listener: (error: PartitionFetchError) => void): this
   once (event: 'fetchError', listener: (error: Error) => void): this
+  once (event: 'topicDeleted', listener: (topic: string) => void): this
   once (event: 'offsets', listener: () => void): this
   once (event: 'offsetRecovered', listener: (event: OffsetRecoveredEvent) => void): this
   once (event: 'data', listener: (item: Item) => void): this
@@ -671,6 +677,7 @@ export class MessagesStream<
   prependListener (event: 'fetch', listener: () => void): this
   prependListener (event: 'partitionError', listener: (error: PartitionFetchError) => void): this
   prependListener (event: 'fetchError', listener: (error: Error) => void): this
+  prependListener (event: 'topicDeleted', listener: (topic: string) => void): this
   prependListener (event: 'offsets', listener: () => void): this
   prependListener (event: 'offsetRecovered', listener: (event: OffsetRecoveredEvent) => void): this
   prependListener (event: 'data', listener: (item: Item) => void): this
@@ -689,6 +696,7 @@ export class MessagesStream<
   prependOnceListener (event: 'fetch', listener: () => void): this
   prependOnceListener (event: 'partitionError', listener: (error: PartitionFetchError) => void): this
   prependOnceListener (event: 'fetchError', listener: (error: Error) => void): this
+  prependOnceListener (event: 'topicDeleted', listener: (topic: string) => void): this
   prependOnceListener (event: 'offsets', listener: () => void): this
   prependOnceListener (event: 'offsetRecovered', listener: (event: OffsetRecoveredEvent) => void): this
   prependOnceListener (event: 'data', listener: (item: Item) => void): this
@@ -768,6 +776,34 @@ export class MessagesStream<
     if (this.readableLength === 0 || this.readableLength < this.readableHighWaterMark) {
       process.nextTick(() => this.#fetch())
     }
+  }
+
+  [kTopicDeleted] (topic: string): void {
+    if (this.#deletedTopics.has(topic) || this.destroyed) {
+      return
+    }
+
+    // Invalidate outstanding responses before dropping positions, including in non-committed modes.
+    this.#deletedTopics.add(topic)
+    for (const key of this.#offsetsToFetch.keys()) {
+      if (key.startsWith(`${topic}:`)) {
+        this.#offsetsToFetch.delete(key)
+        this.#offsetsCommitted.delete(key)
+        this.#partitionsEpochs.delete(key)
+      }
+    }
+    this[kForgetRevokedPartitions]()
+
+    for (const [key, pending] of this.#offsetsToCommit) {
+      if (pending.topic === topic) {
+        this.#offsetsToCommit.delete(key)
+        this.#commitSkipped(topic, pending.partition, pending.offset)
+        this.#settleCommitWaiters(topic, pending.partition, pending.offset, null)
+      }
+    }
+
+    this.emit('topicDeleted', topic)
+    this[kResumeFetch]()
   }
 
   // With recoverFetchErrors, a fetch which failed only because the client ran out of retries keeps the stream
@@ -1752,6 +1788,10 @@ export class MessagesStream<
   }
 
   [kUpdateCommittedOffset] (topic: string, partition: number, offset: bigint): void {
+    if (this.#deletedTopics.has(topic)) {
+      return
+    }
+
     const key = partitionKey(topic, partition)
     const previous = this.#offsetsCommitted.get(key)
 
@@ -2001,6 +2041,9 @@ export class MessagesStream<
           // Keep offsets produced while the commit was in flight, and retry the failed snapshot
           // without replacing a newer offset for the same partition.
           for (const offset of offsets) {
+            if (this.#deletedTopics.has(offset.topic)) {
+              continue
+            }
             const key = partitionKey(offset.topic, offset.partition)
             const current = this.#offsetsToCommit.get(key)
             if (!current || current.offset < offset.offset) {
@@ -2067,7 +2110,8 @@ export class MessagesStream<
       return
     }
 
-    // List topic offsets
+    // A ListOffsets request started before a deletion cannot confirm a recreation.
+    const offsetsEpoch = this.#offsetsEpoch
     this.#consumer.listOffsets(
       {
         topics: this.#topics,
@@ -2087,6 +2131,16 @@ export class MessagesStream<
 
           callback(error)
           return
+        }
+
+        for (const topic of this.#deletedTopics) {
+          if (
+            offsetsEpoch === this.#offsetsEpoch &&
+            offsets!.has(topic) &&
+            this.#consumer.currentMetadata?.topics.get(topic)?.partitionsCount
+          ) {
+            this.#deletedTopics.delete(topic)
+          }
         }
 
         if (this.#mode !== MessagesStreamModes.COMMITTED) {
@@ -2340,6 +2394,10 @@ export class MessagesStream<
     }
 
     for (const [topic, partitions] of offsets) {
+      if (this.#deletedTopics.has(topic)) {
+        continue
+      }
+
       for (let i = 0; i < partitions.length; i++) {
         const key = partitionKey(topic, i)
 
@@ -2412,6 +2470,10 @@ export class MessagesStream<
   }
 
   #assignmentsForTopic (topic: string): GroupAssignment | undefined {
+    if (this.#deletedTopics.has(topic)) {
+      return
+    }
+
     return this.#consumer.assignments?.find(assignment => assignment.topic === topic)
   }
 

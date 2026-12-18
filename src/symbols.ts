@@ -3,6 +3,7 @@
 export const kInstance = Symbol('plt.kafka.base.instance')
 export const kRefreshOffsetsAndFetch = Symbol('plt.kafka.messagesStream.refreshOffsetsAndFetch')
 export const kForgetRevokedPartitions = Symbol('plt.kafka.messagesStream.forgetRevokedPartitions')
+export const kTopicDeleted = Symbol('plt.kafka.topicDeleted')
 export const kAutocommit = Symbol('plt.kafka.messagesStream.autocommit')
 export const kPendingCommitTargets = Symbol('plt.kafka.messagesStream.pendingCommitTargets')
 export const kHasLingeringCommits = Symbol('plt.kafka.messagesStream.hasLingeringCommits')

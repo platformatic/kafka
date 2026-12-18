@@ -1529,18 +1529,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       topics = this.topics.current
     }
 
-    // A classic follower can receive partitions for a recreated topic before its cached deletion expires.
-    const forceUpdate =
-      forceUpdateMetadata ||
-      (!this.#useConsumerGroupProtocol &&
-        !!this.assignments?.some(
-          ({ topic, partitions }) =>
-            partitions.length > 0 &&
-            this.currentMetadata?.topics.get(topic)?.partitionsCount === 0 &&
-            topics.includes(topic)
-        ))
-
-    this[kMetadata]({ topics, forceUpdate }, (error, metadata) => {
+    this[kMetadata]({ topics, forceUpdate: forceUpdateMetadata }, (error, metadata) => {
       if (error) {
         callback(error)
         return
@@ -3202,7 +3191,25 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           return
         }
 
-        callback(error, this.#decodeProtocolAssignment(response!.assignment))
+        const assigned = this.#decodeProtocolAssignment(response!.assignment)
+        const topics: string[] = []
+        const metadata = this.currentMetadata
+
+        // Refresh cached deletions before the streams restore offsets for newly assigned partitions.
+        for (const { topic, partitions } of assigned) {
+          if (partitions.length > 0 && metadata?.topics.get(topic)?.partitionsCount === 0) {
+            topics.push(topic)
+          }
+        }
+
+        if (topics.length === 0) {
+          callback(null, assigned)
+          return
+        }
+
+        this[kMetadata]({ topics, forceUpdate: true }, error => {
+          callback(error, assigned)
+        })
       }
     )
   }

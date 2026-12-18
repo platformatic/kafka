@@ -12,6 +12,7 @@ import {
 } from '../../../src/apis/metadata/find-coordinator-v6.ts'
 import { kApis, kConnections, kCreateConnectionPool, kGetApi, kOptions } from '../../../src/clients/base/base.ts'
 import { TopicsMap } from '../../../src/clients/consumer/topics-map.ts'
+import { encodeConsumerProtocolAssignment } from '../../../src/clients/consumer/consumer-protocol.ts'
 import {
   consumerGroupHeartbeatV1,
   fetchV12,
@@ -4673,25 +4674,65 @@ test('listOffsets should retry when a partition is still unknown after refreshin
   strictEqual(stream.offsetsToFetch.get(`${topic}:0`), 42n)
 })
 
-test('listOffsets should refresh a cached deletion when a classic follower receives partitions again', async t => {
-  const topic = 'test-topic'
-  const consumer = createConsumer(t, { groupProtocol: 'classic' })
-  const deleted = createPreferredReplicaMetadata(topic, randomUUID(), 0)
-  const recreated = createPreferredReplicaMetadata(topic, randomUUID())
-  consumer.assignments = [{ topic, partitions: [0] }]
-  t.mock.getter(consumer, 'currentMetadata', () => deleted)
-  mockMetadata(consumer, 1, null, null, (_original, options, callback) => {
-    callback(null, options.forceUpdate ? recreated : deleted)
-  })
-  mockConnectionPoolGet(consumer[kConnections], 1, null, { instanceId: 1 })
-  mockMethod(consumer, kGetApi, 1, null, (...args: unknown[]) => {
-    const done = args.at(-1) as Callback<unknown>
-    done(null, { topics: [{ name: topic, partitions: [{ partitionIndex: 0, offset: 0n }] }] })
-  })
+for (const scenario of ['recreated', 'healthy', 'unassigned', 'failed refresh'] as const) {
+  test(`joinGroup should refresh cached deletions only for assigned partitions (${scenario})`, async t => {
+    const topic = 'test-topic'
+    const consumer = createConsumer(t, { groupProtocol: 'classic', retries: 0 })
+    let metadata = createPreferredReplicaMetadata(topic, randomUUID(), scenario === 'healthy' ? 1 : 0)
+    const assignments = [{ topic, partitions: scenario === 'unassigned' ? [] : [0] }]
+    const refreshes: string[][] = []
+    const error = new NetworkError('Metadata refresh failed.', { canRetry: false })
+    consumer.topics.track(topic)
+    t.mock.getter(consumer, 'currentMetadata', () => metadata)
 
-  const offsets = await consumer.listOffsets({ topics: [topic] })
-  deepStrictEqual(offsets.get(topic), [0n])
-})
+    mockMetadata(consumer, () => true, null, null, (_original, options, callback) => {
+      if (options.forceUpdate) {
+        refreshes.push(options.topics)
+        // The assignment must not become visible before its metadata is refreshed.
+        strictEqual(consumer.assignments, null)
+        if (scenario === 'failed refresh') {
+          callback(error)
+          return true
+        }
+        metadata = createPreferredReplicaMetadata(topic, randomUUID())
+      }
+      callback(null, metadata)
+      return true
+    })
+    mockConnectionPoolGetFirstAvailable(consumer[kConnections], 1, null, { instanceId: 0 })
+    mockConnectionPoolGet(consumer[kConnections], () => true, null, null, (_original, _broker, callback) => {
+      callback(null, { instanceId: 0 })
+      return true
+    })
+    mockMethod(consumer, kGetApi, () => true, null, null, (_original, name, callback) => {
+      callback(null, (...args: unknown[]) => {
+        const done = args.at(-1) as Callback<unknown>
+        if (name === 'FindCoordinator') {
+          done(null, { coordinators: [{ key: consumer.groupId, nodeId: 0 }] })
+        } else if (name === 'JoinGroup') {
+          done(null, { memberId: 'follower', leader: 'leader', generationId: 1, protocolName: 'roundrobin', members: [] })
+        } else if (name === 'SyncGroup') {
+          done(null, { assignment: encodeConsumerProtocolAssignment({ version: 0, assignedPartitions: assignments }) })
+        } else {
+          strictEqual(name, 'LeaveGroup')
+          done(null, {})
+        }
+      })
+      return true
+    })
+
+    if (scenario === 'failed refresh') {
+      await rejects(consumer.joinGroup(), /Metadata refresh failed/)
+      strictEqual(consumer.assignments, null)
+    } else {
+      await consumer.joinGroup()
+      deepStrictEqual(consumer.assignments, scenario === 'unassigned' ? [] : assignments)
+      strictEqual(metadata.topics.get(topic)!.partitionsCount, scenario === 'unassigned' ? 0 : 1)
+    }
+
+    deepStrictEqual(refreshes, scenario === 'recreated' || scenario === 'failed refresh' ? [[topic]] : [])
+  })
+}
 
 test('listOffsets should refresh metadata and retry when leadership moves (NOT_LEADER_OR_FOLLOWER)', async t => {
   const topic = 'test-topic'

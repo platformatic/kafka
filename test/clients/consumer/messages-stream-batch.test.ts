@@ -1,4 +1,4 @@
-import { deepStrictEqual, notStrictEqual, rejects, strictEqual } from 'node:assert'
+import { deepStrictEqual, notStrictEqual, ok, rejects, strictEqual } from 'node:assert'
 import { EventEmitter, once } from 'node:events'
 import { test, type TestContext } from 'node:test'
 import { setImmediate, setTimeout } from 'node:timers/promises'
@@ -1085,3 +1085,150 @@ for (const autocommit of [true, false]) {
     }
   })
 }
+
+test('a partition paused after it was fetched is not delivered, and is fetched again once resumed', async t => {
+  const fake = new FakeConsumer()
+  fake.responses.push([partitionResponse(0, recordBatch(0, 4)), partitionResponse(1, recordBatch(0, 4))])
+  const stream = createStream(t, fake, { batch: false, maxFetches: 3 })
+
+  // The fetch event is emitted before the response is delivered
+  stream.once('fetch', () => {
+    stream.pausePartitions([{ topic, partitions: [1] }])
+
+    stream.once('fetch', () => {
+      stream.resumePartitions([{ topic, partitions: [1] }])
+      fake.responses.push([partitionResponse(1, recordBatch(0, 4))])
+    })
+  })
+
+  const messages = await Array.fromAsync(stream as unknown as AsyncIterable<Message>, message => [
+    message.partition,
+    message.offset
+  ])
+  deepStrictEqual(messages, [
+    [0, 0n], [0, 1n], [0, 2n], [0, 3n],
+    [1, 0n], [1, 1n], [1, 2n], [1, 3n]
+  ])
+  deepStrictEqual(
+    fake.fetches.map(fetch =>
+      fetch.topics.flatMap(topic => topic.partitions).map(({ partition, fetchOffset }) => [partition, fetchOffset])),
+    [[[0, 0n], [1, 0n]], [[0, 4n]], [[0, 4n], [1, 0n]]]
+  )
+})
+
+// Serves the records of each requested partition from its fetch offset up to end
+function serveRecordsUpTo (t: TestContext, fake: FakeConsumer, end: number) {
+  t.mock.method(fake, 'fetch', (options: TestFetchOptions, callback: Callback<FetchResponse>) => {
+    fake.fetches.push(options)
+    const partitions = options.topics
+      .flatMap(topic => topic.partitions)
+      .filter(({ fetchOffset }) => fetchOffset < BigInt(end))
+      .map(({ partition, fetchOffset }) =>
+        partitionResponse(partition, recordBatch(Number(fetchOffset), end - Number(fetchOffset))))
+    const delay = partitions.length ? setImmediate() : setTimeout(5)
+    delay.then(() => callback(null, { throttleTimeMs: 0, errorCode: 0, sessionId: 0, responses: [{ topicId, partitions }] }))
+  })
+}
+
+test('a partition paused from a data listener stops at the next message', async t => {
+  const fake = new FakeConsumer()
+  serveRecordsUpTo(t, fake, 4)
+  const stream = createStream(t, fake, { batch: false })
+
+  const messages: Array<[number, bigint]> = []
+  const { promise, resolve } = Promise.withResolvers<void>()
+  stream.on('data', item => {
+    const message = item as unknown as Message
+    messages.push([message.partition, message.offset])
+
+    if (message.partition === 0 && message.offset === 0n) {
+      stream.pausePartitions([{ topic, partitions: [0] }])
+    } else if (message.partition === 1 && message.offset === 3n) {
+      stream.resumePartitions([{ topic, partitions: [0] }])
+    }
+
+    if (messages.length === 8) {
+      resolve()
+    }
+  })
+
+  await promise
+  deepStrictEqual(messages, [[0, 0n], [1, 0n], [1, 1n], [1, 2n], [1, 3n], [0, 1n], [0, 2n], [0, 3n]])
+})
+
+test('a partition paused from a data listener in batch mode stops after the batch', async t => {
+  const fake = new FakeConsumer()
+  serveRecordsUpTo(t, fake, 4)
+  const stream = createStream(t, fake, { batch: 2 })
+
+  const batches: Array<[number, bigint, bigint]> = []
+  const { promise, resolve } = Promise.withResolvers<void>()
+  stream.on('data', batch => {
+    batches.push([batch.partition, batch.firstOffset, batch.lastOffset])
+
+    if (batch.partition === 0 && batch.firstOffset === 0n) {
+      stream.pausePartitions([{ topic, partitions: [0] }])
+    } else if (batch.partition === 1 && batch.lastOffset === 3n) {
+      stream.resumePartitions([{ topic, partitions: [0] }])
+    }
+
+    if (batches.length === 4) {
+      resolve()
+    }
+  })
+
+  await promise
+  deepStrictEqual(batches, [[0, 0n, 1n], [1, 0n, 1n], [1, 2n, 3n], [0, 2n, 3n]])
+})
+
+test('a partition paused while its delivery is suspended is fetched again from where it stopped', async t => {
+  const fake = new FakeConsumer()
+  serveRecordsUpTo(t, fake, 6)
+  // A buffer of 2 messages suspends the delivery almost on every push
+  const stream = createStream(t, fake, { batch: false, highWaterMark: 2 })
+
+  const delivered = new Map<number, bigint[]>([[0, []], [1, []]])
+  for await (const item of stream) {
+    const message = item as unknown as Message
+    delivered.get(message.partition)!.push(message.offset)
+
+    if (message.partition === 0 && message.offset === 0n) {
+      stream.pausePartitions([{ topic, partitions: [0] }])
+    } else if (message.partition === 1 && message.offset === 5n) {
+      stream.resumePartitions([{ topic, partitions: [0] }])
+    }
+
+    if (delivered.get(0)!.length + delivered.get(1)!.length === 12) {
+      break
+    }
+  }
+
+  const offsets = [0n, 1n, 2n, 3n, 4n, 5n]
+  deepStrictEqual(Object.fromEntries(delivered), { 0: offsets, 1: offsets })
+  ok(fake.fetches.some(fetch => fetch.topics.every(topic => topic.partitions.every(({ partition }) => partition === 1))))
+})
+
+test('the before-deserialization hook does not run on the records of a paused partition', async t => {
+  const fake = new FakeConsumer()
+  fake.responses.push([partitionResponse(0, recordBatch(0, 2)), partitionResponse(1, recordBatch(0, 2))])
+  const hooked = new Set<number>()
+  const stream = createStream(t, fake, {
+    batch: false,
+    maxFetches: 2,
+    async beforeDeserialization (_data, _type, message) {
+      hooked.add(message.partition)
+    }
+  })
+
+  // The fetch event is emitted before the hooks run
+  stream.once('fetch', () => {
+    stream.pausePartitions([{ topic, partitions: [1] }])
+  })
+
+  const messages = await Array.fromAsync(stream as unknown as AsyncIterable<Message>, message => [
+    message.partition,
+    message.offset
+  ])
+  deepStrictEqual(messages, [[0, 0n], [0, 1n]])
+  deepStrictEqual([...hooked], [0])
+})

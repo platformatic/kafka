@@ -75,6 +75,7 @@ import {
   type Offsets,
   type PartitionFetchError
 } from './types.ts'
+import type { TopicPartitionsSelection } from './types.ts'
 import { partitionKey, recoverableFetchResponse } from './utils.ts'
 
 // Don't move this function as being in the same file will enable V8 to remove.
@@ -104,6 +105,12 @@ type FetchResidual = [
   requestedOffsets: Map<string, bigint>,
   offsetsEpoch: number
 ]
+
+// The paused partitions of a topic. When the whole topic is paused, partitions holds the ones resumed since.
+interface PausedTopic {
+  all: boolean
+  partitions: Set<number>
+}
 
 /*
   The messages which are pushed to the stream.
@@ -284,6 +291,7 @@ export class MessagesStream<
   #inflightNodes: Map<number, { startedAt: number }>
   #residuals: FetchResidual[]
   #partitionBackoffs: Map<string, NodeJS.Timeout>
+  #pausedPartitions: Map<string, PausedTopic>
   #pendingDeserializations: number
   #backoffFetchPending: boolean
   #fetchErrorTimer: NodeJS.Timeout | undefined
@@ -416,6 +424,7 @@ export class MessagesStream<
     this.#inflightNodes = new Map()
     this.#residuals = []
     this.#partitionBackoffs = new Map()
+    this.#pausedPartitions = new Map()
     this.#pendingDeserializations = 0
     this.#backoffFetchPending = false
     this.#fetchErrorTimer = undefined
@@ -720,6 +729,94 @@ export class MessagesStream<
   pause () {
     this.#paused = true
     return super.pause()
+  }
+
+  // Stops fetching some partitions, or every partition of a topic, until they are resumed. The other partitions keep
+  // flowing. The messages of the paused partitions which are already buffered are still delivered.
+  pausePartitions (topicPartitions: TopicPartitionsSelection[]): void {
+    this.#validatePartitionsSelection(topicPartitions)
+
+    for (const { topic, partitions } of topicPartitions) {
+      if (!partitions) {
+        this.#pausedPartitions.set(topic, { all: true, partitions: new Set() })
+        continue
+      }
+
+      let paused = this.#pausedPartitions.get(topic)
+      if (!paused) {
+        paused = { all: false, partitions: new Set() }
+        this.#pausedPartitions.set(topic, paused)
+      }
+
+      for (const partition of partitions) {
+        if (paused.all) {
+          paused.partitions.delete(partition)
+        } else {
+          paused.partitions.add(partition)
+        }
+      }
+
+      if (!paused.all && paused.partitions.size === 0) {
+        this.#pausedPartitions.delete(topic)
+      }
+    }
+  }
+
+  // Fetches paused partitions again, from where they stopped
+  resumePartitions (topicPartitions: TopicPartitionsSelection[]): void {
+    this.#validatePartitionsSelection(topicPartitions)
+
+    for (const { topic, partitions } of topicPartitions) {
+      const paused = this.#pausedPartitions.get(topic)
+
+      if (!paused) {
+        continue
+      }
+
+      if (!partitions) {
+        this.#pausedPartitions.delete(topic)
+        continue
+      }
+
+      for (const partition of partitions) {
+        if (paused.all) {
+          paused.partitions.add(partition)
+        } else {
+          paused.partitions.delete(partition)
+        }
+      }
+
+      if (!paused.all && paused.partitions.size === 0) {
+        this.#pausedPartitions.delete(topic)
+      }
+    }
+
+    if (this.#closed || this.closed || this.destroyed) {
+      return
+    }
+
+    // The fetch loop stops when every partition is paused
+    if (this.#pendingDeserializations > 0) {
+      this.#backoffFetchPending = true
+    } else {
+      this[kResumeFetch]()
+    }
+  }
+
+  // The partitions of the current assignment which are paused
+  pausedPartitions (): GroupAssignment[] {
+    const paused: GroupAssignment[] = []
+
+    for (const topic of this.#topics) {
+      const partitions = this.#assignmentsForTopic(topic)?.partitions.filter(partition =>
+        this.#isPartitionPaused(topic, partition))
+
+      if (partitions?.length) {
+        paused.push({ topic, partitions })
+      }
+    }
+
+    return paused
   }
 
   /*
@@ -1032,6 +1129,11 @@ export class MessagesStream<
         const partitions = assignment.partitions
 
         for (const partition of partitions) {
+          // A paused partition is not fetched until it is resumed
+          if (this.#pausedPartitions.size > 0 && this.#isPartitionPaused(topic, partition)) {
+            continue
+          }
+
           const targetNode = this.#consumer[kGetFetchNode](metadata!, topic, partition, now)
           const key = partitionKey(topic, partition)
 
@@ -1426,6 +1528,11 @@ export class MessagesStream<
           continue
         }
 
+        // The records, or the error, of a partition paused after it was fetched are fetched again once it is resumed
+        if (this.#pausedPartitions.size > 0 && this.#isPartitionPaused(topic, partition)) {
+          continue
+        }
+
         if (partitionResponse.errorCode === -1) {
           // Remove the failed partition from this delivery so backpressure cannot report it twice.
           const offset = requestedOffsets.get(key)!
@@ -1462,6 +1569,7 @@ export class MessagesStream<
         const messageMetadata = { consumer, partition: watermarks }
         let pending: Message<Key, Value, HeaderKey, HeaderValue>[] | undefined
         let pendingContexts: DiagnosticContext<unknown>[] | undefined = batchSize && tracing ? [] : undefined
+        let pausedWhileDelivering = false
 
         for (const batch of recordsBatches) {
           const firstTimestamp = batch.firstTimestamp
@@ -1512,6 +1620,30 @@ export class MessagesStream<
             messageToConsume.partition = partition
 
             const offset = batch.firstOffset + BigInt(record.offsetDelta)
+
+            /*
+              The partition was paused while its records were delivered, for instance by a data listener: the rest of
+              them is fetched again once it is resumed. As when the delivery is suspended, a partial batch is pushed with
+              this record as its commit boundary.
+            */
+            if (this.#pausedPartitions.size > 0 && this.#isPartitionPaused(topic, partition)) {
+              if (pending?.length) {
+                canPush = this.#pushBatch(topic, partition, leaderEpoch, pending, pendingContexts, offset)
+                if (this.#closed || this.destroyed) {
+                  return false
+                }
+              }
+
+              requestedOffsets.set(key, offset)
+              this.#offsetsToFetch.set(key, offset)
+
+              if (autocommit) {
+                this.#offsetsToCommit.set(key, { topic, partition, offset, leaderEpoch })
+              }
+
+              pausedWhileDelivering = true
+              break
+            }
 
             /*
               The queue is full: suspend before deserializing this record. The response is kept by reference and
@@ -1710,6 +1842,19 @@ export class MessagesStream<
                   pendingContexts = tracing ? [] : undefined
                 }
 
+                // A data listener which received the batch can have paused the partition: this record is fetched again
+                if (this.#pausedPartitions.size > 0 && this.#isPartitionPaused(topic, partition)) {
+                  requestedOffsets.set(key, offset)
+                  this.#offsetsToFetch.set(key, offset)
+
+                  if (autocommit) {
+                    this.#offsetsToCommit.set(key, { topic, partition, offset, leaderEpoch })
+                  }
+
+                  pausedWhileDelivering = true
+                  break
+                }
+
                 pending ??= []
                 pending.push(message)
                 if (diagnosticContext) {
@@ -1740,6 +1885,14 @@ export class MessagesStream<
               }
             }
           }
+
+          if (pausedWhileDelivering) {
+            break
+          }
+        }
+
+        if (pausedWhileDelivering) {
+          continue
         }
 
         /*
@@ -2530,6 +2683,40 @@ export class MessagesStream<
     return this.#consumer.assignments?.find(assignment => assignment.topic === topic)
   }
 
+  #isPartitionPaused (topic: string, partition: number): boolean {
+    const paused = this.#pausedPartitions.get(topic)
+
+    if (!paused) {
+      return false
+    }
+
+    return paused.all ? !paused.partitions.has(partition) : paused.partitions.has(partition)
+  }
+
+  #validatePartitionsSelection (topicPartitions: TopicPartitionsSelection[]): void {
+    if (!Array.isArray(topicPartitions)) {
+      throw new UserError('The partitions must be an array of topics and partitions.')
+    }
+
+    for (const selection of topicPartitions) {
+      if (typeof selection?.topic !== 'string') {
+        throw new UserError('Each entry of the partitions must have a topic.')
+      }
+
+      if (!this.#topics.includes(selection.topic)) {
+        throw new UserError(`Topic ${selection.topic} is not consumed by this stream.`)
+      }
+
+      const partitions = selection.partitions
+      if (
+        typeof partitions !== 'undefined' &&
+        (!Array.isArray(partitions) || !partitions.every(partition => Number.isInteger(partition) && partition >= 0))
+      ) {
+        throw new UserError(`The partitions of topic ${selection.topic} must be an array of non-negative integers.`)
+      }
+    }
+  }
+
   #afterClose (error: Error | null) {
     this[kConnections].close(closeError => {
       for (const callback of this.#closeCallbacks) {
@@ -2563,6 +2750,11 @@ export class MessagesStream<
         // The broker can return partitions which were not requested when they linger
         // in an incremental fetch session - do not run hooks on their stale records
         if (!requestedOffsets.has(partitionKey(topic, partition))) {
+          continue
+        }
+
+        // Nor on the records of a paused partition, which are fetched again once it is resumed
+        if (this.#pausedPartitions.size > 0 && this.#isPartitionPaused(topic, partition)) {
           continue
         }
 

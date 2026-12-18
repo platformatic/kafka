@@ -317,14 +317,15 @@ stream.resumePartitions([{ topic: 'orders', partitions: [3] }])
 ```
 
 - The messages of a paused partition which the stream already buffered are still delivered. The ones which were
-  fetched but not buffered yet are fetched again once the partition is resumed. A partition can be paused from a
-  `data` listener: the messages after the current one are not delivered.
+  fetched but not buffered yet are fetched again once the partition is resumed, and so is a partition whose fetch
+  failed: its `partitionError` is only emitted if it fails again. A partition can be paused from a `data` listener:
+  the messages after the current one are not delivered.
 - The consumer stays in the group while partitions are paused. A partition stays paused through rebalances, until it is
   resumed. A partition which is not assigned to the consumer can be paused too, and it is not fetched once assigned.
 - Pausing a paused partition, or resuming one which is not paused, does nothing.
 - `stream.pausedPartitions()` returns the partitions of the current assignment which are paused.
 - A topic which the stream does not consume is refused with a `UserError`.
-- `stream.pause()` still pauses the whole stream.
+- `stream.pause()` still pauses the whole stream. Once the stream is closed, `resumePartitions()` fetches nothing.
 
 ### Handling deserialization errors
 

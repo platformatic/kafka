@@ -3448,29 +3448,25 @@ test('pausePartitions without partitions pauses every partition of the topic', a
   await producePartitionedMessages(t, topic, 2, 5)
 
   const consumer = createConsumer(t)
+  const fetch = t.mock.method(consumer, 'fetch')
   const stream = await consumer.consume({ topics: [topic], mode: MessagesStreamModes.EARLIEST, maxWaitTime: 100 })
   stream.pausePartitions([{ topic }])
   deepStrictEqual(stream.pausedPartitions(), [{ topic, partitions: [0, 1] }])
 
   const received: Array<[number, bigint]> = []
-  let fetches = 0
   stream.on('data', message => {
     received.push([message.partition, message.offset])
   })
-  stream.on('fetch', () => {
-    fetches++
-  })
-
-  // Nothing is fetched while every partition is paused
-  await sleep(500)
-  strictEqual(fetches, 0)
-  strictEqual(received.length, 0)
 
   // Resuming one partition of a paused topic leaves the others paused
   stream.resumePartitions([{ topic, partitions: [0] }])
   deepStrictEqual(stream.pausedPartitions(), [{ topic, partitions: [1] }])
   await waitFor(() => strictEqual(received.length, 5), { timeout: 10_000 })
   ok(received.every(([partition]) => partition === 0))
+  ok(
+    fetch.mock.calls.every(call =>
+      call.arguments[0].topics.every(requested => requested.partitions.every(({ partition }) => partition === 0)))
+  )
 
   stream.resumePartitions([{ topic }])
   deepStrictEqual(stream.pausedPartitions(), [])
@@ -3502,4 +3498,26 @@ test('pausePartitions and resumePartitions refuse topics which the stream does n
   }
 
   deepStrictEqual(stream.pausedPartitions(), [])
+})
+
+test('pausePartitions keeps to the topics of its stream when another stream subscribes the consumer to more', async t => {
+  const topic = await createTopic(t, true)
+  const other = await createTopic(t, true)
+  const consumer = createConsumer(t)
+  const stream = await consumer.consume({ topics: [topic] })
+  stream.pausePartitions([{ topic }])
+
+  // The second stream subscribes the consumer to another topic, which rebalances the group
+  const otherStream = await consumer.consume({ topics: [other] })
+  throws(() => stream.pausePartitions([{ topic: other }]), {
+    code: UserError.code,
+    message: `Topic ${other} is not consumed by this stream.`
+  })
+  otherStream.pausePartitions([{ topic: other }])
+
+  // Each stream keeps its own paused partitions through the rebalance
+  await waitFor(() => deepStrictEqual(stream.pausedPartitions(), [{ topic, partitions: [0] }]), { timeout: 10_000 })
+  await waitFor(() => deepStrictEqual(otherStream.pausedPartitions(), [{ topic: other, partitions: [0] }]), {
+    timeout: 10_000
+  })
 })

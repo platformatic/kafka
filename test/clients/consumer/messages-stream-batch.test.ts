@@ -1027,6 +1027,67 @@ test('maxFetches ignores responses from other brokers after EOF', async t => {
   strictEqual(fake.fetches.length, 2)
 })
 
+function readMessages (stream: BatchStream): Promise<Array<[number, bigint]>> {
+  return Array.fromAsync(stream as unknown as AsyncIterable<Message>, message => [message.partition, message.offset])
+}
+
+test('the partitions of a response take turns which fill the queue', async t => {
+  const fake = new FakeConsumer()
+  fake.responses.push([partitionResponse(0, recordBatch(0, 6)), partitionResponse(1, recordBatch(0, 6))])
+  // maxFetches also sets the buffer to 4 messages, so each partition delivers 2 per round
+  const stream = createStream(t, fake, { batch: false, maxFetches: 4 })
+  deepStrictEqual(await readMessages(stream), [
+    [0, 0n], [0, 1n], [1, 0n], [1, 1n],
+    [0, 2n], [0, 3n], [1, 2n], [1, 3n],
+    [0, 4n], [0, 5n], [1, 4n], [1, 5n]
+  ])
+})
+
+test('a delivery resumed after backpressure continues its round', async t => {
+  const fake = new FakeConsumer()
+  fake.responses.push([
+    partitionResponse(0, recordBatch(0, 3), recordBatch(3, 2)),
+    partitionResponse(1, recordBatch(0, 1), recordBatch(1, 4))
+  ])
+  // With a buffer of 2 messages, each partition delivers 1 per round and almost every push suspends the delivery
+  const stream = createStream(t, fake, { batch: false, maxFetches: 2 })
+  deepStrictEqual(await readMessages(stream), [
+    [0, 0n], [1, 0n], [0, 1n], [1, 1n], [0, 2n], [1, 2n], [0, 3n], [1, 3n], [0, 4n], [1, 4n]
+  ])
+  deepStrictEqual(
+    fake.fetches[1].topics.flatMap(topic => topic.partitions).map(({ partition, fetchOffset }) => [partition, fetchOffset]),
+    [[0, 5n], [1, 5n]]
+  )
+})
+
+test('a partition with a gap in its offsets skips the rounds it has no records for', async t => {
+  const fake = new FakeConsumer()
+  fake.responses.push([
+    partitionResponse(0, recordBatch(0, 2), recordBatch(1_000_000, 2)),
+    partitionResponse(1, recordBatch(0, 4))
+  ])
+  const stream = createStream(t, fake, { batch: false, maxFetches: 4 })
+  deepStrictEqual(await readMessages(stream), [
+    [0, 0n], [0, 1n], [1, 0n], [1, 1n], [1, 2n], [1, 3n], [0, 1_000_000n], [0, 1_000_001n]
+  ])
+})
+
+test('a control batch at the end of a round does not end the next one early', async t => {
+  const fake = new FakeConsumer()
+  fake.responses.push([
+    partitionResponse(0, recordBatch(0, 2), recordBatch(2, 1, IS_CONTROL), recordBatch(3, 2)),
+    partitionResponse(1, recordBatch(0, 4))
+  ])
+  const stream = createStream(t, fake, { batch: false, maxFetches: 4 })
+  deepStrictEqual(await readMessages(stream), [
+    [0, 0n], [0, 1n], [1, 0n], [1, 1n], [0, 3n], [1, 2n], [1, 3n], [0, 4n]
+  ])
+  deepStrictEqual(
+    fake.fetches[1].topics.flatMap(topic => topic.partitions).map(({ partition, fetchOffset }) => [partition, fetchOffset]),
+    [[0, 5n], [1, 4n]]
+  )
+})
+
 test('strict consumption rejects invalid batch sizes', async t => {
   const consumer = createConsumer(t, { strict: true })
   for (const batch of [0, -1, 1.5, NaN, Infinity]) {

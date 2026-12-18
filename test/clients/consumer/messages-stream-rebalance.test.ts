@@ -1129,16 +1129,15 @@ for (const outcome of ['success', 'error']) {
     info.partitions.push({ ...info.partitions[0] })
     info.partitionsCount = 2
     const resumed = Promise.withResolvers<void>()
-    let first = true
+    let fetchCalls = 0
     const consumer = createConsumerMock(t, (options, callback) => {
-      if (!first) {
+      if (++fetchCalls > 1) {
         const partitions: FetchRequestTopic['partitions'] = options.topics[0].partitions
         deepStrictEqual(partitions.map(p => [p.partition, p.fetchOffset]), [[1, 3n]])
         resumed.resolve()
         return
       }
 
-      first = false
       // Revoke partition 0 while the recovery lookup is outstanding, without a new group join.
       t.mock.method(consumer, 'listOffsets', (_request: unknown, done: CallbackWithPromise<Map<string, bigint[]>>) => {
         consumer.assignments = [{ topic, partitions: [1] }]
@@ -1166,6 +1165,8 @@ for (const outcome of ['success', 'error']) {
     stream.once('error', resumed.reject)
     stream.resume()
     await resumed.promise
+    await new Promise<void>(resolve => setImmediate(resolve))
+    strictEqual(fetchCalls, 2)
     strictEqual(stream.offsetsToFetch.has(`${topic}:0`), false)
     strictEqual(onRecovery.mock.callCount(), 0)
   })

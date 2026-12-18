@@ -1142,7 +1142,7 @@ export class MessagesStream<
 
                 // A revocation or refresh during ListOffsets invalidates both its result and its error.
                 if (offsetsEpoch !== this.#offsetsEpoch) {
-                  process.nextTick(() => this.#fetch())
+                  this.#fetch()
                   return
                 }
 

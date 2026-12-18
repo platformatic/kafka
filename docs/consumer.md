@@ -296,8 +296,8 @@ await stream.process(
   ends two `heartbeatInterval`s earlier, so that the consumer rejoins the group in time. Handlers still running then
   are not cancelled, and the messages of the partitions which are no longer assigned are not committed.
 - So that a busy partition or key does not stop the others, it reads up to `highWaterMark` messages ahead of the
-  handlers, in addition to the messages buffered by the stream. With `ordering: 'partition'`, the stream delivers the
-  messages of a fetch partition by partition, so a smaller `maxBytesPerPartition` lets more partitions run at once.
+  handlers, in addition to the messages buffered by the stream. The stream delivers the partitions of a fetch in turns,
+  so that the messages it buffers come from all of them rather than only from the first ones.
 - With the cooperative assigner of the classic protocol, the partitions kept through a rebalance go back to their
   committed offset, so the messages read but not committed yet are handled again. `keepPositionsOnRebalance` avoids
   that.

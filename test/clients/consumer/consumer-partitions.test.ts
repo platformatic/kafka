@@ -302,18 +302,19 @@ for (const protocol of ['roundrobin', COOPERATIVE_STICKY_ASSIGNOR]) {
         { timeout: 10_000, interval: 50 }
       )
 
-      // Only count the heartbeats which succeed after the deletion has failed one.
-      let failed = false
-      let heartbeats = 0
-      leader.on('consumer:heartbeat:error', () => {
-        failed = true
-      })
-      leader.on('consumer:heartbeat:end', () => {
-        if (failed) {
-          heartbeats++
-        }
-      })
       await admin.deleteTopics({ topics: [followerTopic] })
+      await waitFor(
+        () => {
+          strictEqual(leader.currentMetadata?.topics.get(followerTopic)?.partitionsCount, 0)
+        },
+        { timeout: 10_000, interval: 50 }
+      )
+
+      // Only count successful heartbeats after the leader has observed the deletion.
+      let heartbeats = 0
+      leader.on('consumer:heartbeat:end', () => {
+        heartbeats++
+      })
 
       await waitFor(
         () => {

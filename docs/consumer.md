@@ -11,6 +11,13 @@ When metadata confirms that a subscribed topic has been deleted, each affected s
 group protocols, independently of `recoverFetchErrors`. If all its topics disappear, the stream
 stays open and idle. The subscription is retained so a recreated topic can be assigned again.
 
+A messages stream represents a live subscription, not a finite read of the topics that currently
+exist. Deleting a topic therefore does not signal the end of the stream, even when no subscribed
+topics remain. Keeping the stream open allows consumption to resume after a topic is recreated
+and its partitions are assigned again, without creating a new stream. Applications that treat
+topic deletion as terminal can listen for `topicDeleted` and explicitly call `stream.close()`.
+Closing the stream also stops consumption from any remaining topics on that stream.
+
 With `recoverFetchErrors: true`, a fetch which fails with errors that can all be retried, after the client's
 `retries`, does not destroy the stream either: the stream emits `fetchError` with the error, and fetches the
 partitions of that request again from the same offsets after `fetchErrorBackoff`. A failed metadata refresh before

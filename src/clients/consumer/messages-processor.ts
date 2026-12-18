@@ -1,6 +1,8 @@
+import { consumerHandlesChannel, createDiagnosticContext } from '../../diagnostic.ts'
 import { UserError } from '../../errors.ts'
 import type { Message } from '../../protocol/records.ts'
 import { kPendingCommitTargets } from '../../symbols.ts'
+import type { Base } from '../base/base.ts'
 import { partitionKey } from './utils.ts'
 
 export const MessagesProcessOrderings = {
@@ -24,6 +26,7 @@ export type MessagesProcessHandler<Key, Value, HeaderKey, HeaderValue> = (
 
 export interface ProcessableStream {
   [kPendingCommitTargets]?: Map<string, bigint>
+  consumer: Base
   readableHighWaterMark: number
   iterator (options: { destroyOnReturn: boolean }): AsyncIterableIterator<unknown>
   close (): Promise<void>
@@ -290,7 +293,7 @@ export class MessagesProcessor<Key, Value, HeaderKey, HeaderValue> {
 
     let result: void | Promise<void>
     try {
-      result = this.#handler(entry.message)
+      result = consumerHandlesChannel.hasSubscribers ? this.#trace(entry.message) : this.#handler(entry.message)
     } catch (error) {
       result = Promise.reject(error)
     }
@@ -404,5 +407,19 @@ export class MessagesProcessor<Key, Value, HeaderKey, HeaderValue> {
     const wake = this.#wake
     this.#wake = undefined
     wake?.()
+  }
+
+  #trace (message: Message<Key, Value, HeaderKey, HeaderValue>): Promise<void> {
+    const context = createDiagnosticContext({ client: this.#stream.consumer, stream: this.#stream, message })
+    return consumerHandlesChannel.tracePromise(this.#call, context, this, message)
+  }
+
+  // Always a promise: tracePromise publishes asyncStart and asyncEnd only for a promise, and not for a sync throw
+  #call (message: Message<Key, Value, HeaderKey, HeaderValue>): Promise<void> {
+    try {
+      return Promise.resolve(this.#handler(message))
+    } catch (error) {
+      return Promise.reject(error)
+    }
   }
 }

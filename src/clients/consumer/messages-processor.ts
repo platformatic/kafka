@@ -129,7 +129,7 @@ export class MessagesProcessor<Key, Value, HeaderKey, HeaderValue> {
     this.#ordering = options.ordering
     this.#maxPending = Math.max(minimumPending, options.concurrency * pendingPerHandler)
     // While every message read waits behind a busy lane and a handler is free, reading goes on up to the buffer of the
-    // stream: it delivers the messages of a fetch partition by partition, so the next lane can be a fetch away
+    // stream, which holds messages of every partition of a fetch
     this.#maxStarvedPending = Math.max(this.#maxPending, stream.readableHighWaterMark)
     this.#isAssigned = isAssigned
     this.#tracks = new Map()

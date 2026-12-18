@@ -49,6 +49,7 @@ export const producerOptionsSchema = {
     maxBufferedMessages: { type: 'integer', minimum: 1 },
     maxBufferedBytes: { type: 'integer', minimum: 1 },
     orderedSends: { type: 'boolean' },
+    autoBatching: { type: 'boolean' },
     serializers: serdeProperties,
     beforeSerialization: { function: true },
     registry: { type: 'object' }

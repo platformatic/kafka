@@ -61,7 +61,8 @@ async function connectToBroker (t: TestContext, supportsV3: boolean): Promise<Re
     sockets.push(socket)
 
     socket.on('data', chunk => {
-      pending = Buffer.concat([pending, chunk])
+      const data = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
+      pending = Buffer.concat([pending, data])
 
       while (pending.length >= 4 && pending.length >= 4 + pending.readInt32BE(0)) {
         const size = pending.readInt32BE(0)

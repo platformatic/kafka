@@ -243,6 +243,11 @@ Resumes message delivery and restarts the fetch loop when resuming from an expli
 | `fetch`      | (none)                                                       | Emitted each time the stream schedules or completes a fetch cycle.                         |
 | `autocommit` | `(error: Error \| null, offsets?: CommitOptionsPartition[])` | Emitted after an automatic commit attempt, with either the error or the committed offsets. |
 | `offsets`    | (none)                                                       | Emitted after the stream refreshes its internal fetch offsets.                             |
+| `offsetRecovered` | `OffsetRecoveredEvent` | Emitted once per recovered partition after `OFFSET_OUT_OF_RANGE`, before `offsets`. |
+
+`offsetRecovered` reports `topic`, `partition`, the failed fetch's `previousOffset` and the next
+`newOffset` (both `bigint`), and the configured `fallbackMode` (`earliest`, `latest` or `duration`).
+Recovery updates the stream in memory and does not imply a broker commit.
 
 ### `ProducerStream<Key, Value, HeaderKey, HeaderValue>`
 

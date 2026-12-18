@@ -68,6 +68,79 @@ Then you run the test normally:
 pnpm test
 ```
 
+#### Maintaining the Kerberos image
+
+`docker compose up` pulls the public KDC image pinned in `docker-compose.yml`.
+CI uses the same image, including on pull requests. The KDC service has no
+build context. Configuration and `init.sh` are mounted at runtime.
+Only changes to `docker/kerberos/Dockerfile` require a new image.
+
+Build and push from a maintainer's machine. For Dockerfile changes, including
+Renovate base image updates, disable auto-merge, review the Dockerfile, then
+publish the image and update the pin in the PR. Only CI runs after the pin
+changes test the new image. Use the same pin on `main` and `v2.x` when they
+use the same Dockerfile.
+
+**1. Build and test locally.** Run these Bash commands from the repository root.
+Use Docker Desktop with the containerd image store or another Buildx builder
+that supports both platforms and loading multi-platform images. Check
+`docker buildx inspect --bootstrap` for `linux/amd64` and `linux/arm64`.
+Choose a new date tag for each build (append `-2`, `-3`, etc. if needed).
+
+```bash
+image=ghcr.io/platformatic/kafka-kdc:$(date -u +%Y%m%d)
+docker buildx build --platform linux/amd64,linux/arm64 \
+  --label org.opencontainers.image.source=https://github.com/platformatic/kafka \
+  --tag "$image" --load docker/kerberos
+docker image ls --tree "$image"
+docker image inspect --format '{{.Descriptor.digest}}' "$image"
+```
+
+Check that both architectures are listed. If the image is already built locally,
+set `image` to its exact tag and run just the two inspection commands. Rebuilding
+can change the digest even with the same Dockerfile.
+
+```bash
+export KDC_IMAGE="$image"
+docker compose -p kdc-check up --pull never --no-build -d --wait kdc
+docker compose -p kdc-check exec -T kdc kinit -kt /data/admin.keytab admin-keytab@EXAMPLE.COM
+docker compose -p kdc-check down --volumes
+unset KDC_IMAGE
+```
+
+If ports 8000 and 8001 are busy, set `KAFKA_KDC_PORT` and `KAFKA_KADMIN_PORT`
+to free ports before starting the check.
+
+**2. Publish the tested image.** Use a GitHub account allowed to publish packages
+in `platformatic` and a personal access token (classic) with `write:packages`.
+Authorize it for organization SSO if required. Push the full index, without
+`--platform`.
+
+```bash
+docker login ghcr.io -u YOUR_GITHUB_USERNAME  # Paste the token at the password prompt.
+docker push "$image"
+docker buildx imagetools inspect "$image"
+```
+
+On the first push, a package admin must open **Platformatic → Packages →
+kafka-kdc → Package settings → Change visibility** and select **Public**.
+Public repository visibility alone does not grant anonymous image pulls.
+
+**3. Pin and verify.** Confirm the top-level `Digest` matches the local index
+and both platforms appear under `Manifests`. Replace the default inside
+`${KDC_IMAGE:-...}` in `docker-compose.yml` with `<image>:<tag>@sha256:<index digest>`.
+Do not use a platform-specific digest. From a clean checkout with no GHCR
+credentials and no `KDC_IMAGE` override, run:
+
+```bash
+docker compose config --images kdc
+docker compose pull kdc
+docker compose up --no-build -d --wait kdc
+```
+
+Keep the previous image available. To roll back, restore the previous tag and
+index digest together in Compose and revert the corresponding Dockerfile change.
+
 #### Azure Event Hubs Smoke Tests
 
 The Event Hubs smoke test runs in the regression workflow on `main`, with an Azure environment created

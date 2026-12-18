@@ -1242,6 +1242,48 @@ test('a partition paused from a data listener in batch mode stops after the batc
   deepStrictEqual(batches, [[0, 0n, 1n], [1, 0n, 1n], [1, 2n, 3n], [0, 2n, 3n]])
 })
 
+test('a partition paused while a record is deserialized in batch mode delivers the partial batch', { timeout: 5000 }, async t => {
+  const fake = new FakeConsumer()
+  serveRecordsUpTo(t, fake, 4)
+  let paused = false
+  const stream = createStream(t, fake, {
+    batch: 3,
+    autocommit: true,
+    deserializers: {
+      value (value, _headers, message) {
+        // Records 0 and 1 of partition 0 are already in the batch when record 2 pauses the partition
+        if (!paused && message?.partition === 0 && value?.toString() === '2') {
+          paused = true
+          stream.pausePartitions([{ topic, partitions: [0] }])
+        }
+        return value
+      }
+    }
+  })
+
+  const batches: Array<[number, bigint, bigint]> = []
+  const { promise, resolve } = Promise.withResolvers<void>()
+  stream.on('data', batch => {
+    batches.push([batch.partition, batch.firstOffset, batch.lastOffset])
+
+    if (batch.partition === 1 && batch.lastOffset === 3n) {
+      stream.resumePartitions([{ topic, partitions: [0] }])
+    }
+
+    if (batches.length === 4) {
+      resolve()
+    }
+  })
+
+  await promise
+  deepStrictEqual(batches, [[0, 0n, 1n], [1, 0n, 2n], [1, 3n, 3n], [0, 2n, 3n]])
+  await until(() => fake.commits.some(commit => commit.partition === 0 && commit.offset === 4n))
+  deepStrictEqual(
+    fake.commits.filter(commit => commit.partition === 0).map(commit => commit.offset),
+    [2n, 4n]
+  )
+})
+
 test('a partition paused while its delivery is suspended is fetched again from where it stopped', async t => {
   const fake = new FakeConsumer()
   serveRecordsUpTo(t, fake, 6)

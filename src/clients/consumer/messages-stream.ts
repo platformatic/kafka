@@ -1917,8 +1917,18 @@ export class MessagesStream<
                     pendingContexts = tracing ? [] : undefined
                   }
 
-                  // A data listener which received the batch can have paused the partition: this record is fetched again
+                  /*
+                    A data listener which received the batch, or a deserializer of this record, can have paused the
+                    partition: the records already collected are pushed and this record is fetched again.
+                  */
                   if (this.#pausedPartitions.size > 0 && this.#isPartitionPaused(topic, partition)) {
+                    if (pending?.length) {
+                      canPush = this.#pushBatch(topic, partition, leaderEpoch, pending, pendingContexts, offset)
+                      if (this.#closed || this.destroyed) {
+                        return false
+                      }
+                    }
+
                     requestedOffsets.set(key, offset)
                     this.#offsetsToFetch.set(key, offset)
 

@@ -73,6 +73,8 @@ import {
   type MessageDeserializationError,
   type MessagesBatch,
   type MessagesBatchJSON,
+  type MessagesStreamFallbackModeValue,
+  type OffsetRecoveredEvent,
   type Offsets,
   type PartitionFetchError
 } from './types.ts'
@@ -97,6 +99,8 @@ type MessageToConsumeWithDeserializationError = MessageToConsume & {
   [kDeserializationError]?: MessageDeserializationError
 }
 
+type RecoveredOffset = [topic: string, partition: number, offset: bigint]
+
 // The arguments of a #pushRecords call whose delivery was suspended by backpressure
 type FetchResidual = [
   metadata: ClusterMetadata,
@@ -105,6 +109,18 @@ type FetchResidual = [
   requestedOffsets: Map<string, bigint>,
   offsetsEpoch: number
 ]
+
+// Where the delivery of a response is, so that a suspended delivery resumes there without walking the partitions before
+interface DeliveryCursor {
+  topic: number
+  partition: number
+  // The partitions take turns in rounds, see #pushRecords
+  quantum: bigint
+  round: bigint
+  nextRound: bigint
+  // The batch each partition resumes from in a later round
+  batches: Map<string, number> | undefined
+}
 
 /*
   The messages which are pushed to the stream.
@@ -265,7 +281,7 @@ export class MessagesStream<
   [kPendingCommitTargets]?: Map<string, bigint>
   #consumer: Consumer<Key, Value, HeaderKey, HeaderValue>
   #mode: string
-  #fallbackMode: string
+  #fallbackMode: MessagesStreamFallbackModeValue
   #fallbackDuration: number
   #paused: boolean
   #refreshOffsetsInflight: boolean
@@ -285,6 +301,7 @@ export class MessagesStream<
   #partitionsEpochs: Map<string, number>
   #inflightNodes: Map<number, { startedAt: number }>
   #residuals: FetchResidual[]
+  #cursors: WeakMap<FetchResponse, DeliveryCursor>
   #partitionBackoffs: Map<string, NodeJS.Timeout>
   #pendingDeserializations: number
   #backoffFetchPending: boolean
@@ -418,6 +435,7 @@ export class MessagesStream<
     this.#deletedTopics = new Set()
     this.#inflightNodes = new Map()
     this.#residuals = []
+    this.#cursors = new WeakMap()
     this.#partitionBackoffs = new Map()
     this.#pendingDeserializations = 0
     this.#backoffFetchPending = false
@@ -749,6 +767,7 @@ export class MessagesStream<
   addListener (event: 'fetchError', listener: (error: Error) => void): this
   addListener (event: 'topicDeleted', listener: (topic: string) => void): this
   addListener (event: 'offsets', listener: () => void): this
+  addListener (event: 'offsetRecovered', listener: (event: OffsetRecoveredEvent) => void): this
   addListener (event: 'data', listener: (item: Item) => void): this
   addListener (event: 'close', listener: () => void): this
   addListener (event: 'end', listener: () => void): this
@@ -767,6 +786,7 @@ export class MessagesStream<
   on (event: 'fetchError', listener: (error: Error) => void): this
   on (event: 'topicDeleted', listener: (topic: string) => void): this
   on (event: 'offsets', listener: () => void): this
+  on (event: 'offsetRecovered', listener: (event: OffsetRecoveredEvent) => void): this
   on (event: 'data', listener: (item: Item) => void): this
   on (event: 'close', listener: () => void): this
   on (event: 'end', listener: () => void): this
@@ -785,6 +805,7 @@ export class MessagesStream<
   once (event: 'fetchError', listener: (error: Error) => void): this
   once (event: 'topicDeleted', listener: (topic: string) => void): this
   once (event: 'offsets', listener: () => void): this
+  once (event: 'offsetRecovered', listener: (event: OffsetRecoveredEvent) => void): this
   once (event: 'data', listener: (item: Item) => void): this
   once (event: 'close', listener: () => void): this
   once (event: 'end', listener: () => void): this
@@ -803,6 +824,7 @@ export class MessagesStream<
   prependListener (event: 'fetchError', listener: (error: Error) => void): this
   prependListener (event: 'topicDeleted', listener: (topic: string) => void): this
   prependListener (event: 'offsets', listener: () => void): this
+  prependListener (event: 'offsetRecovered', listener: (event: OffsetRecoveredEvent) => void): this
   prependListener (event: 'data', listener: (item: Item) => void): this
   prependListener (event: 'close', listener: () => void): this
   prependListener (event: 'end', listener: () => void): this
@@ -821,6 +843,7 @@ export class MessagesStream<
   prependOnceListener (event: 'fetchError', listener: (error: Error) => void): this
   prependOnceListener (event: 'topicDeleted', listener: (topic: string) => void): this
   prependOnceListener (event: 'offsets', listener: () => void): this
+  prependOnceListener (event: 'offsetRecovered', listener: (event: OffsetRecoveredEvent) => void): this
   prependOnceListener (event: 'data', listener: (item: Item) => void): this
   prependOnceListener (event: 'close', listener: () => void): this
   prependOnceListener (event: 'end', listener: () => void): this
@@ -1167,12 +1190,19 @@ export class MessagesStream<
                   return
                 }
 
+                // A revocation or refresh during ListOffsets invalidates both its result and its error.
+                if (offsetsEpoch !== this.#offsetsEpoch) {
+                  this.#fetch()
+                  return
+                }
+
                 if (recoveryError) {
                   this.destroy(recoveryError)
                   return
                 }
 
-                if (recovered) {
+                if (recovered?.length) {
+                  this.#applyRecoveredOffsets(recovered, requestedOffsets)
                   process.nextTick(() => {
                     this.#fetch()
                   })
@@ -1222,27 +1252,27 @@ export class MessagesStream<
     })
   }
 
-  #handleOffsetOutOfRange (error: Error, topicIds: Map<string, string>, callback: Callback<boolean>): void {
+  #handleOffsetOutOfRange (error: Error, topicIds: Map<string, string>, callback: Callback<RecoveredOffset[]>): void {
     const latest = findErrorBy<ResponseError>(error, 'code', ResponseError.code, { latestAttempt: true })
     if (!findErrorBy(latest, 'apiId', 'OFFSET_OUT_OF_RANGE')) {
-      callback(null, false)
+      callback(null)
       return
     }
 
     const response = latest?.response as FetchResponse | undefined
     if (!response || response.errorCode !== 0) {
-      callback(null, false)
+      callback(null)
       return
     }
 
-    const recoveredOffsets: [string, bigint][] = []
+    const recoveredOffsets: RecoveredOffset[] = []
     const partitionsToRefresh = new Map<string, number[]>()
     const durationPartitions = new Map<string, number[]>()
 
     for (const topicResponse of response.responses) {
       const topic = topicIds.get(topicResponse.topicId)
       if (!topic) {
-        callback(null, false)
+        callback(null)
         return
       }
 
@@ -1252,7 +1282,7 @@ export class MessagesStream<
         }
 
         if (partitionResponse.errorCode !== protocolErrors.OFFSET_OUT_OF_RANGE.code) {
-          callback(null, false)
+          callback(null)
           return
         }
 
@@ -1272,7 +1302,7 @@ export class MessagesStream<
             : partitionResponse.highWatermark
 
         if (offset >= 0n) {
-          recoveredOffsets.push([partitionKey(topic, partitionResponse.partitionIndex), offset])
+          recoveredOffsets.push([topic, partitionResponse.partitionIndex, offset])
           continue
         }
 
@@ -1295,13 +1325,13 @@ export class MessagesStream<
       return
     }
 
-    callback(null, this.#applyRecoveredOffsets(recoveredOffsets))
+    callback(null, recoveredOffsets)
   }
 
   #recoverOffsetsWithFallbackDuration (
     durationPartitions: Map<string, number[]>,
-    recoveredOffsets: [string, bigint][],
-    callback: Callback<boolean>
+    recoveredOffsets: RecoveredOffset[],
+    callback: Callback<RecoveredOffset[]>
   ): void {
     this.#listFallbackDurationOffsets(durationPartitions, (error, offsets) => {
       if (error) {
@@ -1319,7 +1349,7 @@ export class MessagesStream<
           const offset = topicOffsets?.[partition]
 
           if (typeof offset === 'bigint' && offset >= 0n) {
-            recoveredOffsets.push([partitionKey(topic, partition), offset])
+            recoveredOffsets.push([topic, partition, offset])
             continue
           }
 
@@ -1337,7 +1367,7 @@ export class MessagesStream<
         return
       }
 
-      callback(null, this.#applyRecoveredOffsets(recoveredOffsets))
+      callback(null, recoveredOffsets)
     })
   }
 
@@ -1358,8 +1388,8 @@ export class MessagesStream<
 
   #refreshOutOfRangeOffsets (
     partitionsToRefresh: Map<string, number[]>,
-    recoveredOffsets: [string, bigint][],
-    callback: Callback<boolean>
+    recoveredOffsets: RecoveredOffset[],
+    callback: Callback<RecoveredOffset[]>
   ): void {
     const partitions = Object.fromEntries(partitionsToRefresh)
 
@@ -1389,26 +1419,31 @@ export class MessagesStream<
               return
             }
 
-            recoveredOffsets.push([partitionKey(topic, partition), offset])
+            recoveredOffsets.push([topic, partition, offset])
           }
         }
 
-        callback(null, this.#applyRecoveredOffsets(recoveredOffsets))
+        callback(null, recoveredOffsets)
       }
     )
   }
 
-  #applyRecoveredOffsets (recoveredOffsets: [string, bigint][]): boolean {
-    for (const [key, offset] of recoveredOffsets) {
+  #applyRecoveredOffsets (offsets: RecoveredOffset[], requestedOffsets: Map<string, bigint>): void {
+    // Apply the entire recovery before listeners can inspect the stream.
+    for (const [topic, partition, offset] of offsets) {
+      const key = partitionKey(topic, partition)
       this.#offsetsToFetch.set(key, offset)
       this.#offsetsCommitted.set(key, offset)
     }
 
-    if (recoveredOffsets.length > 0) {
-      this.emit('offsets')
+    for (const [topic, partition, newOffset] of offsets) {
+      const previousOffset = requestedOffsets.get(partitionKey(topic, partition))
+      if (previousOffset !== undefined) {
+        this.emit('offsetRecovered', { topic, partition, previousOffset, newOffset, fallbackMode: this.#fallbackMode })
+      }
     }
 
-    return recoveredOffsets.length > 0
+    this.emit('offsets')
   }
 
   #pushRecords (
@@ -1448,369 +1483,451 @@ export class MessagesStream<
       coordinatorId: this.#consumer.coordinatorId
     }
 
+    /*
+      Unless the records are delivered in batches, which belong to a single partition, the partitions of the response
+      take turns: in each round a partition delivers the records within the next quantum of offsets. The queue then
+      holds records of every partition rather than only the first ones of the response, so handlers which run
+      concurrently and keep each partition in order can work on all of them.
+    */
+    let cursor = this.#cursors.get(response)
+    if (!cursor) {
+      let partitionsWithRecords = 0
+      if (!batchSize) {
+        for (const topicResponse of response.responses) {
+          for (const partitionResponse of topicResponse.partitions) {
+            if (partitionResponse.records?.length) {
+              partitionsWithRecords++
+            }
+          }
+        }
+      }
+
+      cursor = {
+        topic: 0,
+        partition: 0,
+        quantum: partitionsWithRecords < 2 ? 0n : BigInt(Math.ceil(this.readableHighWaterMark / partitionsWithRecords)),
+        round: 0n,
+        nextRound: -1n,
+        batches: undefined
+      }
+      this.#cursors.set(response, cursor)
+    }
+
+    const quantum = cursor.quantum
+    const takeTurns = quantum > 0n
+
     // Parse results
-    for (const topicResponse of response.responses) {
-      const topic = topicIds.get(topicResponse.topicId)!
+    while (true) {
+      for (; cursor.topic < response.responses.length; cursor.topic++) {
+        const topicResponse = response.responses[cursor.topic]
+        const topic = topicIds.get(topicResponse.topicId)!
 
-      for (const partitionResponse of topicResponse.partitions) {
-        const { records: recordsBatches, partitionIndex: partition } = partitionResponse
-        const key = partitionKey(topic, partition)
+        for (; cursor.partition < topicResponse.partitions.length; cursor.partition++) {
+          const partitionResponse = topicResponse.partitions[cursor.partition]
+          const { records: recordsBatches, partitionIndex: partition } = partitionResponse
+          const key = partitionKey(topic, partition)
 
-        // The broker can return partitions which were not requested when they linger
-        // in an incremental fetch session - their data is stale and must not rewind offsets
-        if (!requestedOffsets.has(key) || this.#consumer[kRevokingPartitions]?.has(key)) {
-          continue
-        }
-
-        if (partitionResponse.errorCode === -1) {
-          // Remove the failed partition from this delivery so backpressure cannot report it twice.
-          const offset = requestedOffsets.get(key)!
-          requestedOffsets.delete(key)
-
-          const backoff = this.#options.fetchErrorBackoff ?? defaultConsumerOptions.fetchErrorBackoff
-          if (backoff > 0 && !this.#partitionBackoffs.has(key)) {
-            const timer = setTimeout(() => {
-              this.#partitionBackoffs.delete(key)
-              // A retry wakeup must not refetch offsets still being processed by asynchronous hooks.
-              if (this.#pendingDeserializations > 0) {
-                this.#backoffFetchPending = true
-              } else {
-                this[kResumeFetch]()
-              }
-            }, backoff)
-            this.#partitionBackoffs.set(key, timer)
-          }
-
-          this.emit('partitionError', new ProtocolError(-1, null, { topic, partition, offset }))
-          if (this.#closed || this.destroyed) {
-            return false
-          }
-          continue
-        }
-
-        if (!recordsBatches) {
-          continue
-        }
-
-        // All record batches for this partition share the same Fetch snapshot.
-        const { highWatermark, lastStableOffset, logStartOffset } = partitionResponse
-        const watermarks = { highWatermark, lastStableOffset, logStartOffset }
-        const messageMetadata = { consumer, partition: watermarks }
-        let pending: Message<Key, Value, HeaderKey, HeaderValue>[] | undefined
-        let pendingContexts: DiagnosticContext<unknown>[] | undefined = batchSize && tracing ? [] : undefined
-
-        for (const batch of recordsBatches) {
-          const firstTimestamp = batch.firstTimestamp
-          const firstOffset = batch.firstOffset
-          /*
-            With LogAppendTime the broker writes its append time into MaxTimestamp and leaves the record deltas
-            untouched, so every record of the batch takes MaxTimestamp, as the Java client does.
-          */
-          const logAppendTime = (batch.attributes & IS_LOG_APPEND_TIME) !== 0
-          const timestampType = logAppendTime ? TimestampTypes.LOG_APPEND_TIME : TimestampTypes.CREATE_TIME
-          const leaderEpoch = metadata.topics.get(topic)!.partitions[partition].leaderEpoch
-
-          this.#partitionsEpochs.set(key, leaderEpoch)
-
-          // Filter control markers, and the batches already delivered before a suspension
-          if (
-            batch.attributes & IS_CONTROL ||
-            batch.firstOffset + BigInt(batch.lastOffsetDelta) < requestedOffsets.get(key)!
-          ) {
+          // The broker can return partitions which were not requested when they linger
+          // in an incremental fetch session - their data is stale and must not rewind offsets
+          if (!requestedOffsets.has(key) || this.#consumer[kRevokingPartitions]?.has(key)) {
             continue
           }
 
-          // Find the first undelivered record without rescanning the prefix on every resume.
-          const requestedDelta = requestedOffsets.get(key)! - firstOffset
-          let start = 0
-          let end = batch.records.length
-          if (requestedDelta > 0n) {
-            while (start < end) {
-              const middle = start + Math.floor((end - start) / 2)
-              if (BigInt(batch.records[middle].offsetDelta) < requestedDelta) {
-                start = middle + 1
-              } else {
-                end = middle
-              }
-            }
-          }
+          if (partitionResponse.errorCode === -1) {
+            // Remove the failed partition from this delivery so backpressure cannot report it twice.
+            const offset = requestedOffsets.get(key)!
+            requestedOffsets.delete(key)
 
-          // Process messages.
-          for (let index = start; index < batch.records.length; index++) {
-            const record = batch.records[index]
-
-            /*
-              The record was just decoded and is not shared with anything else, so it is extended in place rather
-              than copied. The before-deserialization hook path already does the same.
-            */
-            const messageToConsume = record as MessageToConsumeWithDeserializationError
-            messageToConsume.topic = topic
-            messageToConsume.partition = partition
-
-            const offset = batch.firstOffset + BigInt(record.offsetDelta)
-
-            /*
-              The queue is full: suspend before deserializing this record. The response is kept by reference and
-              requestedOffsets becomes the cursor, so that the records before this one are skipped when the
-              delivery resumes. In batch mode a partial batch keeps filling, while a full one is pushed first, with
-              this record as its commit boundary, so that no deserialized message is retained.
-            */
-            if (!canPush && (!batchSize || !pending?.length || pending.length === batchSize)) {
-              if (pending?.length) {
-                this.#pushBatch(topic, partition, leaderEpoch, pending, pendingContexts, offset)
-                if (this.#closed || this.destroyed) {
-                  return false
-                }
-              }
-
-              requestedOffsets.set(key, offset)
-              this.#offsetsToFetch.set(key, offset)
-
-              if (autocommit) {
-                this.#offsetsToCommit.set(key, { topic, partition, offset, leaderEpoch })
-              }
-
-              return true
-            }
-
-            if (tracing) {
-              diagnosticContext = createDiagnosticContext({
-                client: this.#consumer,
-                stream: this,
-                operation: 'receive',
-                raw: record
-              })
-
-              consumerReceivesChannel.start.publish(diagnosticContext)
-            }
-
-            try {
-              // The Map is only needed here by the deserializers which read it, the message builds its own when asked
-              let headers: Map<HeaderKey, HeaderValue> | undefined = deserializersUseHeaders
-                ? new Map<HeaderKey, HeaderValue>()
-                : undefined
-              // Allocated at its final length, as a push on an empty array reserves room for 17 elements
-              const recordHeaders = record.headers
-              const headersCount = recordHeaders.length
-              const headerEntries: Array<[HeaderKey, HeaderValue]> = headersCount > 0 ? new Array(headersCount) : []
-              let payloadType: BeforeHookPayloadType = 'headerKey'
-              let deserializedKey: Key | undefined
-              let deserializedValue: Value | undefined
-              let deserializationError: MessageDeserializationError | undefined
-              let hookFailed = false
-
-              try {
-                // A before-deserialization hook already failed for this message, report it as is
-                const hookError = messageToConsume[kDeserializationError]
-                if (hookError) {
-                  hookFailed = true
-                  payloadType = hookError.payloadType
-                  throw hookError.error
-                }
-
-                for (let i = 0; i < headersCount; i++) {
-                  const header = recordHeaders[i]
-                  payloadType = 'headerKey'
-                  /* c8 ignore next - Hard to test */
-                  const deserializedHeaderKey = headerKeyDeserializer(header[0] ?? undefined, messageToConsume)
-                  payloadType = 'headerValue'
-                  /* c8 ignore next - Hard to test */
-                  const deserializedHeaderValue = headerValueDeserializer(header[1] ?? undefined, messageToConsume)
-                  headers?.set(deserializedHeaderKey as HeaderKey, deserializedHeaderValue as HeaderValue)
-                  headerEntries[i] = [deserializedHeaderKey as HeaderKey, deserializedHeaderValue as HeaderValue]
-                }
-
-                payloadType = 'key'
-                /* c8 ignore next - Hard to test */
-                deserializedKey = keyDeserializer(record.key ?? undefined, headers!, messageToConsume)
-                payloadType = 'value'
-                deserializedValue = valueDeserializer(record.value ?? undefined, headers!, messageToConsume)
-              } catch (error) {
-                // Handlers are given a function, which is only worth creating when deserialization fails.
-                // It can explicitly commit a failed record even in batch mode.
-                const commitFailedMessage = (
-                  autocommit ? noopCallback : this.#commit.bind(this, topic, partition, offset + 1n, leaderEpoch)
-                ) as Message['commit']
-                const context: DeserializationErrorContext = {
-                  error,
-                  payloadType,
-                  record,
-                  topic,
-                  partition,
-                  offset,
-                  timestamp: logAppendTime ? batch.maxTimestamp : firstTimestamp + record.timestampDelta,
-                  commit: commitFailedMessage
-                }
-                const action = this.#deserializationErrorHandler
-                  ? this.#deserializationErrorHandler(context)
-                  : this.#corruptedMessageHandler(
-                    record,
-                    topic,
-                    partition,
-                    firstTimestamp,
-                    firstOffset,
-                    commitFailedMessage,
-                    error
-                  )
-                    ? DeserializationErrorActions.FAIL
-                    : DeserializationErrorActions.SKIP
-
-                if (action === DeserializationErrorActions.CONTINUE) {
-                  if (diagnosticContext) {
-                    diagnosticContext.error = error
-                    consumerReceivesChannel.error.publish(diagnosticContext)
-                  }
-
-                  if (batchSize) {
-                    continue
-                  }
-
-                  /*
-                    In per-message mode, keep the fields that were already deserialized and return
-                    the failed or unattempted fields as bytes. Record the error in message metadata.
-                  */
-                  // A hook failure happens before anything is deserialized, so nothing can be kept
-                  const headersFailed = hookFailed || payloadType === 'headerKey' || payloadType === 'headerValue'
-
-                  if (headersFailed) {
-                    // The message builds the Map from the entries
-                    headers = undefined
-
-                    // Every entry is overwritten, including the ones which were never deserialized
-                    for (let i = 0; i < headersCount; i++) {
-                      const header = recordHeaders[i]
-                      headerEntries[i] = [header[0] as HeaderKey, header[1] as HeaderValue]
-                    }
-                  }
-
-                  if (headersFailed || payloadType === 'key') {
-                    deserializedKey = (record.key ?? undefined) as Key | undefined
-                  }
-
-                  deserializedValue = (record.value ?? undefined) as Value | undefined
-                  deserializationError = { error, payloadType }
-                } else if (action === DeserializationErrorActions.SKIP) {
-                  continue
+            const backoff = this.#options.fetchErrorBackoff ?? defaultConsumerOptions.fetchErrorBackoff
+            if (backoff > 0 && !this.#partitionBackoffs.has(key)) {
+              const timer = setTimeout(() => {
+                this.#partitionBackoffs.delete(key)
+                // A retry wakeup must not refetch offsets still being processed by asynchronous hooks.
+                if (this.#pendingDeserializations > 0) {
+                  this.#backoffFetchPending = true
                 } else {
-                  if (diagnosticContext) {
-                    diagnosticContext.error = error
-                    consumerReceivesChannel.error.publish(diagnosticContext)
-                  }
-
-                  this.destroy(
-                    hookFailed ? (error as Error) : new UserError('Failed to deserialize a message.', { cause: error })
-                  )
-                  return false
+                  this[kResumeFetch]()
                 }
-              }
-
-              const message = new ConsumedMessage<Key, Value, HeaderKey, HeaderValue>(
-                deserializedKey as Key,
-                deserializedValue as Value,
-                headers,
-                headerEntries,
-                topic,
-                partition,
-                logAppendTime ? batch.maxTimestamp : firstTimestamp + record.timestampDelta,
-                timestampType,
-                offset,
-                // The batch header epoch is the epoch of the record itself, which is what
-                // OffsetCommit expects as committedLeaderEpoch (KIP-320).
-                batch.partitionLeaderEpoch,
-                committer,
-                leaderEpoch,
-                // Deserializers and hooks can enrich the metadata of the message they processed
-                deserializationError
-                  ? { consumer, ...messageToConsume.metadata, partition: watermarks, deserializationError }
-                  : messageToConsume.metadata
-                    ? { consumer, ...messageToConsume.metadata, partition: watermarks }
-                    : messageMetadata
-              )
-
-              if (!batchSize) {
-                this[kPendingCommitTargets]?.set(key, offset + 1n)
-              }
-
-              if (batchSize) {
-                if (this.#closed || this.destroyed) {
-                  return false
-                }
-
-                // The next deliverable record is the commit boundary, including any skipped offsets.
-                if (pending?.length === batchSize) {
-                  canPush = this.#pushBatch(topic, partition, leaderEpoch, pending, pendingContexts, offset)
-                  if (this.#closed || this.destroyed) {
-                    return false
-                  }
-                  pending = []
-                  pendingContexts = tracing ? [] : undefined
-                }
-
-                pending ??= []
-                pending.push(message)
-                if (diagnosticContext) {
-                  diagnosticContext.result = message
-                  pendingContexts!.push(diagnosticContext)
-                }
-              } else if (diagnosticContext) {
-                this.#metricsConsumedMessages?.inc()
-                diagnosticContext.result = message
-                consumerReceivesChannel.asyncStart.publish(diagnosticContext)
-                canPush = this.push(message)
-                consumerReceivesChannel.asyncEnd.publish(diagnosticContext)
-              } else {
-                this.#metricsConsumedMessages?.inc()
-                canPush = this.push(message)
-              }
-            } catch (error) {
-              if (diagnosticContext) {
-                diagnosticContext.error = error
-                consumerReceivesChannel.error.publish(diagnosticContext)
-              }
-
-              this.destroy(new UserError('Failed to process a message.', { cause: error }))
-              return false
-            } finally {
-              if (diagnosticContext) {
-                consumerReceivesChannel.end.publish(diagnosticContext)
-              }
+              }, backoff)
+              this.#partitionBackoffs.set(key, timer)
             }
-          }
-        }
 
-        /*
-          Advance the offsets only once every record of the partition was delivered, so that a suspended
-          delivery never commits or skips the records it still retains. The last batch can be a control one.
-        */
-        if (recordsBatches.length > 0) {
-          const lastBatch = recordsBatches[recordsBatches.length - 1]
-          const leaderEpoch = this.#partitionsEpochs.get(key)!
-          const offset = lastBatch.firstOffset + BigInt(lastBatch.lastOffsetDelta) + 1n
-          this.#offsetsToFetch.set(key, offset)
-
-          if (batchSize) {
+            this.emit('partitionError', new ProtocolError(-1, null, { topic, partition, offset }))
             if (this.#closed || this.destroyed) {
               return false
             }
+            continue
+          }
 
-            if (pending) {
-              canPush = this.#pushBatch(topic, partition, leaderEpoch, pending, pendingContexts, offset)
-              if (this.#closed || this.destroyed) {
-                return false
+          if (!recordsBatches) {
+            continue
+          }
+
+          // All record batches for this partition share the same Fetch snapshot.
+          const { highWatermark, lastStableOffset, logStartOffset } = partitionResponse
+          const watermarks = { highWatermark, lastStableOffset, logStartOffset }
+          const messageMetadata = { consumer, partition: watermarks }
+          let pending: Message<Key, Value, HeaderKey, HeaderValue>[] | undefined
+          let pendingContexts: DiagnosticContext<unknown>[] | undefined = batchSize && tracing ? [] : undefined
+          const roundEnd =
+            takeTurns && recordsBatches.length ? recordsBatches[0].firstOffset + (cursor.round + 1n) * quantum : 0n
+          const firstBatch = cursor.batches?.get(key) ?? 0
+          let roundEnded = false
+
+          for (let batchIndex = firstBatch; batchIndex < recordsBatches.length; batchIndex++) {
+            const batch = recordsBatches[batchIndex]
+            const firstTimestamp = batch.firstTimestamp
+            const firstOffset = batch.firstOffset
+            /*
+              With LogAppendTime the broker writes its append time into MaxTimestamp and leaves the record deltas
+              untouched, so every record of the batch takes MaxTimestamp, as the Java client does.
+            */
+            const logAppendTime = (batch.attributes & IS_LOG_APPEND_TIME) !== 0
+            const timestampType = logAppendTime ? TimestampTypes.LOG_APPEND_TIME : TimestampTypes.CREATE_TIME
+            const leaderEpoch = metadata.topics.get(topic)!.partitions[partition].leaderEpoch
+
+            this.#partitionsEpochs.set(key, leaderEpoch)
+
+            // Filter control markers, and the batches already delivered before a suspension
+            if (
+              batch.attributes & IS_CONTROL ||
+              batch.firstOffset + BigInt(batch.lastOffsetDelta) < requestedOffsets.get(key)!
+            ) {
+              continue
+            }
+
+            // Find the first undelivered record without rescanning the prefix on every resume.
+            const requestedDelta = requestedOffsets.get(key)! - firstOffset
+            let start = 0
+            let end = batch.records.length
+            if (requestedDelta > 0n) {
+              while (start < end) {
+                const middle = start + Math.floor((end - start) / 2)
+                if (BigInt(batch.records[middle].offsetDelta) < requestedDelta) {
+                  start = middle + 1
+                } else {
+                  end = middle
+                }
               }
+            }
+
+            // Process messages.
+            for (let index = start; index < batch.records.length; index++) {
+              const record = batch.records[index]
+
+              /*
+                The record was just decoded and is not shared with anything else, so it is extended in place rather
+                than copied. The before-deserialization hook path already does the same.
+              */
+              const messageToConsume = record as MessageToConsumeWithDeserializationError
+              messageToConsume.topic = topic
+              messageToConsume.partition = partition
+
+              const offset = batch.firstOffset + BigInt(record.offsetDelta)
+
+              /*
+                The queue is full: suspend before deserializing this record. The response is kept by reference and
+                requestedOffsets becomes the cursor, so that the records before this one are skipped when the
+                delivery resumes. In batch mode a partial batch keeps filling, while a full one is pushed first, with
+                this record as its commit boundary, so that no deserialized message is retained.
+              */
+              if (!canPush && (!batchSize || !pending?.length || pending.length === batchSize)) {
+                if (pending?.length) {
+                  this.#pushBatch(topic, partition, leaderEpoch, pending, pendingContexts, offset)
+                  if (this.#closed || this.destroyed) {
+                    return false
+                  }
+                }
+
+                requestedOffsets.set(key, offset)
+                this.#offsetsToFetch.set(key, offset)
+
+                if (autocommit) {
+                  this.#offsetsToCommit.set(key, { topic, partition, offset, leaderEpoch })
+                }
+
+                return true
+              }
+
+              // The partition delivered its share of the round, a later round resumes from this record
+              if (takeTurns && offset >= roundEnd) {
+                requestedOffsets.set(key, offset)
+                this.#offsetsToFetch.set(key, offset)
+
+                if (autocommit) {
+                  this.#offsetsToCommit.set(key, { topic, partition, offset, leaderEpoch })
+                }
+
+                const partitionRound = (offset - recordsBatches[0].firstOffset) / quantum
+                if (cursor.nextRound < 0n || partitionRound < cursor.nextRound) {
+                  cursor.nextRound = partitionRound
+                }
+
+                cursor.batches ??= new Map()
+                cursor.batches.set(key, batchIndex)
+                roundEnded = true
+                break
+              }
+
+              if (tracing) {
+                diagnosticContext = createDiagnosticContext({
+                  client: this.#consumer,
+                  stream: this,
+                  operation: 'receive',
+                  raw: record
+                })
+
+                consumerReceivesChannel.start.publish(diagnosticContext)
+              }
+
+              try {
+                // The Map is only needed here by the deserializers which read it, the message builds its own when asked
+                let headers: Map<HeaderKey, HeaderValue> | undefined = deserializersUseHeaders
+                  ? new Map<HeaderKey, HeaderValue>()
+                  : undefined
+                // Allocated at its final length, as a push on an empty array reserves room for 17 elements
+                const recordHeaders = record.headers
+                const headersCount = recordHeaders.length
+                const headerEntries: Array<[HeaderKey, HeaderValue]> = headersCount > 0 ? new Array(headersCount) : []
+                let payloadType: BeforeHookPayloadType = 'headerKey'
+                let deserializedKey: Key | undefined
+                let deserializedValue: Value | undefined
+                let deserializationError: MessageDeserializationError | undefined
+                let hookFailed = false
+
+                try {
+                  // A before-deserialization hook already failed for this message, report it as is
+                  const hookError = messageToConsume[kDeserializationError]
+                  if (hookError) {
+                    hookFailed = true
+                    payloadType = hookError.payloadType
+                    throw hookError.error
+                  }
+
+                  for (let i = 0; i < headersCount; i++) {
+                    const header = recordHeaders[i]
+                    payloadType = 'headerKey'
+                    /* c8 ignore next - Hard to test */
+                    const deserializedHeaderKey = headerKeyDeserializer(header[0] ?? undefined, messageToConsume)
+                    payloadType = 'headerValue'
+                    /* c8 ignore next - Hard to test */
+                    const deserializedHeaderValue = headerValueDeserializer(header[1] ?? undefined, messageToConsume)
+                    headers?.set(deserializedHeaderKey as HeaderKey, deserializedHeaderValue as HeaderValue)
+                    headerEntries[i] = [deserializedHeaderKey as HeaderKey, deserializedHeaderValue as HeaderValue]
+                  }
+
+                  payloadType = 'key'
+                  /* c8 ignore next - Hard to test */
+                  deserializedKey = keyDeserializer(record.key ?? undefined, headers!, messageToConsume)
+                  payloadType = 'value'
+                  deserializedValue = valueDeserializer(record.value ?? undefined, headers!, messageToConsume)
+                } catch (error) {
+                  // Handlers are given a function, which is only worth creating when deserialization fails.
+                  // It can explicitly commit a failed record even in batch mode.
+                  const commitFailedMessage = (
+                    autocommit ? noopCallback : this.#commit.bind(this, topic, partition, offset + 1n, leaderEpoch)
+                  ) as Message['commit']
+                  const context: DeserializationErrorContext = {
+                    error,
+                    payloadType,
+                    record,
+                    topic,
+                    partition,
+                    offset,
+                    timestamp: logAppendTime ? batch.maxTimestamp : firstTimestamp + record.timestampDelta,
+                    commit: commitFailedMessage
+                  }
+                  const action = this.#deserializationErrorHandler
+                    ? this.#deserializationErrorHandler(context)
+                    : this.#corruptedMessageHandler(
+                      record,
+                      topic,
+                      partition,
+                      firstTimestamp,
+                      firstOffset,
+                      commitFailedMessage,
+                      error
+                    )
+                      ? DeserializationErrorActions.FAIL
+                      : DeserializationErrorActions.SKIP
+
+                  if (action === DeserializationErrorActions.CONTINUE) {
+                    if (diagnosticContext) {
+                      diagnosticContext.error = error
+                      consumerReceivesChannel.error.publish(diagnosticContext)
+                    }
+
+                    if (batchSize) {
+                      continue
+                    }
+
+                    /*
+                      In per-message mode, keep the fields that were already deserialized and return
+                      the failed or unattempted fields as bytes. Record the error in message metadata.
+                    */
+                    // A hook failure happens before anything is deserialized, so nothing can be kept
+                    const headersFailed = hookFailed || payloadType === 'headerKey' || payloadType === 'headerValue'
+
+                    if (headersFailed) {
+                      // The message builds the Map from the entries
+                      headers = undefined
+
+                      // Every entry is overwritten, including the ones which were never deserialized
+                      for (let i = 0; i < headersCount; i++) {
+                        const header = recordHeaders[i]
+                        headerEntries[i] = [header[0] as HeaderKey, header[1] as HeaderValue]
+                      }
+                    }
+
+                    if (headersFailed || payloadType === 'key') {
+                      deserializedKey = (record.key ?? undefined) as Key | undefined
+                    }
+
+                    deserializedValue = (record.value ?? undefined) as Value | undefined
+                    deserializationError = { error, payloadType }
+                  } else if (action === DeserializationErrorActions.SKIP) {
+                    continue
+                  } else {
+                    if (diagnosticContext) {
+                      diagnosticContext.error = error
+                      consumerReceivesChannel.error.publish(diagnosticContext)
+                    }
+
+                    this.destroy(
+                      hookFailed ? (error as Error) : new UserError('Failed to deserialize a message.', { cause: error })
+                    )
+                    return false
+                  }
+                }
+
+                const message = new ConsumedMessage<Key, Value, HeaderKey, HeaderValue>(
+                  deserializedKey as Key,
+                  deserializedValue as Value,
+                  headers,
+                  headerEntries,
+                  topic,
+                  partition,
+                  logAppendTime ? batch.maxTimestamp : firstTimestamp + record.timestampDelta,
+                  timestampType,
+                  offset,
+                  // The batch header epoch is the epoch of the record itself, which is what
+                  // OffsetCommit expects as committedLeaderEpoch (KIP-320).
+                  batch.partitionLeaderEpoch,
+                  committer,
+                  leaderEpoch,
+                  // Deserializers and hooks can enrich the metadata of the message they processed
+                  deserializationError
+                    ? { consumer, ...messageToConsume.metadata, partition: watermarks, deserializationError }
+                    : messageToConsume.metadata
+                      ? { consumer, ...messageToConsume.metadata, partition: watermarks }
+                      : messageMetadata
+                )
+
+                if (!batchSize) {
+                  this[kPendingCommitTargets]?.set(key, offset + 1n)
+                }
+
+                if (batchSize) {
+                  if (this.#closed || this.destroyed) {
+                    return false
+                  }
+
+                  // The next deliverable record is the commit boundary, including any skipped offsets.
+                  if (pending?.length === batchSize) {
+                    canPush = this.#pushBatch(topic, partition, leaderEpoch, pending, pendingContexts, offset)
+                    if (this.#closed || this.destroyed) {
+                      return false
+                    }
+                    pending = []
+                    pendingContexts = tracing ? [] : undefined
+                  }
+
+                  pending ??= []
+                  pending.push(message)
+                  if (diagnosticContext) {
+                    diagnosticContext.result = message
+                    pendingContexts!.push(diagnosticContext)
+                  }
+                } else if (diagnosticContext) {
+                  this.#metricsConsumedMessages?.inc()
+                  diagnosticContext.result = message
+                  consumerReceivesChannel.asyncStart.publish(diagnosticContext)
+                  canPush = this.push(message)
+                  consumerReceivesChannel.asyncEnd.publish(diagnosticContext)
+                } else {
+                  this.#metricsConsumedMessages?.inc()
+                  canPush = this.push(message)
+                }
+              } catch (error) {
+                if (diagnosticContext) {
+                  diagnosticContext.error = error
+                  consumerReceivesChannel.error.publish(diagnosticContext)
+                }
+
+                this.destroy(new UserError('Failed to process a message.', { cause: error }))
+                return false
+              } finally {
+                if (diagnosticContext) {
+                  consumerReceivesChannel.end.publish(diagnosticContext)
+                }
+              }
+            }
+
+            if (roundEnded) {
+              break
             }
           }
 
-          // Do not autocommit records from a batch that was never pushed.
-          if (autocommit) {
-            this.#offsetsToCommit.set(key, { topic, partition, offset, leaderEpoch })
+          if (roundEnded) {
+            continue
           }
+
+          /*
+            Advance the offsets only once every record of the partition was delivered, so that a suspended
+            delivery never commits or skips the records it still retains. The last batch can be a control one.
+          */
+          if (recordsBatches.length > 0) {
+            const lastBatch = recordsBatches[recordsBatches.length - 1]
+            const leaderEpoch = this.#partitionsEpochs.get(key)!
+            const offset = lastBatch.firstOffset + BigInt(lastBatch.lastOffsetDelta) + 1n
+            this.#offsetsToFetch.set(key, offset)
+
+            if (batchSize) {
+              if (this.#closed || this.destroyed) {
+                return false
+              }
+
+              if (pending) {
+                canPush = this.#pushBatch(topic, partition, leaderEpoch, pending, pendingContexts, offset)
+                if (this.#closed || this.destroyed) {
+                  return false
+                }
+              }
+            }
+
+            // Do not autocommit records from a batch that was never pushed.
+            if (autocommit) {
+              this.#offsetsToCommit.set(key, { topic, partition, offset, leaderEpoch })
+            }
+          }
+
+          // The partition is complete, a resumed delivery skips it
+          requestedOffsets.delete(key)
         }
 
-        // The partition is complete, a resumed delivery skips it
-        requestedOffsets.delete(key)
+        cursor.partition = 0
       }
+
+      if (cursor.nextRound < 0n) {
+        break
+      }
+
+      cursor.topic = 0
+      cursor.round = cursor.nextRound
+      cursor.nextRound = -1n
     }
+
+    this.#cursors.delete(response)
 
     if (this.#autocommitEnabled && !this.#autocommitInterval) {
       this[kAutocommit]()

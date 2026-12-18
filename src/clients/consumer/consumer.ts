@@ -3278,6 +3278,13 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           const topics = watchSubscription ? [...subscription.keys()] : this.topics.current
           this[kMetadata]({ topics }, (error, metadata) => {
             if (error) {
+              // A deleted topic must not fail the heartbeats of the leader forever: stop watching it.
+              // The coordinator rebalances the group when the members which consume it leave or rejoin.
+              const deletedTopic = watchSubscription && findErrorBy(error, 'apiCode', 3) ? (error as UserError).topic : null
+              if (deletedTopic && subscription === this.#groupSubscriptionPartitions) {
+                this.#groupSubscriptionPartitions = new Map([...subscription].filter(([topic]) => topic !== deletedTopic))
+              }
+
               retryCallback(this.#handleError(error))
               return
             }

@@ -25,11 +25,19 @@ export function roundRobinAssigner (
 
   // Assign topic-partitions in round robin
   let currentMember = 0
-  for (const topic of topics) {
-    const partitionsCount = metadata.topics.get(topic)!.partitionsCount
+  for (const topic of subscribedTopics(members, topics)) {
+    const partitionsCount = metadata.topics.get(topic)?.partitionsCount
+    if (!partitionsCount || !hasEligibleMember(members, topic)) {
+      continue
+    }
 
     for (let i = 0; i < partitionsCount; i++) {
-      const member = assignments[currentMember++ % membersSize]
+      // Skip the members which are not subscribed to the topic, they would never fetch it
+      let member = assignments[currentMember++ % membersSize]
+      while (!members.get(member.memberId)!.topics?.includes(topic)) {
+        member = assignments[currentMember++ % membersSize]
+      }
+
       let topicAssignments = member.assignments.get(topic)
 
       if (!topicAssignments) {
@@ -42,6 +50,19 @@ export function roundRobinAssigner (
   }
 
   return assignments
+}
+
+// The leader passes its own topics, but other members can subscribe to topics which it does not consume
+function subscribedTopics (members: Map<string, ExtendedGroupProtocolSubscription>, topics: Set<string>): Set<string> {
+  const subscribed = new Set(topics)
+
+  for (const member of members.values()) {
+    for (const topic of member.topics ?? []) {
+      subscribed.add(topic)
+    }
+  }
+
+  return subscribed
 }
 
 function topicPartitionKey ({ topic, partition }: TopicPartition): string {
@@ -388,7 +409,7 @@ export function cooperativeStickyAssigner (
   metadata: ClusterMetadata
 ): GroupPartitionsAssignments[] {
   const assignments = createEmptyAssignments(members)
-  const allPartitions = listAssignablePartitions(members, topics, metadata)
+  const allPartitions = listAssignablePartitions(members, subscribedTopics(members, topics), metadata)
   const { owners: previousOwners, contested: contestedPreviousOwners } = previousOwnership(members, allPartitions)
 
   for (const partition of allPartitions) {

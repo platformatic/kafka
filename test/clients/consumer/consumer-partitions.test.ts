@@ -1,4 +1,4 @@
-import { deepStrictEqual, strictEqual } from 'node:assert'
+import { deepStrictEqual, ok, strictEqual } from 'node:assert'
 import { once } from 'node:events'
 import { test } from 'node:test'
 import {
@@ -260,6 +260,91 @@ for (const protocol of ['roundrobin', COOPERATIVE_STICKY_ASSIGNOR]) {
       )
       deepStrictEqual(follower.topics.current, [followerTopic])
       deepStrictEqual(deleted, [])
+    }
+  )
+
+  test(
+    `the leader keeps heartbeating when a topic subscribed only by a follower is deleted (${protocol})`,
+    { timeout: 30_000 },
+    async t => {
+      const leaderTopic = await createTopic(t, true)
+      const followerTopic = await createTopic(t, true)
+      const admin = createAdmin(t)
+      const partitionAssigner: GroupPartitionsAssigner = (_current, members, _topics, metadata) => {
+        return [...members].map(([memberId, subscription]) => ({
+          memberId,
+          assignments: new Map(
+            subscription.topics!.map(topic => [
+              topic,
+              { topic, partitions: Array.from({ length: metadata.topics.get(topic)!.partitionsCount }, (_, i) => i) }
+            ])
+          )
+        }))
+      }
+      const options = {
+        metadataMaxAge: 100,
+        heartbeatInterval: 100,
+        protocols: [{ name: protocol, version: 1 }],
+        partitionAssigner
+      }
+      const leader = createConsumer(t, options)
+      const follower = createConsumer(t, { ...options, groupId: leader.groupId })
+
+      leader.topics.track(leaderTopic)
+      await leader.joinGroup()
+      follower.topics.track(followerTopic)
+      await follower.joinGroup()
+      await waitFor(
+        () => {
+          deepStrictEqual(leader.assignments, [{ topic: leaderTopic, partitions: [0] }])
+          deepStrictEqual(follower.assignments, [{ topic: followerTopic, partitions: [0] }])
+        },
+        { timeout: 10_000, interval: 50 }
+      )
+
+      // Only count the heartbeats which succeed after the deletion has failed one.
+      let failed = false
+      let heartbeats = 0
+      leader.on('consumer:heartbeat:error', () => {
+        failed = true
+      })
+      leader.on('consumer:heartbeat:end', () => {
+        if (failed) {
+          heartbeats++
+        }
+      })
+      await admin.deleteTopics({ topics: [followerTopic] })
+
+      await waitFor(
+        () => {
+          ok(heartbeats >= 10)
+        },
+        { timeout: 10_000, interval: 50 }
+      )
+    }
+  )
+
+  test(
+    `the default assigner assigns the topics subscribed only by a follower (${protocol})`,
+    { timeout: 30_000 },
+    async t => {
+      const leaderTopic = await createTopic(t, true, 2)
+      const followerTopic = await createTopic(t, true, 2)
+      const options = { protocols: [{ name: protocol, version: 1 }] }
+      const leader = createConsumer(t, options)
+      const follower = createConsumer(t, { ...options, groupId: leader.groupId })
+
+      leader.topics.track(leaderTopic)
+      await leader.joinGroup()
+      follower.topics.track(followerTopic)
+      await follower.joinGroup()
+      await waitFor(
+        () => {
+          deepStrictEqual(leader.assignments, [{ topic: leaderTopic, partitions: [0, 1] }])
+          deepStrictEqual(follower.assignments, [{ topic: followerTopic, partitions: [0, 1] }])
+        },
+        { timeout: 10_000, interval: 50 }
+      )
     }
   )
 }

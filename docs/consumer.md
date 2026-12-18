@@ -106,6 +106,7 @@ Options:
 | streamContext                   | `unknown`                                                    |                           | Default opaque user data for `MessagesStream` instances created by this consumer. It is forwarded to stream-owned `ConnectionPool` and `Connection` instances. Kafka never reads, mutates, or interprets this value.                                                                                                                                                                                 |
 | leaveGroupTimeout               | `number`                                                     | Unset                     | Maximum time in milliseconds to wait for a leave request during [`close()`](#closeforce-callback). `0` skips the request, including the temporary leave heartbeat for static members. Defaults to `requestTimeout`. |
 | groupLostRejoinDelay            | `number`                                                     | `0`                       | Time in milliseconds after `consumer:group:lost` before the consumer joins the group again, then between further tries until one succeeds. `0` does not join again. Classic group protocol only. See [Events](#events). |
+| checkCrcs                       | `boolean`                                                    | `false`                   | Verifies the CRC of each fetched record batch. See [Verifying fetched records](#verifying-fetched-records). |
 
 It also supports all the constructor options of `Base`.
 
@@ -307,8 +308,8 @@ await stream.process(
   ends two `heartbeatInterval`s earlier, so that the consumer rejoins the group in time. Handlers still running then
   are not cancelled, and the messages of the partitions which are no longer assigned are not committed.
 - So that a busy partition or key does not stop the others, it reads up to `highWaterMark` messages ahead of the
-  handlers, in addition to the messages buffered by the stream. With `ordering: 'partition'`, the stream delivers the
-  messages of a fetch partition by partition, so a smaller `maxBytesPerPartition` lets more partitions run at once.
+  handlers, in addition to the messages buffered by the stream. The stream delivers the partitions of a fetch in turns,
+  so that the messages it buffers come from all of them rather than only from the first ones.
 - With the cooperative assigner of the classic protocol, the partitions kept through a rebalance go back to their
   committed offset, so the messages read but not committed yet are handled again. `keepPositionsOnRebalance` avoids
   that.
@@ -415,6 +416,21 @@ the message metadata, so applications can report it at whatever rate they choose
 | `EARLIEST` | Consume messages from the earliest available on the broker. |
 | `DURATION` | Consume messages not older than `fallbackDuration`.         |
 | `FAIL`     | Throw an exception.                                         |
+
+### Verifying fetched records
+
+Each record batch carries a CRC32C of its content, which is computed by the producer. A broker verifies it when
+the batch is produced, but not when it is fetched, so a batch which is damaged on the disk of the broker or on
+the way to the consumer is delivered as it is.
+
+With `checkCrcs: true` the consumer verifies the CRC of each batch it fetches, including the ones read with
+[`fetch`](#fetchkey-value-headerkey-headervalueoptions-callback). A batch which does not match fails the request
+with a `CorruptedRecordsBatchError` (code `PLT_KFK_CORRUPTED_RECORDS_BATCH`), which destroys the stream: none of
+the records of the response are delivered. The error has the `firstOffset` of the batch, the `crc` it carries and
+the `computedCrc` of its content.
+
+The option is off by default. The verification reads every byte of the fetched batches once more, which uses
+additional CPU time on the consumer.
 
 ### `close([force][, callback])`
 

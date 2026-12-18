@@ -2336,9 +2336,15 @@ for (const { title, recentMessages, expected } of [
       fallbackDuration: 3_600_000,
       maxWaitTime: 1000
     })
+    const onRecovery = t.mock.fn()
+    stream.on('offsetRecovered', onRecovery)
     stream.resume()
 
     strictEqual(await recovered, expected)
+    strictEqual(onRecovery.mock.callCount(), 1)
+    deepStrictEqual(onRecovery.mock.calls[0].arguments, [
+      { topic, partition: 0, previousOffset: 1n, newOffset: expected, fallbackMode: 'duration' }
+    ])
     await stream.close()
   })
 }

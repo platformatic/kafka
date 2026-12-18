@@ -73,9 +73,9 @@ import {
   type MessagesBatch,
   type MessagesBatchJSON,
   type Offsets,
-  type PartitionFetchError
+  type PartitionFetchError,
+  type TopicPartitionsSelection
 } from './types.ts'
-import type { TopicPartitionsSelection } from './types.ts'
 import { partitionKey, recoverableFetchResponse } from './utils.ts'
 
 // Don't move this function as being in the same file will enable V8 to remove.

@@ -16,6 +16,7 @@ import {
   MessagesStreamModes,
   MultipleErrors,
   NetworkError,
+  type OffsetRecoveredEvent,
   ProtocolError,
   ResponseError
 } from '../../../src/index.ts'
@@ -1047,10 +1048,148 @@ test('should reset the offset when a fetch retry returns OFFSET_OUT_OF_RANGE', a
   })
 
   const stream = createStream(consumer)
+  const events: OffsetRecoveredEvent[] = []
+  stream.on('offsetRecovered', event => events.push(event))
   stream.once('error', recovered.reject)
   stream.resume()
   strictEqual(await recovered.promise, 5n)
+  deepStrictEqual(events, [{ topic, partition: 0, previousOffset: 0n, newOffset: 5n, fallbackMode: 'earliest' }])
   stream.destroy()
+})
+
+test('should report both latest offsets after recovery and before offsets', async t => {
+  const metadata = createMetadata()
+  const info = metadata.topics.get(topic)!
+  info.partitions.push({ ...info.partitions[0] })
+  info.partitionsCount = 2
+  const response = createFetchResponse(-1)
+  const partitions = response.responses[0].partitions
+  partitions[0].errorCode = 1
+  partitions[0].highWatermark = 10n
+  partitions.push({ ...partitions[0], partitionIndex: 1, highWatermark: 20n })
+
+  const events: (OffsetRecoveredEvent | 'offsets')[] = []
+  const retried = Promise.withResolvers<void>()
+  let first = true
+  const consumer = createConsumerMock(
+    t,
+    (_options, callback) => {
+      if (!first) {
+        retried.resolve()
+        return
+      }
+
+      first = false
+      deepStrictEqual(events, ['offsets'])
+      callback(
+        new ResponseError(
+          1,
+          17,
+          { '/responses/0/partitions/0': [1, null], '/responses/0/partitions/1': [1, null] },
+          response
+        )
+      )
+    },
+    metadata
+  )
+  consumer.assignments = [{ topic, partitions: [0, 1] }]
+  t.mock.method(consumer, 'listOffsets', (_options: unknown, callback: CallbackWithPromise<Map<string, bigint[]>>) => {
+    callback(null, new Map([[topic, [2n, 3n]]]))
+  })
+
+  const stream = createStream(consumer, { fallbackMode: MessagesStreamFallbackModes.LATEST })
+  t.after(() => stream.destroy())
+  stream.once('error', retried.reject)
+  stream.on('offsets', (...args) => {
+    deepStrictEqual(args, [])
+    events.push('offsets')
+  })
+  stream.on('offsetRecovered', event => {
+    for (const offsets of [stream.offsetsToFetch, stream.offsetsCommitted]) {
+      strictEqual(offsets.get(`${topic}:0`), 10n)
+      strictEqual(offsets.get(`${topic}:1`), 20n)
+    }
+
+    events.push(event)
+  })
+  stream.resume()
+  await retried.promise
+  deepStrictEqual(events, [
+    'offsets',
+    { topic, partition: 0, previousOffset: 2n, newOffset: 10n, fallbackMode: 'latest' },
+    { topic, partition: 1, previousOffset: 3n, newOffset: 20n, fallbackMode: 'latest' },
+    'offsets'
+  ])
+})
+
+for (const outcome of ['success', 'error']) {
+  test(`should ignore a stale recovery ${outcome} after revocation`, { timeout: 5000 }, async t => {
+    const metadata = createMetadata()
+    const info = metadata.topics.get(topic)!
+    info.partitions.push({ ...info.partitions[0] })
+    info.partitionsCount = 2
+    const resumed = Promise.withResolvers<void>()
+    let fetchCalls = 0
+    const consumer = createConsumerMock(t, (options, callback) => {
+      if (++fetchCalls > 1) {
+        const partitions: FetchRequestTopic['partitions'] = options.topics[0].partitions
+        deepStrictEqual(partitions.map(p => [p.partition, p.fetchOffset]), [[1, 3n]])
+        resumed.resolve()
+        return
+      }
+
+      // Revoke partition 0 while the recovery lookup is outstanding, without a new group join.
+      t.mock.method(consumer, 'listOffsets', (_request: unknown, done: CallbackWithPromise<Map<string, bigint[]>>) => {
+        consumer.assignments = [{ topic, partitions: [1] }]
+        stream[kForgetRevokedPartitions]()
+        if (outcome === 'error') {
+          done(new NetworkError('Connection closed'))
+        } else {
+          done(null, new Map([[topic, [5n]]]))
+        }
+      })
+      callback(createOutOfRangeError())
+    }, metadata)
+    consumer.assignments = [{ topic, partitions: [0, 1] }]
+    mockMethod(consumer, 'listOffsets', 1, null, new Map([[topic, [0n, 3n]]]))
+    mockMethod(consumer, 'listCommittedOffsets', 1, null, new Map([[topic, [0n, 3n]]]))
+
+    const stream = createStream(consumer, {
+      mode: MessagesStreamModes.COMMITTED,
+      fallbackMode: MessagesStreamFallbackModes.DURATION,
+      fallbackDuration: 1000
+    })
+    t.after(() => stream.destroy())
+    const onRecovery = t.mock.fn()
+    stream.on('offsetRecovered', onRecovery)
+    stream.once('error', resumed.reject)
+    stream.resume()
+    await resumed.promise
+    await new Promise<void>(resolve => setImmediate(resolve))
+    strictEqual(fetchCalls, 2)
+    strictEqual(stream.offsetsToFetch.has(`${topic}:0`), false)
+    strictEqual(onRecovery.mock.callCount(), 0)
+  })
+}
+
+test('should not emit offsetRecovered when the duration lookup fails', async t => {
+  const error = new NetworkError('Connection closed')
+  const consumer = createConsumerMock(t, (_options, callback) => {
+    // Fail only the recovery lookup, after the initial assignment has succeeded.
+    t.mock.method(consumer, 'listOffsets', (_request: unknown, done: CallbackWithPromise<Map<string, bigint[]>>) => {
+      done(error)
+    })
+    callback(createOutOfRangeError())
+  })
+  const stream = createStream(consumer, { fallbackMode: MessagesStreamFallbackModes.DURATION, fallbackDuration: 1000 })
+  const onRecovery = t.mock.fn()
+  stream.on('offsetRecovered', onRecovery)
+  const failed = once(stream, 'error')
+  stream.resume()
+
+  const [actual] = await failed
+  strictEqual(actual, error)
+  strictEqual(onRecovery.mock.callCount(), 0)
 })
 
 test('should propagate a failed fetch retry when only an earlier attempt returned OFFSET_OUT_OF_RANGE', async t => {
@@ -1064,10 +1203,13 @@ test('should propagate a failed fetch retry when only an earlier attempt returne
     callback(error)
   })
   const stream = createStream(consumer)
+  const onRecovery = t.mock.fn()
+  stream.on('offsetRecovered', onRecovery)
   const failed = once(stream, 'error')
   stream.resume()
   const [actual] = await failed
   strictEqual(actual, error)
+  strictEqual(onRecovery.mock.callCount(), 0)
 })
 
 test('should refresh fallback offsets when offset out of range fetch errors omit log start offset', async t => {
@@ -1120,14 +1262,20 @@ test('should refresh fallback offsets when offset out of range fetch errors omit
 
   consumer.listOffsets = ((options: object, callback: CallbackWithPromise<any>) => {
     listOffsetRequests.push(options)
+    // A refresh while the lookup is in flight must not change the reported fetch offset.
+    if (fetchCalls > 0) {
+      stream.offsetsToFetch.set(`${topic}:0`, 9n)
+    }
     callback(null, new Map([[topic, [5n]]]))
   }) as typeof consumer.listOffsets
 
   const stream = createStream(consumer)
-
+  const events: OffsetRecoveredEvent[] = []
+  stream.on('offsetRecovered', event => events.push(event))
   stream.resume()
   await recoveredFetch
 
+  deepStrictEqual(events, [{ topic, partition: 0, previousOffset: 5n, newOffset: 5n, fallbackMode: 'earliest' }])
   strictEqual(recoveredOffsets[0], 5n)
   strictEqual(listOffsetRequests.at(-1).timestamp, ListOffsetTimestamps.EARLIEST)
   strictEqual(listOffsetRequests.at(-1).partitions[topic][0], 0)

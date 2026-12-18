@@ -97,6 +97,7 @@ export const consumerFetchesChannel = createTracingChannel<ClientDiagnosticEvent
 export const consumerConsumesChannel = createTracingChannel<ClientDiagnosticEvent>('consumer:consumes')
 export const consumerCommitsChannel = createTracingChannel<ClientDiagnosticEvent>('consumer:commits')
 export const consumerOffsetsChannel = createTracingChannel<ClientDiagnosticEvent>('consumer:offsets')
+export const consumerHandlesChannel = createTracingChannel<ClientDiagnosticEvent>('consumer:handles')
 export const consumerLagChannel = createChannel<ClientDiagnosticEvent>('consumer:lag')
 
 // Share consumer channels

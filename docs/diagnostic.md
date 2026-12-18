@@ -87,5 +87,18 @@ Each tracing channel publishes events with the following common properties:
 | `plt:kafka:consumer:consumes`          | `Consumer`       | Traces a `Consumer.consume` request.                                                                                         |
 | `plt:kafka:consumer:commits`           | `Consumer`       | Traces a `Consumer.commit` request.                                                                                          |
 | `plt:kafka:consumer:offsets`           | `Consumer`       | Traces a `Consumer.listOffsets` or `Consumer.listCommittedOffsets` request.                                                  |
+| `plt:kafka:consumer:handles`           | `Consumer`       | Traces each call of the handler of `MessagesStream.process`. See [below](#tracing-the-handler-of-messagesstreamprocess).     |
 | `plt:kafka:share-consumer:group`       | `ShareConsumer`  | Traces a `ShareConsumer.joinGroup` or `ShareConsumer.leaveGroup` request, or the search of the group coordinator.            |
 | `plt:kafka:share-consumer:heartbeat`   | `ShareConsumer`  | Traces the `ShareConsumer` heartbeat requests.                                                                               |
+
+## Tracing the handler of `MessagesStream.process`
+
+`plt:kafka:consumer:handles` traces each call of the handler passed to `MessagesStream.process`, with `tracePromise`.
+Besides `client` and `operationId`, its events have the `stream` and the `message` passed to the handler.
+
+- `start` is published right before the handler is called and `end` right after it returns.
+- The handler runs within `start.runStores()`, so the stores bound with `start.bindStore()` are active in the handler
+  and in the asynchronous operations it starts.
+- `asyncStart` and `asyncEnd` are published when the handler settles, for synchronous handlers too. If it throws or
+  rejects, `error` is published first, with the `error` property set. A synchronous throw is published like a rejection.
+- While nobody subscribes to the channel, the handler is called directly and no event object is created.

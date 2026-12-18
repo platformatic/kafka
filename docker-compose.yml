@@ -2,10 +2,7 @@ name: kafka-modern
 
 services:
   kdc:
-    image: plt-kafka-kdc:latest
-    pull_policy: never
-    build:
-      context: ./docker/kerberos
+    image: ${KDC_IMAGE:-ghcr.io/platformatic/kafka-kdc:20261217-2@sha256:8b845b1e4ff760833a03d2bc8cbdfbe3af72cf948f7de692402f91cb52750879}
     ports:
       - '${KAFKA_KDC_PORT:-8000}:88/tcp'
       - '${KAFKA_KDC_PORT:-8000}:88/udp'

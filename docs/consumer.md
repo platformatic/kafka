@@ -314,6 +314,31 @@ await stream.process(
   committed offset, so the messages read but not committed yet are handled again. `keepPositionsOnRebalance` avoids
   that.
 
+### Pausing partitions
+
+`stream.pausePartitions(partitions)` stops fetching some partitions of the stream while the others keep flowing, for
+instance while the service which a topic feeds is down. `stream.resumePartitions(partitions)` fetches them again from
+where they stopped. Both take an array of `{ topic, partitions }`. Without `partitions`, every partition of the topic is
+selected, including the ones assigned to the consumer later.
+
+```js
+stream.pausePartitions([{ topic: 'orders', partitions: [3] }])
+stream.pausedPartitions() // [{ topic: 'orders', partitions: [3] }]
+
+stream.resumePartitions([{ topic: 'orders', partitions: [3] }])
+```
+
+- The messages of a paused partition which the stream already buffered are still delivered. The ones which were
+  fetched but not buffered yet are fetched again once the partition is resumed, and so is a partition whose fetch
+  failed: its `partitionError` is only emitted if it fails again. A partition can be paused from a `data` listener:
+  the messages after the current one are not delivered.
+- The consumer stays in the group while partitions are paused. A partition stays paused through rebalances, until it is
+  resumed. A partition which is not assigned to the consumer can be paused too, and it is not fetched once assigned.
+- Pausing a paused partition, or resuming one which is not paused, does nothing.
+- `stream.pausedPartitions()` returns the partitions of the current assignment which are paused.
+- A topic which the stream does not consume is refused with a `UserError`.
+- `stream.pause()` still pauses the whole stream. Once the stream is closed, `resumePartitions()` fetches nothing.
+
 ### Handling deserialization errors
 
 Use `onDeserializationError` to inspect a failed deserialisation and decide whether to skip the record or fail the stream:

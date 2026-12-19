@@ -1,6 +1,7 @@
-import { deepStrictEqual, ok, strictEqual } from 'node:assert'
+import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert'
 import { EventEmitter, once } from 'node:events'
 import { test, type TestContext } from 'node:test'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import type { CallbackWithPromise } from '../../../src/apis/callbacks.ts'
 import type { FetchRequestTopic, FetchResponse } from '../../../src/apis/consumer/fetch-v17.ts'
 import { IS_CONTROL, IS_TRANSACTIONAL, type Message, type RecordsBatch } from '../../../src/protocol/records.ts'
@@ -2090,4 +2091,153 @@ test('manual message.commit() on a stale buffered message from a revoked partiti
   await received[4].commit()
   strictEqual(committedPartitions.includes(0), false)
   deepStrictEqual(skipped, [{ groupId: consumer.groupId, generationId: 2, topic, partition: 0, offset: 5n }])
+})
+
+function createReassignmentStream (
+  t: TestContext,
+  count: number,
+  options: Partial<ConsumeOptions<Buffer, Buffer, Buffer, Buffer>> = {}
+) {
+  let deliver = true
+  let pendingFetch: CallbackWithPromise<FetchResponse> | undefined
+  const consumer = createConsumerMock(t, (_options, callback) => {
+    if (!deliver) {
+      pendingFetch = callback
+      return
+    }
+    deliver = false
+    const response = createFetchResponse(-1)
+    response.responses[0].partitions[0].records = [
+      createRecordsBatch(0n, Array.from({ length: count }, (_, i) => String(i)))
+    ]
+    callback(null, response)
+  })
+  t.mock.method(consumer, 'isActive', () => true)
+  t.mock.method(consumer, 'listCommittedOffsets', (_options: unknown, callback: CallbackWithPromise<Map<string, bigint[]>>) => {
+    callback(null, new Map())
+  })
+  const stream = createStream(consumer, { mode: MessagesStreamModes.COMMITTED, highWaterMark: 128, ...options })
+  t.after(() => stream.destroy())
+
+  async function reassign (replay = false) {
+    consumer.assignments = []
+    stream[kForgetRevokedPartitions]()
+    await nextTurn()
+    pendingFetch?.(null, createFetchResponse(-1))
+    deliver = replay
+    consumer.assignments = [{ topic, partitions: [0] }]
+    consumer.generationId = 2
+    stream[kForgetRevokedPartitions]()
+    const restored = once(stream, 'offsets')
+    consumer.emit('consumer:group:join')
+    await restored
+  }
+  return { consumer, stream, reassign }
+}
+
+test('process should discard buffered records after reassignment under backpressure', { timeout: 5_000 }, async t => {
+  const { consumer, stream, reassign } = createReassignmentStream(t, 65)
+  const handled: bigint[] = []
+  const committed: bigint[] = []
+  t.mock.method(consumer, 'commit', (options: { offsets: { offset: bigint }[] }, callback: CallbackWithPromise<void>) => {
+    committed.push(...options.offsets.map(({ offset }) => offset))
+    callback(null)
+  })
+
+  const started = Promise.withResolvers<void>()
+  const gate = Promise.withResolvers<void>()
+  const processing = stream.process(async message => {
+    handled.push(message.offset)
+    if (message.offset === 0n) {
+      started.resolve()
+      await gate.promise
+    }
+  }, { ordering: 'none', concurrency: 1 })
+
+  await started.promise
+  await nextTurn()
+  // The processor has accepted offsets 0–63. Offset 64 is still in the Readable.
+  strictEqual(stream.readableLength, 1)
+  await reassign()
+  gate.resolve()
+  stream.push(null)
+  await processing
+
+  deepStrictEqual({ handled, committed }, { handled: [0n], committed: [] })
+})
+
+for (const outcome of ['success', 'ILLEGAL_GENERATION', 'NOT_COORDINATOR']) {
+  test(`process should isolate an in-flight commit across reassignment (${outcome})`, { timeout: 5_000 }, async t => {
+    const { consumer, stream, reassign } = createReassignmentStream(t, 1)
+    const commits: CallbackWithPromise<void>[] = []
+    t.mock.method(consumer, 'commit', (_options: unknown, callback: CallbackWithPromise<void>) => {
+      commits.push(callback)
+    })
+
+    const processing = stream.process(() => {})
+    await nextTurn()
+    strictEqual(commits.length, 1)
+    await reassign(true)
+    await nextTurn()
+
+    // The same offset has been processed twice. Only the second request can acknowledge the replay.
+    strictEqual(stream.offsetsToCommit.get(`${topic}:0`)?.offset, 1n)
+    commits[0](outcome === 'success' ? null : new ProtocolError(outcome))
+    strictEqual(stream.destroyed, false)
+    strictEqual(stream.offsetsCommitted.get(`${topic}:0`), 0n)
+    strictEqual(commits.length, 2)
+    commits[1](null)
+    stream.push(null)
+    await processing
+    strictEqual(stream.offsetsCommitted.get(`${topic}:0`), 1n)
+  })
+}
+
+test('process should still fail on a membership error for the current assignment', { timeout: 5_000 }, async t => {
+  const { consumer, stream } = createReassignmentStream(t, 1)
+  const failure = new ProtocolError('ILLEGAL_GENERATION')
+  t.mock.method(consumer, 'commit', (_options: unknown, callback: CallbackWithPromise<void>) => {
+    callback(failure)
+  })
+  await rejects(stream.process(() => {}), error => error === failure)
+})
+
+test('process should resume a retained fetch position at the last acknowledged offset', { timeout: 5_000 }, async t => {
+  const { consumer, stream, reassign } = createReassignmentStream(t, 3, { mode: MessagesStreamModes.EARLIEST })
+  const committed: bigint[] = []
+  t.mock.method(consumer, 'commit', (options: { offsets: { offset: bigint }[] }, callback: CallbackWithPromise<void>) => {
+    committed.push(options.offsets[0].offset)
+    callback(null)
+  })
+  const gate = Promise.withResolvers<void>()
+  const processing = stream.process(async message => {
+    if (message.offset === 1n) {
+      await gate.promise
+      await message.commit()
+    }
+  })
+
+  await nextTurn()
+  strictEqual(stream.offsetsToFetch.get(`${topic}:0`), 3n)
+  await reassign()
+  strictEqual(stream.offsetsToFetch.get(`${topic}:0`), 1n)
+  gate.resolve()
+  stream.push(null)
+  await processing
+  deepStrictEqual(committed, [1n])
+})
+
+test('process should discard a lingering commit on revocation', { timeout: 5_000 }, async t => {
+  const { consumer, stream, reassign } = createReassignmentStream(t, 1, { commitLinger: 60_000 })
+  const commit = t.mock.method(consumer, 'commit', (_options: unknown, callback: CallbackWithPromise<void>) => {
+    callback(null)
+  })
+  const processing = stream.process(() => {})
+  await nextTurn()
+  strictEqual(stream.offsetsToCommit.size, 1)
+  await reassign()
+  stream.push(null)
+  await processing
+  strictEqual(stream.offsetsToCommit.size, 0)
+  strictEqual(commit.mock.callCount(), 0)
 })

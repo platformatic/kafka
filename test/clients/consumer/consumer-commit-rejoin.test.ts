@@ -1,7 +1,8 @@
 import { deepStrictEqual, rejects, strictEqual } from 'node:assert'
 import { test, type TestContext } from 'node:test'
 import { kGetApi, kGetBootstrapConnection, kGetConnection, kMetadata } from '../../../src/clients/base/base.ts'
-import { type Consumer, ProtocolError, ResponseError } from '../../../src/index.ts'
+import { forgetRevokedOffsets } from '../../../src/clients/consumer/utils.ts'
+import { type CommitOptions, type Consumer, ProtocolError, ResponseError } from '../../../src/index.ts'
 import { createConsumer, mockMethod } from '../../helpers.ts'
 
 const offsets = [
@@ -170,7 +171,7 @@ async function commitWithStaleEpoch (
   t: TestContext,
   groupProtocol: 'classic' | 'consumer',
   staleCommits: number,
-  onHeartbeat: (consumer: Consumer) => Error | null = () => null
+  onHeartbeat: (consumer: Consumer, request: CommitOptions) => Error | null = () => null
 ) {
   const consumer = createConsumer(t, { groupProtocol, retries: 2, retryDelay: 0 })
   consumer.assignments = [
@@ -243,7 +244,7 @@ async function commitWithStaleEpoch (
           Object.assign(
             (...args: any[]) => {
               heartbeats++
-              const heartbeatError = onHeartbeat(consumer)
+              const heartbeatError = onHeartbeat(consumer, request)
               args.at(-1)(
                 heartbeatError,
                 heartbeatError ? undefined : { memberId: 'test-member', memberEpoch: 5 + heartbeats, heartbeatIntervalMs: 0 }
@@ -264,7 +265,8 @@ async function commitWithStaleEpoch (
     }
   )
 
-  const result = await consumer.commit({ offsets }).then(
+  const request = { offsets }
+  const result = await consumer.commit(request).then(
     () => null,
     (commitError: Error) => commitError
   )
@@ -315,5 +317,27 @@ test('commit should not send a heartbeat after STALE_MEMBER_EPOCH with the class
 
   strictEqual(result, error)
   strictEqual(heartbeats, 0)
+  strictEqual(requests.length, 1)
+})
+
+test('commit should only retry partitions kept throughout a reconciliation', async t => {
+  const { requests, result } = await commitWithStaleEpoch(t, 'consumer', 1, (_consumer, request) => {
+    // The final assignments are identical, but topic-b:0 was revoked and then assigned back.
+    forgetRevokedOffsets(request, new Set(['topic-a:0', 'topic-a:1']))
+    return null
+  })
+
+  strictEqual(result, null)
+  strictEqual(requests.length, 2)
+  deepStrictEqual(requests[1].at(-1), [requests[0].at(-1)[0]])
+})
+
+test('commit should not retry a completely revoked request after reassignment', async t => {
+  const { requests, result } = await commitWithStaleEpoch(t, 'consumer', 1, (_consumer, request) => {
+    forgetRevokedOffsets(request, new Set())
+    return null
+  })
+
+  strictEqual(result, null)
   strictEqual(requests.length, 1)
 })

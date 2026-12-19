@@ -1,5 +1,22 @@
 import type { FetchResponse } from '../../apis/consumer/fetch-v17.ts'
 import { findErrorBy, ResponseError } from '../../errors.ts'
+import type { CommitOptions, CommitOptionsPartition } from './types.ts'
+
+// A commit can outlive a revocation. Keep the original request intact for diagnostics,
+// but only retry and acknowledge offsets whose assignment survived the rebalance.
+const retainedOffsets = new WeakMap<CommitOptions, CommitOptionsPartition[]>()
+
+export function currentCommitOffsets (request: CommitOptions): CommitOptionsPartition[] {
+  return retainedOffsets.get(request) ?? request.offsets
+}
+
+export function forgetRevokedOffsets (request: CommitOptions, assigned: Set<string>): void {
+  const offsets = currentCommitOffsets(request)
+  const kept = offsets.filter(({ topic, partition }) => assigned.has(partitionKey(topic, partition)))
+  if (kept.length !== offsets.length) {
+    retainedOffsets.set(request, kept)
+  }
+}
 
 export function recoverableFetchResponse (error: Error | null): FetchResponse | undefined {
   const latest = findErrorBy<ResponseError>(error, 'code', ResponseError.code, { latestAttempt: true })

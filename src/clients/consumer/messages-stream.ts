@@ -64,6 +64,7 @@ import {
   DeserializationErrorActions,
   MessagesStreamFallbackModes,
   MessagesStreamModes,
+  type CommitOptions,
   type CommitOptionsPartition,
   type ConsumeOptions,
   type CorruptedMessageHandler,
@@ -78,7 +79,7 @@ import {
   type Offsets,
   type PartitionFetchError
 } from './types.ts'
-import { partitionKey, recoverableFetchResponse } from './utils.ts'
+import { currentCommitOffsets, forgetRevokedOffsets, partitionKey, recoverableFetchResponse } from './utils.ts'
 
 // Don't move this function as being in the same file will enable V8 to remove.
 // For futher info, ask Matteo.
@@ -134,12 +135,20 @@ type MessageCommitter = (
   partition: number,
   offset: bigint,
   leaderEpoch: number,
-  callback?: CallbackWithPromise<void>
+  callback?: CallbackWithPromise<void>,
+  revoked?: boolean
 ) => void | Promise<void>
+
+// Shared by all messages of a partition until it is revoked, including those still in the Readable.
+interface PartitionAssignment {
+  commit: MessageCommitter
+  revoked: boolean
+  resumeOffset?: bigint
+}
 
 class ConsumedMessage<Key, Value, HeaderKey, HeaderValue> implements Message<Key, Value, HeaderKey, HeaderValue> {
   #headers: Map<HeaderKey, HeaderValue> | undefined
-  #committer: MessageCommitter | undefined
+  #assignment: PartitionAssignment | undefined
   // What commit() uses, so that changing the public properties of a message does not change what it commits
   #committerTopic: string
   #committerPartition: number
@@ -167,12 +176,12 @@ class ConsumedMessage<Key, Value, HeaderKey, HeaderValue> implements Message<Key
     timestampType: Message['timestampType'],
     offset: bigint,
     leaderEpoch: number,
-    committer: MessageCommitter | undefined,
+    assignment: PartitionAssignment | undefined,
     committerLeaderEpoch: number,
     metadata: MessageMetadata
   ) {
     this.#headers = headers
-    this.#committer = committer
+    this.#assignment = assignment
     this.#committerTopic = topic
     this.#committerPartition = partition
     this.#committerOffset = offset
@@ -189,24 +198,29 @@ class ConsumedMessage<Key, Value, HeaderKey, HeaderValue> implements Message<Key
     this.metadata = metadata
   }
 
+  static isRevoked (message: unknown): boolean {
+    return message instanceof ConsumedMessage && !!message.#assignment?.revoked
+  }
+
   /*
     This is a method rather than a function created for each message: with manual commits that
     function would have to be bound to the offset of its message, whether or not it is ever called.
   */
   commit (callback?: (error?: Error) => void): void | Promise<void> {
-    const committer = this.#committer
+    const assignment = this.#assignment
 
     // Offsets are committed by the stream
-    if (!committer) {
+    if (!assignment) {
       return noopCallback(null)
     }
 
-    return committer(
+    return assignment.commit(
       this.#committerTopic,
       this.#committerPartition,
       this.#committerOffset + 1n,
       this.#committerLeaderEpoch,
-      callback as CallbackWithPromise<void> | undefined
+      callback as CallbackWithPromise<void> | undefined,
+      assignment.revoked
     )
   }
 
@@ -294,7 +308,7 @@ export class MessagesStream<
   #topics: string[]
   #deletedTopics: Set<string>
   #offsetsToFetch: Map<string, bigint>
-  #assignedPartitions: Set<string>
+  #assignedPartitions: Map<string, PartitionAssignment>
   #offsetsToCommit: Map<string, CommitOptionsPartition>
   #offsetsCommitted: Map<string, bigint>
   #commitWaiters: Map<string, Array<{ offset: bigint; callback: Callback<void> }>>
@@ -313,12 +327,13 @@ export class MessagesStream<
   #deserializersUseHeaders: boolean
   #autocommitEnabled: boolean
   #processing: boolean = false
+  #processor: MessagesProcessor<Key, Value, HeaderKey, HeaderValue> | undefined
   #keepPositionsOnRebalance: boolean
   #commitLinger: number
   #commitLingerTimeout: NodeJS.Timeout | null
   #flushingLingeringCommits: boolean
   #autocommitInterval: NodeJS.Timeout | null
-  #autocommitInflight: boolean
+  #autocommitInflight: CommitOptions | undefined
   #closed: boolean
   #closeCallbacks: Callback<void>[]
   #metricsConsumedMessages: Counter | undefined
@@ -454,7 +469,6 @@ export class MessagesStream<
     this.#commitLingerTimeout = null
     this.#flushingLingeringCommits = false
     this.#messageCommitter = this.#commit.bind(this)
-    this.#autocommitInflight = false
     this.#closed = false
     this.#closeCallbacks = []
     this.#corruptedMessageHandler = onCorruptedMessage ?? defaultCorruptedMessageHandler
@@ -513,7 +527,7 @@ export class MessagesStream<
 
     // Restore offsets
     this.#offsetsToFetch = new Map()
-    this.#assignedPartitions = new Set()
+    this.#assignedPartitions = new Map()
     if (offsets) {
       for (const { topic, partition, offset } of offsets) {
         this.#offsetsToFetch.set(partitionKey(topic, partition), offset)
@@ -629,8 +643,11 @@ export class MessagesStream<
       validated,
       (topic, partition) => !!this.#assignmentsForTopic(topic)?.partitions.includes(partition)
     )
+    this.#processor = processor
 
-    return processor.run()
+    return processor.run(ConsumedMessage.isRevoked).finally(() => {
+      this.#processor = undefined
+    })
   }
 
   close (callback: CallbackWithPromise<void>): void
@@ -1464,8 +1481,6 @@ export class MessagesStream<
     const headerKeyDeserializer = this.#headerKeyDeserializer
     const headerValueDeserializer = this.#headerValueDeserializer
     const deserializersUseHeaders = this.#deserializersUseHeaders
-    // In batch mode offsets are committed through the batch
-    const committer = autocommit || batchSize ? undefined : this.#messageCommitter
 
     /*
       Publishing on the diagnostic channel requires a context object and five publications for each message.
@@ -1567,6 +1582,8 @@ export class MessagesStream<
           const { highWatermark, lastStableOffset, logStartOffset } = partitionResponse
           const watermarks = { highWatermark, lastStableOffset, logStartOffset }
           const messageMetadata = { consumer, partition: watermarks }
+          // In batch mode offsets are committed through the batch.
+          const assignment = autocommit || batchSize ? undefined : this.#assignmentFor(key)
           let pending: Message<Key, Value, HeaderKey, HeaderValue>[] | undefined
           let pendingContexts: DiagnosticContext<unknown>[] | undefined = batchSize && tracing ? [] : undefined
           const roundEnd =
@@ -1813,7 +1830,7 @@ export class MessagesStream<
                   // The batch header epoch is the epoch of the record itself, which is what
                   // OffsetCommit expects as committedLeaderEpoch (KIP-320).
                   batch.partitionLeaderEpoch,
-                  committer,
+                  assignment,
                   leaderEpoch,
                   // Deserializers and hooks can enrich the metadata of the message they processed
                   deserializationError
@@ -1824,6 +1841,9 @@ export class MessagesStream<
                 )
 
                 if (!batchSize) {
+                  if (assignment && this.#mode !== MessagesStreamModes.COMMITTED) {
+                    assignment.resumeOffset ??= offset
+                  }
                   this[kPendingCommitTargets]?.set(key, offset + 1n)
                 }
 
@@ -2043,7 +2063,8 @@ export class MessagesStream<
     partition: number,
     offset: bigint,
     leaderEpoch: number,
-    callback?: CallbackWithPromise<void>
+    callback?: CallbackWithPromise<void>,
+    revoked = false
   ): void | Promise<void> {
     if (!callback) {
       callback = createPromisifiedCallback<void>()
@@ -2053,7 +2074,7 @@ export class MessagesStream<
     // partition's messages may still be buffered here; committing them with the new
     // generationId is accepted by Kafka and would advance the committed offset, causing the
     // new owner to skip those messages permanently.
-    if (!this.#assignmentsForTopic(topic)?.partitions.includes(partition)) {
+    if ((this.#processing && revoked) || !this.#assignmentsForTopic(topic)?.partitions.includes(partition)) {
       this.#commitSkipped(topic, partition, offset)
       callback(null)
       return callback[kCallbackPromise]!
@@ -2237,12 +2258,18 @@ export class MessagesStream<
       return
     }
 
-    this.#autocommitInflight = true
-    const offsets = Array.from(this.#offsetsToCommit.values())
+    const snapshot = { offsets: Array.from(this.#offsetsToCommit.values()) }
+    this.#autocommitInflight = snapshot
     this.#offsetsToCommit.clear()
 
-    this.#consumer.commit({ offsets }, error => {
-      this.#autocommitInflight = false
+    this.#consumer.commit(snapshot, error => {
+      this.#autocommitInflight = undefined
+      // The waiters of revoked partitions have already been settled. Neither a late success
+      // nor a failure may settle new waiters, retry old offsets or close the new assignment.
+      const offsets = currentCommitOffsets(snapshot)
+      if (offsets.length === 0) {
+        error = null
+      }
 
       if (error) {
         this.emit('autocommit', error)
@@ -2301,6 +2328,12 @@ export class MessagesStream<
       }
 
       for (const { topic, partition, offset } of offsets) {
+        if (this.#processor && this.#mode !== MessagesStreamModes.COMMITTED) {
+          const assignment = this.#assignedPartitions.get(partitionKey(topic, partition))
+          if (assignment) {
+            assignment.resumeOffset = offset
+          }
+        }
         this[kUpdateCommittedOffset](topic, partition, offset)
         this.#settleCommitWaiters(topic, partition, offset, null)
       }
@@ -2472,17 +2505,42 @@ export class MessagesStream<
   // Called by the consumer every time its assignments change, including when partitions are
   // only revoked, which does not refresh the offsets.
   [kForgetRevokedPartitions] (): void {
+    const assigned = this.#assignedPartitionKeys()
     const pending = this[kPendingCommitTargets]
     if (pending?.size) {
-      const assigned = this.#assignedPartitionKeys()
       for (const key of pending.keys()) {
         if (!assigned.has(key)) {
+          // Non-committed modes keep their position. Do not resume past records discarded by process().
+          const resumeOffset = this.#assignedPartitions.get(key)?.resumeOffset
+          if (this.#processor && resumeOffset !== undefined && this.#offsetsToFetch.has(key)) {
+            this.#offsetsToFetch.set(key, resumeOffset)
+          }
           pending.delete(key)
         }
       }
     }
 
-    if (this.#forgetRevokedPartitions()) {
+    if (this.#processor) {
+      this.#processor.forgetRevokedPartitions(assigned)
+      if (this.#autocommitInflight) {
+        forgetRevokedOffsets(this.#autocommitInflight, assigned)
+      }
+      for (const key of this.#offsetsToCommit.keys()) {
+        if (!assigned.has(key)) {
+          this.#offsetsToCommit.delete(key)
+        }
+      }
+      for (const [key, waiters] of this.#commitWaiters) {
+        if (!assigned.has(key)) {
+          this.#commitWaiters.delete(key)
+          for (const { callback } of waiters) {
+            callback(null)
+          }
+        }
+      }
+    }
+
+    if (this.#forgetRevokedPartitions(assigned)) {
       // A fetch issued before the revocation may still be inflight: invalidate it, otherwise its
       // response would write back the position of the revoked partition.
       // Partitions which are still assigned are fetched again from their current position.
@@ -2503,25 +2561,35 @@ export class MessagesStream<
   // every record between the fallback offset and that position.
   //
   // Returns true if any partition was revoked, regardless of the position retention mode.
-  #forgetRevokedPartitions (): boolean {
-    const assigned = this.#assignedPartitionKeys()
-
+  #forgetRevokedPartitions (assigned = this.#assignedPartitionKeys()): boolean {
     let forgotten = false
-    for (const key of this.#assignedPartitions) {
+    for (const [key, assignment] of this.#assignedPartitions) {
       if (!assigned.has(key)) {
+        assignment.revoked = true
+        this.#assignedPartitions.delete(key)
         clearTimeout(this.#partitionBackoffs.get(key))
         this.#partitionBackoffs.delete(key)
         forgotten = true
 
-        // Other modes keep their positions, but their outstanding responses must still be invalidated.
         if (this.#mode === MessagesStreamModes.COMMITTED) {
           this.#offsetsToFetch.delete(key)
         }
       }
     }
 
-    this.#assignedPartitions = assigned
+    for (const key of assigned) {
+      this.#assignmentFor(key)
+    }
     return forgotten
+  }
+
+  #assignmentFor (key: string): PartitionAssignment {
+    let assignment = this.#assignedPartitions.get(key)
+    if (!assignment) {
+      assignment = { commit: this.#messageCommitter, revoked: false }
+      this.#assignedPartitions.set(key, assignment)
+    }
+    return assignment
   }
 
   // Unknown assignments (not joined yet, or after leaving the group) mean nothing is owned.

@@ -154,7 +154,7 @@ import {
   type OffsetsWithTimestamps,
   type PreferredReadReplica
 } from './types.ts'
-import { nextFetchEpoch, partitionKey, recoverableFetchResponse } from './utils.ts'
+import { currentCommitOffsets, nextFetchEpoch, partitionKey, recoverableFetchResponse } from './utils.ts'
 import {
   commitOptionsValidator,
   consumeOptionsValidator,
@@ -1402,26 +1402,32 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     this.#performGroupOperation<OffsetCommitResponse>(
       'commit',
       (connection, groupCallback) => {
-        const topics = new Map<string, OffsetCommitRequestTopic>()
-
-        for (const { topic, partition, offset, leaderEpoch } of options.offsets) {
-          let topicOffsets = topics.get(topic)
-          if (!topicOffsets) {
-            topicOffsets = { name: topic, partitions: [] }
-            topics.set(topic, topicOffsets)
-          }
-
-          topicOffsets.partitions.push({
-            partitionIndex: partition,
-            committedOffset: offset,
-            committedLeaderEpoch: leaderEpoch,
-            committedMetadata: null
-          })
-        }
-
         this[kGetApi]<OffsetCommitRequest, OffsetCommitResponse>('OffsetCommit', (error, api) => {
           if (error) {
             groupCallback(error)
+            return
+          }
+
+          // A rejoin or coordinator lookup may outlive the assignment that issued this commit.
+          const topics = new Map<string, OffsetCommitRequestTopic>()
+
+          for (const { topic, partition, offset, leaderEpoch } of currentCommitOffsets(options)) {
+            let topicOffsets = topics.get(topic)
+            if (!topicOffsets) {
+              topicOffsets = { name: topic, partitions: [] }
+              topics.set(topic, topicOffsets)
+            }
+
+            topicOffsets.partitions.push({
+              partitionIndex: partition,
+              committedOffset: offset,
+              committedLeaderEpoch: leaderEpoch,
+              committedMetadata: null
+            })
+          }
+
+          if (!topics.size && options.offsets.length) {
+            groupCallback(null)
             return
           }
 
@@ -1438,6 +1444,11 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         })
       },
       error => {
+        if (error && options.offsets.length && currentCommitOffsets(options).length === 0) {
+          callback(null)
+          return
+        }
+
         if (error && this[kRevokingPartitions] && findErrorBy(error, 'needsRejoin', true)) {
           this.#finishDrain?.()
           callback(error)
@@ -1453,7 +1464,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
             // Kafka accepts commits for unassigned partitions under the new generation.
             // Fail the whole retry rather than moving another member's committed offsets.
-            const stillAssigned = options.offsets.every(({ topic, partition }) =>
+            const stillAssigned = currentCommitOffsets(options).every(({ topic, partition }) =>
               this.assignments?.some(
                 assignment => assignment.topic === topic && assignment.partitions.includes(partition)
               ))
@@ -1481,7 +1492,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
               return
             }
 
-            const stillAssigned = options.offsets.every(({ topic, partition }) =>
+            const stillAssigned = currentCommitOffsets(options).every(({ topic, partition }) =>
               this.assignments?.some(
                 assignment => assignment.topic === topic && assignment.partitions.includes(partition)
               ))
@@ -1496,7 +1507,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         }
 
         if (!error) {
-          for (const { topic, partition, offset } of options.offsets) {
+          for (const { topic, partition, offset } of currentCommitOffsets(options)) {
             const key = partitionKey(topic, partition)
             for (const stream of this.#streams) {
               const target = stream[kPendingCommitTargets]?.get(key)

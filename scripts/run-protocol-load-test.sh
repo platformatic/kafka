@@ -12,10 +12,10 @@ cd "$(dirname "$0")/.."
 
 CLIENT_CPUS="${CLIENT_CPUS:-6,7}"
 if command -v taskset >/dev/null 2>&1; then
-  RUN=(taskset -c "$CLIENT_CPUS" ./scripts/node)
+  RUN=(taskset -c "$CLIENT_CPUS" node)
 else
   # CPU pinning is available on the Linux benchmark runner but not on macOS.
-  RUN=(./scripts/node)
+  RUN=(node)
 fi
 TIER="${1:?usage: run-protocol-load-test.sh <0|1|2> [produce|consume]}"
 SWEEP="${2:-}"
@@ -48,7 +48,7 @@ record_environment () {
   if command -v free >/dev/null 2>&1; then
     free -g | head -2
   fi
-  ./scripts/node --version
+  node --version
   if [[ "$TIER" == 1 ]]; then
     # The image tag is not the Apache Kafka version, so ask the modern broker itself.
     docker compose exec -T broker-single kafka-topics --version

@@ -110,7 +110,7 @@ A quick smoke run, roughly two minutes:
 ```bash
 PROTOCOL_BENCH_REPETITIONS=1 PROTOCOL_BENCH_WARMUPS=0 \
 PROTOCOL_BENCH_CONSUME=5000 PROTOCOL_BENCH_BATCH=5000 \
-  taskset -c 6,7 ./scripts/node benchmarks/protocol-versions/consume-versions.ts
+  taskset -c 6,7 node benchmarks/protocol-versions/consume-versions.ts
 ```
 
 ## Getting numbers that mean something

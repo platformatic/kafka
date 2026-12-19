@@ -7,7 +7,7 @@ fetch response, use the client's [native `consume({ batch })` option](../../docs
 Start Kafka locally and run:
 
 ```bash
-KAFKA_BROKER=localhost:9092 ./scripts/node examples/batching/index.ts
+KAFKA_BROKER=localhost:9092 node examples/batching/index.ts
 ```
 
 `KAFKA_BROKER` is optional and defaults to `localhost:9092`.

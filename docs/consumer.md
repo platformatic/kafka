@@ -631,7 +631,7 @@ processing fails before the commit, the uncommitted messages can be delivered ag
 The complete runnable example is available in [`examples/batching`](../examples/batching). Run it with:
 
 ```bash
-KAFKA_BROKER=localhost:9092 ./scripts/node examples/batching/index.ts
+KAFKA_BROKER=localhost:9092 node examples/batching/index.ts
 ```
 
 ## Rack-aware fetching

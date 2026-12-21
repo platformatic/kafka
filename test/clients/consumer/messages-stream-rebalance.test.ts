@@ -2182,7 +2182,11 @@ for (const outcome of ['success', 'ILLEGAL_GENERATION', 'NOT_COORDINATOR']) {
 
     // The same offset has been processed twice. Only the second request can acknowledge the replay.
     strictEqual(stream.offsetsToCommit.get(`${topic}:0`)?.offset, 1n)
-    commits[0](outcome === 'success' ? null : new ProtocolError(outcome))
+    const flushed = once(stream, 'autocommit')
+    const error = outcome === 'success' ? null : new ProtocolError(outcome)
+    commits[0](error)
+    const [reported] = await flushed
+    strictEqual(reported, error)
     strictEqual(stream.destroyed, false)
     strictEqual(stream.offsetsCommitted.get(`${topic}:0`), 0n)
     strictEqual(commits.length, 2)
@@ -2232,12 +2236,17 @@ test('process should discard a lingering commit on revocation', { timeout: 5_000
   const commit = t.mock.method(consumer, 'commit', (_options: unknown, callback: CallbackWithPromise<void>) => {
     callback(null)
   })
-  const processing = stream.process(() => {})
+  const skipped = once(consumer, 'consumer:group:commit:skipped')
+  const processing = stream.process(async message => {
+    await message.commit()
+  })
   await nextTurn()
   strictEqual(stream.offsetsToCommit.size, 1)
   await reassign()
   stream.push(null)
   await processing
+  const [event] = await skipped
+  deepStrictEqual(event, { groupId: consumer.groupId, generationId: 1, topic, partition: 0, offset: 1n })
   strictEqual(stream.offsetsToCommit.size, 0)
   strictEqual(commit.mock.callCount(), 0)
 })

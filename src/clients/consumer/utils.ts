@@ -2,19 +2,17 @@ import type { FetchResponse } from '../../apis/consumer/fetch-v17.ts'
 import { findErrorBy, ResponseError } from '../../errors.ts'
 import type { CommitOptions, CommitOptionsPartition } from './types.ts'
 
-// A commit can outlive a revocation. Keep the original request intact for diagnostics,
-// but only retry and acknowledge offsets whose assignment survived the rebalance.
-const retainedOffsets = new WeakMap<CommitOptions, CommitOptionsPartition[]>()
+// Only streams create these requests. A caller's CommitOptions is never filtered.
+// A partition that comes back during a retry belongs to a different assignment.
+export class StreamCommit implements CommitOptions {
+  offsets: CommitOptionsPartition[]
 
-export function currentCommitOffsets (request: CommitOptions): CommitOptionsPartition[] {
-  return retainedOffsets.get(request) ?? request.offsets
-}
+  constructor (offsets: CommitOptionsPartition[]) {
+    this.offsets = offsets
+  }
 
-export function forgetRevokedOffsets (request: CommitOptions, assigned: Set<string>): void {
-  const offsets = currentCommitOffsets(request)
-  const kept = offsets.filter(({ topic, partition }) => assigned.has(partitionKey(topic, partition)))
-  if (kept.length !== offsets.length) {
-    retainedOffsets.set(request, kept)
+  forgetRevokedPartitions (assigned: Set<string>): void {
+    this.offsets = this.offsets.filter(({ topic, partition }) => assigned.has(partitionKey(topic, partition)))
   }
 }
 

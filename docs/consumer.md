@@ -306,7 +306,11 @@ await stream.process(
 - When partitions are revoked, the rebalance waits, up to `rebalanceTimeout`, until the messages already read of those
   partitions are handled and committed, as with `waitForPendingCommitsOnRebalance`. With the eager assigner, the wait
   ends two `heartbeatInterval`s earlier, so that the consumer rejoins the group in time. Handlers still running then
-  are not cancelled, and the messages of the partitions which are no longer assigned are not committed.
+  are not cancelled. If the partition is assigned back, its new messages have independent ordering and commit state.
+- Once a partition is revoked, outstanding `message.commit()` calls in `process()` resolve just like a commit
+  attempted after revocation. Resolution in this case does not confirm that Kafka stored the offset. The consumer
+  emits `consumer:group:commit:skipped` for queued offsets it discards. A request already sent may still reach
+  the broker, but its result cannot acknowledge messages from a later assignment.
 - So that a busy partition or key does not stop the others, it reads up to `highWaterMark` messages ahead of the
   handlers, in addition to the messages buffered by the stream. The stream delivers the partitions of a fetch in turns,
   so that the messages it buffers come from all of them rather than only from the first ones.

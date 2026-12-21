@@ -64,7 +64,6 @@ import {
   DeserializationErrorActions,
   MessagesStreamFallbackModes,
   MessagesStreamModes,
-  type CommitOptions,
   type CommitOptionsPartition,
   type ConsumeOptions,
   type CorruptedMessageHandler,
@@ -80,7 +79,7 @@ import {
   type PartitionFetchError,
   type TopicPartitionsSelection
 } from './types.ts'
-import { currentCommitOffsets, forgetRevokedOffsets, partitionKey, recoverableFetchResponse } from './utils.ts'
+import { partitionKey, recoverableFetchResponse, StreamCommit } from './utils.ts'
 
 // Don't move this function as being in the same file will enable V8 to remove.
 // For futher info, ask Matteo.
@@ -341,7 +340,7 @@ export class MessagesStream<
   #commitLingerTimeout: NodeJS.Timeout | null
   #flushingLingeringCommits: boolean
   #autocommitInterval: NodeJS.Timeout | null
-  #autocommitInflight: CommitOptions | undefined
+  #autocommitInflight: StreamCommit | undefined
   #closed: boolean
   #closeCallbacks: Callback<void>[]
   #metricsConsumedMessages: Counter | undefined
@@ -2421,7 +2420,7 @@ export class MessagesStream<
       return
     }
 
-    const snapshot = { offsets: Array.from(this.#offsetsToCommit.values()) }
+    const snapshot = new StreamCommit(Array.from(this.#offsetsToCommit.values()))
     this.#autocommitInflight = snapshot
     this.#offsetsToCommit.clear()
 
@@ -2429,13 +2428,16 @@ export class MessagesStream<
       this.#autocommitInflight = undefined
       // The waiters of revoked partitions have already been settled. Neither a late success
       // nor a failure may settle new waiters, retry old offsets or close the new assignment.
-      const offsets = currentCommitOffsets(snapshot)
-      if (offsets.length === 0) {
-        error = null
-      }
+      const { offsets } = snapshot
 
       if (error) {
         this.emit('autocommit', error)
+        if (offsets.length === 0) {
+          callback?.(error)
+          this.#flushWaitingCommits()
+          return
+        }
+
         // Only destroy the stream when the broker requires a group rejoin
         // (ILLEGAL_GENERATION, UNKNOWN_MEMBER_ID, REBALANCE_IN_PROGRESS).
         // Transient coordinator errors must not tear down the consumption loop.
@@ -2504,18 +2506,21 @@ export class MessagesStream<
       this.emit('autocommit', null, offsets)
       callback?.(null)
 
-      // A manual commit queued while this flush was in flight is still waiting: its offset
-      // was not part of the snapshot above, so drive another flush now instead of leaving it
-      // stranded until the next autocommit tick.
-      if (this.#commitWaiters.size > 0) {
-        if (this.#commitLinger > 0 && !this.destroyed) {
-          this.#scheduleCommit()
-          return
-        }
-
-        this[kAutocommit]()
-      }
+      this.#flushWaitingCommits()
     })
+  }
+
+  // Manual commits queued during the previous flush still need their own request.
+  #flushWaitingCommits (): void {
+    if (this.#commitWaiters.size === 0) {
+      return
+    }
+
+    if (this.#commitLinger > 0 && !this.destroyed) {
+      this.#scheduleCommit()
+    } else {
+      this[kAutocommit]()
+    }
   }
 
   // A skipped commit is not an error, but it explains why the new owner of the partition consumes the messages again
@@ -2685,14 +2690,15 @@ export class MessagesStream<
 
     if (this.#processor) {
       this.#processor.forgetRevokedPartitions(assigned)
-      if (this.#autocommitInflight) {
-        forgetRevokedOffsets(this.#autocommitInflight, assigned)
-      }
-      for (const key of this.#offsetsToCommit.keys()) {
+      this.#autocommitInflight?.forgetRevokedPartitions(assigned)
+      for (const [key, { topic, partition, offset }] of this.#offsetsToCommit) {
         if (!assigned.has(key)) {
           this.#offsetsToCommit.delete(key)
+          this.#commitSkipped(topic, partition, offset)
         }
       }
+      // As with message.commit() after revocation, a skipped commit resolves. A request already
+      // sent to the broker can still complete, but its response belongs to the old assignment.
       for (const [key, waiters] of this.#commitWaiters) {
         if (!assigned.has(key)) {
           this.#commitWaiters.delete(key)

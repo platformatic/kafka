@@ -30,6 +30,12 @@ export interface GroupAssignment {
   partitions: number[]
 }
 
+// Some partitions of a topic, or every partition of it when partitions is omitted
+export interface TopicPartitionsSelection {
+  topic: string
+  partitions?: number[]
+}
+
 export interface GroupPartitionsAssignments {
   memberId: string
   assignments: Map<string, GroupAssignment>

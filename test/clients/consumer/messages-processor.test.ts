@@ -1,14 +1,18 @@
 import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { EventEmitter } from 'node:events'
 import { test, type TestContext } from 'node:test'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { kCreateConnectionPool } from '../../../src/clients/base/base.ts'
 import {
+  type ClientDiagnosticEvent,
   type CommitOptions,
   type Consumer,
+  consumerHandlesChannel,
   type ConsumerOptions,
   type ConsumeOptions,
   COOPERATIVE_STICKY_ASSIGNOR,
+  type DiagnosticContext,
   type Message,
   type MessagesProcessOptions,
   MessagesStream,
@@ -21,9 +25,19 @@ import {
 } from '../../../src/index.ts'
 import { MessagesProcessor } from '../../../src/clients/consumer/messages-processor.ts'
 import { kForgetRevokedPartitions } from '../../../src/symbols.ts'
-import { createConsumer, createGroupId, createProducer, createTopic, isKafka, waitFor } from '../../helpers.ts'
+import {
+  createConsumer,
+  createGroupId,
+  createProducer,
+  createTopic,
+  createTracingChannelVerifier,
+  isKafka,
+  mockedOperationId,
+  waitFor
+} from '../../helpers.ts'
 
 type StringMessage = Message<string, string, string, string>
+type HandleContext = DiagnosticContext<{ client: unknown; stream: unknown; message: StringMessage }>
 
 const skipConsumerGroupProtocol = { skip: isKafka(['7.5.0', '7.6.0', '7.7.0', '7.8.0', '7.9.0']) }
 
@@ -72,6 +86,7 @@ function fakeStream (count: number, commit: (offset: bigint, callback: (error?: 
   }))
 
   return {
+    consumer: {} as Consumer<string, string, string, string>,
     readableHighWaterMark: 100,
     closed: false,
     iterator () {
@@ -83,6 +98,31 @@ function fakeStream (count: number, commit: (offset: bigint, callback: (error?: 
       this.closed = true
     }
   }
+}
+
+// Records the order of the events published on the diagnostic channel, which createTracingChannelVerifier does not keep
+function spyHandles (t: TestContext) {
+  const events: string[] = []
+  const contexts: HandleContext[] = []
+  const record = (event: string) => (context: object) => {
+    const handleContext = context as HandleContext
+    if (event === 'start') {
+      contexts.push(handleContext)
+    }
+
+    events.push(`${event}:${handleContext.message.offset}`)
+  }
+  const subscribers = {
+    start: record('start'),
+    end: record('end'),
+    asyncStart: record('asyncStart'),
+    asyncEnd: record('asyncEnd'),
+    error: record('error')
+  }
+
+  consumerHandlesChannel.subscribe(subscribers)
+  t.after(() => consumerHandlesChannel.unsubscribe(subscribers))
+  return { events, contexts }
 }
 
 // Ends the stream once the expected number of messages is handled
@@ -408,6 +448,7 @@ test('process should not read ahead more messages than the buffer of the stream'
 
   let read = 0
   const stream = {
+    consumer: {} as Consumer<string, string, string, string>,
     readableHighWaterMark: 100,
     iterator () {
       return (async function * () {
@@ -683,6 +724,128 @@ test('process should rejoin in time when an eager revocation waits for a slow ha
   open()
   await stream.close()
   await processing
+})
+
+test('process should trace each call of the handler on the diagnostic channel', async t => {
+  const { events, contexts } = spyHandles(t)
+  const stream = fakeStream(2, (_, callback) => process.nextTick(callback))
+  const handled: unknown[] = []
+
+  const processor = new MessagesProcessor<string, string, string, string>(
+    stream,
+    message => {
+      handled.push(message)
+      // A sync handler, then an async one
+      return message.offset === 0n ? undefined : Promise.resolve()
+    },
+    { concurrency: 1, ordering: 'partition' },
+    () => true
+  )
+
+  await processor.run()
+
+  deepStrictEqual(events, [
+    'start:0',
+    'end:0',
+    'asyncStart:0',
+    'asyncEnd:0',
+    'start:1',
+    'end:1',
+    'asyncStart:1',
+    'asyncEnd:1'
+  ])
+
+  for (let i = 0; i < 2; i++) {
+    strictEqual(contexts[i].client, stream.consumer)
+    strictEqual(contexts[i].stream, stream)
+    strictEqual(contexts[i].message, handled[i])
+    strictEqual(typeof contexts[i].operationId, 'bigint')
+    strictEqual(contexts[i].error, undefined)
+  }
+})
+
+const failure = new Error('Handler failed.')
+const failingHandlers = {
+  throws: () => {
+    throw failure
+  },
+  rejects: async () => {
+    throw failure
+  }
+}
+
+for (const [name, handler] of Object.entries(failingHandlers)) {
+  test(`process should trace a handler which ${name} as an error on the diagnostic channel`, async t => {
+    const { events, contexts } = spyHandles(t)
+
+    const processor = new MessagesProcessor<string, string, string, string>(
+      fakeStream(1, (_, callback) => process.nextTick(callback)),
+      handler,
+      { concurrency: 1, ordering: 'partition' },
+      () => true
+    )
+
+    await rejects(processor.run(), error => error === failure)
+
+    // A sync throw is published like a rejection, so that every call ends with asyncStart and asyncEnd
+    deepStrictEqual(events, ['start:0', 'end:0', 'error:0', 'asyncStart:0', 'asyncEnd:0'])
+    strictEqual(contexts[0].error, failure)
+  })
+}
+
+test('process should run the handler within the stores bound to the diagnostic channel', async t => {
+  const { contexts } = spyHandles(t)
+  const storage = new AsyncLocalStorage<ClientDiagnosticEvent>()
+  consumerHandlesChannel.start.bindStore(storage)
+  t.after(() => consumerHandlesChannel.start.unbindStore(storage))
+
+  const seen: unknown[] = []
+  const processor = new MessagesProcessor<string, string, string, string>(
+    fakeStream(2, (_, callback) => process.nextTick(callback)),
+    async () => {
+      seen.push(storage.getStore())
+      await Promise.resolve()
+      seen.push(storage.getStore())
+    },
+    { concurrency: 1, ordering: 'partition' },
+    () => true
+  )
+
+  await processor.run()
+
+  // The store of each call is its context, before and after an await
+  deepStrictEqual(
+    seen.map(store => contexts.indexOf(store as HandleContext)),
+    [0, 0, 1, 1]
+  )
+  strictEqual(storage.getStore(), undefined)
+})
+
+test('process should publish its consumer and stream on the diagnostic channel', async t => {
+  const topic = await createTopic(t, true)
+  await produce(t, topic, [{ value: '0' }])
+  const { consumer, stream } = await consume(t, topic)
+  let handled: StringMessage | undefined
+
+  const verifyTracingChannel = createTracingChannelVerifier(consumerHandlesChannel, ['client', 'stream', 'message'], {
+    start (context: ClientDiagnosticEvent) {
+      deepStrictEqual(context, { client: consumer, stream, message: handled, operationId: mockedOperationId })
+    },
+    asyncStart (context: ClientDiagnosticEvent) {
+      strictEqual(context.message, handled)
+    },
+    error (context: ClientDiagnosticEvent) {
+      ok(typeof context === 'undefined')
+    }
+  })
+
+  await stream.process(message => {
+    handled = message
+    stream.close(() => {})
+  })
+
+  strictEqual(handled?.value, '0')
+  verifyTracingChannel()
 })
 
 function createProcessStream (partitions: number[] = [0]) {

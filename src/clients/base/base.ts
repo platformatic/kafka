@@ -717,7 +717,6 @@ export class Base<
       return
     }
 
-    /* c8 ignore next 5 - Only reachable when the package is bundled */
     loadApi(apiName).then(
       api => callback(null, api),
       error => callback(error)

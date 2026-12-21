@@ -313,6 +313,8 @@ await stream.process(
 - With the cooperative assigner of the classic protocol, the partitions kept through a rebalance go back to their
   committed offset, so the messages read but not committed yet are handled again. `keepPositionsOnRebalance` avoids
   that.
+- Each call of the handler is traced on the
+  [`plt:kafka:consumer:handles`](./diagnostic.md#tracing-the-handler-of-messagesstreamprocess) diagnostic channel.
 
 ### Pausing partitions
 

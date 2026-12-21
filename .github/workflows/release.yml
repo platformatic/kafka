@@ -99,8 +99,8 @@ jobs:
         run: git push origin HEAD:${{ github.ref }}
       - name: Update npm
         run: npm install -g npm@11.16.0
-      - name: Stage release on NPM
-        run: pnpm stage publish --access public --tag ${{ inputs.prerelease == true && 'next' || 'latest' }} --provenance --publish-branch ${{ github.ref_name }} --no-git-checks
+      - name: Publish release on NPM
+        run: pnpm publish --access public --tag ${{ inputs.prerelease == true && 'next' || 'latest' }} --provenance --publish-branch ${{ github.ref_name }} --no-git-checks
       - name: Create draft release notes
         env:
           GITHUB_TOKEN: ${{ github.token }}

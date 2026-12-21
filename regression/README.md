@@ -85,7 +85,8 @@ Authentication and compatibility:
 Performance:
 
 - `performance/producer-performance.test.ts`: single-message and batched producer throughput regression checks
-- `performance/consumer-performance.test.ts`: stream consumer throughput regression checks
+- `performance/consumer-performance.test.ts`: stream consumer throughput regression checks, and the cost of
+  backpressure on a backlog of small record batches
 - `integrity/baseline-tools.test.ts`: baseline store, benchmark harness, and median aggregation coverage
 
 ## Performance Behavior
@@ -96,6 +97,21 @@ baseline when one exists. This reduces noise compared with a single measurement.
 By default, local runs use a small message count so the tests act as performance
 smoke tests. On the dedicated Linux regression runner, use larger message counts,
 more samples, warmups, and required baselines.
+
+A throughput is only checked against a stored baseline. Without one the comparison is skipped and the test
+passes, so those tests detect nothing until baselines are stored and `REGRESSION_REQUIRE_BASELINE=1` is set.
+
+The small batches test of the consumer does not depend on a baseline. It consumes 12,000 messages produced
+one per `send()`, so one record batch each, with a `for await` loop which keeps the queue of the stream
+full, once in fetches of 64 KiB and once in fetches of 4 MiB. A message must cost the same in both. The test
+fails when the large fetches are more than `REGRESSION_SCALING_FAIL_RATIO` times slower, which is what
+happens when the work of resuming a suspended delivery grows with what the fetch already delivered (#686
+measured about 40 times, against about 1 once fixed). Its message count is fixed rather than taken from
+`REGRESSION_PERFORMANCE_MESSAGES`, because a backlog smaller than a fetch and than the `highWaterMark` of
+the stream exercises none of this.
+
+When adding a consumer benchmark, mind what the existing ones missed: a topic seeded by a single `send()`
+holds one record batch, 100 messages never fill the queue, and a `data` listener never suspends a delivery.
 
 Recommended runner settings:
 
@@ -120,6 +136,7 @@ npm run test:performance
 - `REGRESSION_THROUGHPUT_FAIL_RATIO`: minimum allowed throughput ratio vs baseline. Defaults to `0.85`.
 - `REGRESSION_LATENCY_FAIL_RATIO`: maximum allowed duration ratio vs baseline. Defaults to `1.2`.
 - `REGRESSION_MEMORY_FAIL_RATIO`: optional maximum RSS ratio vs baseline.
+- `REGRESSION_SCALING_FAIL_RATIO`: maximum allowed slowdown of a message in large fetches vs small ones. Defaults to `3`.
 - `REGRESSION_REQUIRE_BASELINE`: set to `1` to fail when no baseline exists for a performance result.
 - `REGRESSION_BASELINE_DIR`: local baseline directory for file-based baselines.
 - `REGRESSION_BASELINE_URL`: HTTP/object-store-compatible baseline endpoint.

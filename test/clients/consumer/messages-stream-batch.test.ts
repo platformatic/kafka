@@ -1060,6 +1060,112 @@ test('a delivery resumed after backpressure continues its round', async t => {
   )
 })
 
+/*
+  Counts the deliveries which looked at each record batch. The reader bumps the clock for every message it takes,
+  and a full queue resumes the delivery once per message, so a batch seen at many times was walked again and again.
+*/
+function trackVisits (batches: RecordsBatch[]): { tracked: RecordsBatch[]; tick: () => void; visits: () => number[] } {
+  let clock = 0
+  const seen = batches.map(() => new Set<number>())
+  const tracked = batches.map((batch, index) => {
+    return new Proxy(batch, {
+      get (target, property, receiver) {
+        seen[index].add(clock)
+        return Reflect.get(target, property, receiver)
+      }
+    })
+  })
+
+  return {
+    tracked,
+    tick () {
+      clock++
+    },
+    visits () {
+      return seen.map(set => set.size)
+    }
+  }
+}
+
+test('a delivery suspended by backpressure resumes from the batch it stopped at', async t => {
+  const fake = new FakeConsumer()
+  const count = 200
+  // One record per batch, as written by a producer which sends each message on its own
+  const { tracked, tick, visits } = trackVisits(Array.from({ length: count }, (_, offset) => recordBatch(offset, 1)))
+  fake.responses.push([partitionResponse(0, ...tracked)])
+  // maxFetches also sets the buffer to a single message, so every push suspends the delivery
+  const stream = createStream(t, fake, { batch: false, maxFetches: 1 })
+
+  const offsets: bigint[] = []
+  for await (const message of stream as unknown as AsyncIterable<Message>) {
+    offsets.push(message.offset)
+    tick()
+  }
+
+  deepStrictEqual(offsets, Array.from({ length: count }, (_, offset) => BigInt(offset)))
+  // A batch is seen when the delivery suspends at its record, and when it resumes there
+  const walked = visits()
+  ok(Math.max(...walked) <= 3, `a batch was walked by ${Math.max(...walked)} deliveries`)
+})
+
+test('a delivery suspended in the middle of a round resumes from the batch it stopped at', async t => {
+  const fake = new FakeConsumer()
+  const count = 256
+  const first = trackVisits(Array.from({ length: count }, (_, offset) => recordBatch(offset, 1)))
+  const second = trackVisits(Array.from({ length: count }, (_, offset) => recordBatch(offset, 1)))
+  fake.responses.push([partitionResponse(0, ...first.tracked), partitionResponse(1, ...second.tracked)])
+  // Each partition delivers 32 records per round, and the queue is full for most of them
+  const stream = createStream(t, fake, { batch: false, highWaterMark: 64 })
+
+  const messages: Array<[number, bigint]> = []
+  for await (const message of stream as unknown as AsyncIterable<Message>) {
+    messages.push([message.partition, message.offset])
+    first.tick()
+    second.tick()
+    if (messages.length === count * 2) {
+      break
+    }
+  }
+
+  for (const partition of [0, 1]) {
+    deepStrictEqual(
+      messages.filter(message => message[0] === partition).map(message => message[1]),
+      Array.from({ length: count }, (_, offset) => BigInt(offset))
+    )
+  }
+  // The first batch is left out: every delivery reads its offset, which is where the rounds are counted from
+  const walked = Math.max(...first.visits().slice(1), ...second.visits().slice(1))
+  ok(walked <= 4, `a batch was walked by ${walked} deliveries`)
+})
+
+test('a suspended delivery of a single partition keeps the order across control batches and offset gaps', async t => {
+  const fake = new FakeConsumer()
+  fake.responses.push([
+    partitionResponse(
+      0,
+      recordBatch(0, 3),
+      recordBatch(3, 1, IS_CONTROL),
+      recordBatch(4, 1),
+      // Compaction removed the offsets from 5 to 9, and the offset 11 inside the next batch
+      { ...recordBatch(10, 3), records: recordBatch(10, 3).records.filter(record => record.offsetDelta !== 1) },
+      recordBatch(13, 1, IS_CONTROL),
+      recordBatch(14, 2),
+      recordBatch(16, 1, IS_CONTROL)
+    )
+  ])
+  // With a buffer of a single message the delivery suspends inside the batches too
+  const stream = createStream(t, fake, { batch: false, maxFetches: 2 })
+  fake.responses.push([])
+
+  deepStrictEqual(await readMessages(stream), [
+    [0, 0n], [0, 1n], [0, 2n], [0, 4n], [0, 10n], [0, 12n], [0, 14n], [0, 15n]
+  ])
+  deepStrictEqual(
+    fake.fetches[1].topics.flatMap(topic => topic.partitions).map(({ partition, fetchOffset }) => [partition, fetchOffset]),
+    [[0, 17n], [1, 0n]]
+  )
+})
+
 test('a partition with a gap in its offsets skips the rounds it has no records for', async t => {
   const fake = new FakeConsumer()
   fake.responses.push([

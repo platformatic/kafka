@@ -90,6 +90,7 @@ function createGroup (t: TestContext, rebalanceTimeout: number = 6000) {
     assignment: [0, 1] as number[] | null,
     heartbeatErrors: [] as Error[],
     commitError: null as Error | null,
+    onCommitLookup: undefined as ((resume: () => void) => void) | undefined,
     onCommit: undefined as ((topics: OffsetCommitRequestTopic[], callback: CallbackWithPromise<unknown>) => void) | undefined,
     fetches: [] as FetchRequest[],
     onFetch: (_request: FetchRequest): boolean => false
@@ -211,16 +212,22 @@ function createGroup (t: TestContext, rebalanceTimeout: number = 6000) {
           }
         )
         break
-      case 'OffsetCommit':
-        callback(null, (...args: unknown[]) => {
+      case 'OffsetCommit': {
+        const send = (...args: unknown[]) => {
           const finish = args.at(-1) as CallbackWithPromise<unknown>
           if (group.onCommit) {
             group.onCommit(args.at(-2) as OffsetCommitRequestTopic[], finish)
           } else {
             finish(group.commitError, {})
           }
-        })
+        }
+        if (group.onCommitLookup) {
+          group.onCommitLookup(() => callback(null, send))
+        } else {
+          callback(null, send)
+        }
         break
+      }
       default:
         callback(new Error(`Unexpected API ${name}`))
     }
@@ -455,8 +462,17 @@ test('should not skip records of a partition which stays assigned when another p
   )
 })
 
-for (const keepOne of [false, true]) {
-  test(`process retries only continuously assigned partitions (keep one: ${keepOne})`, { timeout: 5000 }, async t => {
+for (const { code, keepOne, duringRetry } of [
+  { code: 'STALE_MEMBER_EPOCH', keepOne: false },
+  { code: 'STALE_MEMBER_EPOCH', keepOne: true },
+  { code: 'NOT_COORDINATOR', keepOne: false },
+  { code: 'NOT_COORDINATOR', keepOne: true },
+  { code: 'NOT_COORDINATOR', keepOne: false, duringRetry: true },
+  { code: 'NOT_COORDINATOR', keepOne: true, duringRetry: true }
+]) {
+  const timing = duringRetry ? 'during retry' : 'before error'
+  const scenario = `${code}, revoke ${timing}, keep one: ${keepOne}`
+  test(`process retries only continuously assigned partitions (${scenario})`, { timeout: 5000 }, async t => {
     const group = createGroup(t, 250)
     const partitions = keepOne ? [0, 1] : [0]
     const requests: number[][] = []
@@ -482,16 +498,30 @@ for (const keepOne of [false, true]) {
     await waitFor(() => strictEqual(stream.offsetsToCommit.size, partitions.length))
     group.assignment = [1]
     const finish = await first.promise
+    const flushed = once(stream, 'autocommit')
+    const { apiCode } = new ProtocolError(code)
+    const error = new ResponseError(8, 9, { 'topics.0.partitions.0': [apiCode, null] }, {})
+    let retries = 0
+    group.consumer.on('client:performWithRetry:retry', operation => {
+      if (operation === 'commit') retries++
+    })
+
+    let resume = () => finish(error)
+    if (duringRetry) {
+      // Hold the retry at API lookup until p0 has been revoked and assigned back.
+      const lookup = Promise.withResolvers<() => void>()
+      group.onCommitLookup = lookup.resolve
+      finish(error)
+      resume = await lookup.promise
+    }
+
     await waitForAssignment(group.consumer, [1])
     group.assignment = [0, 1]
     await waitForAssignment(group.consumer, [0, 1])
+    resume()
 
-    // The broker rejects the original epoch after p0 has already come back.
-    const flushed = once(stream, 'autocommit')
-    const stale = new ProtocolError('STALE_MEMBER_EPOCH')
-    const error = new ResponseError(8, 9, { 'topics.0.partitions.0': [stale.apiCode, null] }, {})
-    finish(error)
     const [result] = await flushed
+    strictEqual(retries, code === 'NOT_COORDINATOR' && (keepOne || duringRetry) ? 1 : 0)
     strictEqual(result, keepOne ? null : error)
     deepStrictEqual(requests, keepOne ? [[0, 1], [1]] : [[0]])
     strictEqual(stream.destroyed, false)

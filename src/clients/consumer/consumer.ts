@@ -1401,7 +1401,12 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     })
   }
 
-  #commit (options: CommitOptions, callback: CallbackWithPromise<void>, rejoinAttempts: number = 0): void {
+  #commit (
+    options: CommitOptions,
+    callback: CallbackWithPromise<void>,
+    rejoinAttempts: number = 0,
+    retryError: Error | null = null
+  ): void {
     let sent: MembershipSnapshot | undefined
 
     this.#performGroupOperation<OffsetCommitResponse>(
@@ -1436,6 +1441,8 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
             })
           }
 
+          // Once a retry goes on the wire its response supersedes the previous failure.
+          retryError = null
           sent = { memberId: this.memberId, generationId: this.generationId }
           api!(
             connection,
@@ -1449,9 +1456,9 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         })
       },
       error => {
-        // A wholly revoked request has nothing to retry. Let the stream report the original error.
-        if (error && options instanceof StreamCommit && options.offsets.length === 0) {
-          callback(error)
+        // A revocation during backoff or API lookup can skip the send after a failed attempt.
+        if ((error || retryError) && options instanceof StreamCommit && options.offsets.length === 0) {
+          callback(error ?? retryError)
           return
         }
 
@@ -1479,7 +1486,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
               return
             }
 
-            this.#commit(options, callback, rejoinAttempts + 1)
+            this.#commit(options, callback, rejoinAttempts + 1, error)
           })
           return
         }
@@ -1507,7 +1514,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
               return
             }
 
-            this.#commit(options, callback, rejoinAttempts + 1)
+            this.#commit(options, callback, rejoinAttempts + 1, error)
           })
           return
         }
@@ -1530,6 +1537,10 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         }
 
         callback(error)
+      },
+      error => {
+        retryError = error
+        return options instanceof StreamCommit && options.offsets.length === 0
       }
     )
   }
@@ -3277,7 +3288,8 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   #performGroupOperation<ReturnType> (
     operationId: string,
     operation: (connection: Connection, callback: CallbackWithPromise<ReturnType>) => void,
-    callback: CallbackWithPromise<ReturnType>
+    callback: CallbackWithPromise<ReturnType>,
+    shouldSkipRetry?: (error: Error) => boolean
   ): void | Promise<ReturnType> {
     this[kPerformWithRetry]<ReturnType>(
       operationId,
@@ -3333,6 +3345,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       // Join retries own the loading deadline; generic request retries must not overrun it.
       error =>
         this[kClosed] ||
+        shouldSkipRetry?.(error) ||
         ((operationId === 'joinGroup' || operationId === 'syncGroup') &&
           !!findErrorBy(error, 'apiId', 'COORDINATOR_LOAD_IN_PROGRESS'))
     )

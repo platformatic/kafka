@@ -710,9 +710,11 @@ Note that all the partitions must be hosted on the node otherwise the operation 
 
 Commits offsets for consumed messages.
 
-If a commit requires rejoining the group, it is retried only if every requested partition is still assigned to this consumer. Otherwise, the original commit error is returned (`PLT_KFK_PROTOCOL`, or `PLT_KFK_RESPONSE` for aggregated broker errors), without resending any offsets under the new generation. This also applies to in-flight stream commits.
+If a commit requires rejoining the group, it is retried only if every requested partition is still assigned to this consumer. Otherwise, the original commit error is returned (`PLT_KFK_PROTOCOL`, or `PLT_KFK_RESPONSE` for aggregated broker errors), without resending any offsets under the new generation.
 
 With the consumer protocol (`groupProtocol: 'consumer'`), a commit rejected with `STALE_MEMBER_EPOCH` is sent again once a heartbeat returns the current member epoch, up to `retries` times and under the same condition.
+
+For commits managed by `MessagesStream.process()`, retries include only partitions that have remained assigned since the original request. A revoked partition stays excluded even if it is assigned back before the retry. If all requested partitions are revoked, the stream skips the retry and reports the original commit error through the `autocommit` event.
 
 The return value is `void`.
 

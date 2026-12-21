@@ -79,6 +79,8 @@ test('regression #260: consumer pipeline backpressure keeps making progress with
   strictEqual(pipelineError, undefined)
   strictEqual(consumeError, undefined)
   strictEqual(consumed >= totalMessages, true)
-  ok(maxReadableLength <= 8, `readable buffer grew to ${maxReadableLength}`)
+  // A flush pushes one batch for each topic-partition of its messages, even once the queue is full,
+  // so the queue can pass its high water mark (8) by up to the number of topic-partitions (4)
+  ok(maxReadableLength <= 8 + 4, `readable buffer grew to ${maxReadableLength}`)
   assertResourceStability(samples, { minSamples: 2 })
 })

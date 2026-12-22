@@ -94,13 +94,19 @@ type MessageToConsumeWithDeserializationError = MessageToConsume & {
 
 type RecoveredOffset = [topic: string, partition: number, offset: bigint]
 
+interface FetchCursor {
+  partitionKey?: string
+  batchIndex: number
+}
+
 // The arguments of a #pushRecords call whose delivery was suspended by backpressure.
 type FetchResidual = [
   metadata: ClusterMetadata,
   topicIds: Map<string, string>,
   response: FetchResponse,
   requestedOffsets: Map<string, bigint>,
-  offsetsEpoch: number
+  offsetsEpoch: number,
+  cursor: FetchCursor
 ]
 
 function messageToJSON<Key, Value, HeaderKey, HeaderValue> (this: Message<Key, Value, HeaderKey, HeaderValue>) {
@@ -1306,7 +1312,8 @@ export class MessagesStream<
     topicIds: Map<string, string>,
     response: FetchResponse,
     requestedOffsets: Map<string, bigint>,
-    offsetsEpoch: number
+    offsetsEpoch: number,
+    cursor: FetchCursor
   ): boolean {
     if (offsetsEpoch !== this.#offsetsEpoch || this.#maxFetchesReached()) {
       return false
@@ -1384,7 +1391,10 @@ export class MessagesStream<
         let pending: Message<Key, Value, HeaderKey, HeaderValue>[] | undefined
         let pendingContexts: DiagnosticContext<unknown>[] | undefined = batchSize && tracing ? [] : undefined
 
-        for (const batch of recordsBatches) {
+        // Resume at the suspended batch; requestedOffsets still selects the next record within it.
+        const firstBatch = cursor.partitionKey === key ? cursor.batchIndex : 0
+        for (let batchIndex = firstBatch; batchIndex < recordsBatches.length; batchIndex++) {
+          const batch = recordsBatches[batchIndex]
           const firstTimestamp = batch.firstTimestamp
           const firstOffset = batch.firstOffset
           /*
@@ -1436,9 +1446,9 @@ export class MessagesStream<
 
             /*
               The queue is full: suspend before deserializing this record. The response is kept by reference and
-              requestedOffsets becomes the cursor, so that the records before this one are skipped when the
-              delivery resumes. In batch mode a partial batch keeps filling, while a full one is pushed first, with
-              this record as its commit boundary, so that no deserialized message is retained.
+              requestedOffsets and the batch index become the cursor, so that earlier batches are not walked
+              again when delivery resumes. In batch mode a partial batch keeps filling, while a full one is pushed
+              first, with this record as its commit boundary, so that no deserialized message is retained.
             */
             if (!canPush && (!batchSize || !pending?.length || pending.length === batchSize)) {
               if (pending?.length) {
@@ -1455,6 +1465,8 @@ export class MessagesStream<
                 this.#offsetsToCommit.set(key, { topic, partition, offset, leaderEpoch })
               }
 
+              cursor.partitionKey = key
+              cursor.batchIndex = batchIndex
               return true
             }
 
@@ -1694,6 +1706,8 @@ export class MessagesStream<
 
         // The partition is complete, a resumed delivery skips it
         requestedOffsets.delete(key)
+        cursor.partitionKey = undefined
+        cursor.batchIndex = 0
       }
     }
 
@@ -1732,7 +1746,16 @@ export class MessagesStream<
   }
 
   // Delivers a response, unless the delivery of a previous one is suspended: then it waits behind it.
-  #deliver (...residual: FetchResidual): void {
+  #deliver (
+    metadata: ClusterMetadata,
+    topicIds: Map<string, string>,
+    response: FetchResponse,
+    requestedOffsets: Map<string, bigint>,
+    offsetsEpoch: number
+  ): void {
+    // Keep resume state with its delivery so discarding a residual also releases its cursor.
+    const residual: FetchResidual = [metadata, topicIds, response, requestedOffsets, offsetsEpoch, { batchIndex: 0 }]
+
     if (this.#residuals.length > 0 || this.#pushRecords(...residual)) {
       this.#residuals.push(residual)
     }

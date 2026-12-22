@@ -1,17 +1,12 @@
 import { createRequire } from 'node:module'
 import type { API } from './definitions.ts'
-import { apiLoaders, apiPaths } from './loaders.ts'
+import { apiLoaders } from './loaders.ts'
 
 /*
   The codecs are loaded on demand, once a client has negotiated which version of an API to use.
 
-  They are loaded synchronously with require(), so that whoever asks for a codec gets it in the same tick.
-  Under webpack, use import() even if the original files are still present: require() could load
-  a second copy of the module graph outside the bundle.
+  Client codecs use import() so they are loaded through the same module graph as the client.
 */
-type Codec = { api: API<any, any> }
-// eslint-disable-next-line camelcase -- Webpack injects this identifier.
-declare const __webpack_require__: unknown
 
 // The sources are TypeScript files, which is how they are run by the tests
 const extension = import.meta.url.endsWith('.ts') ? '.ts' : '.js'
@@ -19,31 +14,16 @@ const loadedApis = new Map<string, API<any, any>>()
 let require: NodeJS.Require | undefined
 let deprecationWarned = false
 
-function requireCodec<T extends object = Codec> (path: string): T {
+function requireCodec<T extends object> (path: string): T {
   require ??= createRequire(import.meta.url)
   return require(path + extension)
 }
 
-// Returns undefined when the codec does not exist or when it can only be loaded asynchronously
+// Returns undefined until the codec has been loaded asynchronously
 export function getApi (name: string): API<any, any> | undefined {
-  let api = loadedApis.get(name)
-
-  // eslint-disable-next-line camelcase -- Webpack injects this identifier.
-  const isWebpack = typeof __webpack_require__ !== 'undefined'
-  if (!api && !isWebpack && typeof apiPaths[name] === 'string') {
-    try {
-      api = requireCodec(apiPaths[name]).api
-      loadedApis.set(name, api)
-      /* c8 ignore next 3 - Only reachable when the package is bundled */
-    } catch {
-      // Fall back to import()
-    }
-  }
-
-  return api
+  return loadedApis.get(name)
 }
 
-/* c8 ignore next 6 - Only reachable when the package is bundled */
 export async function loadApi (name: string): Promise<API<any, any>> {
   const { api } = await apiLoaders[name]()
   loadedApis.set(name, api)

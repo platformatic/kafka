@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { test } from 'node:test'
 import { checkLoaders } from '../../scripts/generate-api-loaders.ts'
 import * as apis from '../../src/apis/index.ts'
-import { getApi } from '../../src/apis/lazy.ts'
+import { getApi, loadApi } from '../../src/apis/lazy.ts'
 import { apiLoaders, apiPaths } from '../../src/apis/loaders.ts'
 import * as main from '../../src/index.ts'
 
@@ -46,9 +46,10 @@ test('each loader should load the codec with the same name', async () => {
   }
 })
 
-// This also guarantees that no codec uses a top-level await, which would make it impossible to require
-test('each codec should be available synchronously', () => {
+test('client codecs should be loaded asynchronously and cached', async () => {
   for (const name of codecs) {
+    strictEqual(getApi(name), undefined, name)
+    strictEqual(await loadApi(name), (apis[name as keyof typeof apis] as Codec).api, name)
     strictEqual(getApi(name), (apis[name as keyof typeof apis] as Codec).api, name)
   }
 

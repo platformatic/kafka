@@ -1,4 +1,5 @@
 import { deepStrictEqual, ok } from 'node:assert'
+import { execFile } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
@@ -6,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { promisify } from 'node:util'
 import webpack from 'webpack'
 import type * as Kafka from '../../src/index.ts'
 import { Writer } from '../../src/protocol/writer.ts'
@@ -42,7 +44,7 @@ async function bundleKafka (directory: string, useWebpackCreateRequire: boolean)
   return import(pathToFileURL(join(directory, filename)).href)
 }
 
-test('webpack-bundled Admin can list topics while the original codecs are on disk', async t => {
+test('Admin can list topics under webpack and tsx', async t => {
   const server = createServer(socket => {
     let pending: Buffer = Buffer.alloc(0)
     socket.on('data', chunk => {
@@ -96,6 +98,18 @@ test('webpack-bundled Admin can list topics while the original codecs are on dis
       t.after(() => admin.close())
 
       deepStrictEqual(await admin.listTopics(), [topic])
+    })
+  }
+
+  const fixture = fileURLToPath(new URL('../fixtures/tsx-admin.ts', import.meta.url))
+  const cli = fileURLToPath(import.meta.resolve('tsx/cli'))
+  for (const [name, args] of [
+    ['tsx CLI', [cli, fixture]],
+    ['node --import tsx', ['--import', 'tsx', fixture]]
+  ] as const) {
+    await t.test(name, async () => {
+      const { stdout } = await promisify(execFile)(process.execPath, [...args, String(address.port)])
+      deepStrictEqual(JSON.parse(stdout), [topic])
     })
   }
 })

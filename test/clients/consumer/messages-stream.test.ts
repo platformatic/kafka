@@ -2546,8 +2546,27 @@ for (const groupProtocol of ['classic', 'consumer'] as const) {
 
     // Let the group revoke the old partitions before recreating the topic with the same name.
     await waitFor(() => deepStrictEqual(assigned(), [0, 0]), { timeout: 15_000 })
+    let returnedStaleMetadata = false
+    if (groupProtocol === 'consumer') {
+      // The coordinator can assign the new UUID before a metadata broker sees the creation.
+      const consumer = consumers[0]
+      const stale = await consumer.metadata({ topics: [kept, removed], forceUpdate: true })
+      strictEqual(stale.topics.get(removed)?.partitionsCount, 0)
+      mockMetadata(consumer, () => true, null, null, (original, options, callback) => {
+        if (options.forceUpdate && options.topics?.includes(removed)) {
+          returnedStaleMetadata = true
+          callback(null, stale)
+          return false
+        }
+
+        original(options, callback)
+        return true
+      })
+    }
+
     await admin.createTopics({ topics: [removed], partitions: 2 })
     await deliver(removed, 'recreated')
+    strictEqual(returnedStaleMetadata, groupProtocol === 'consumer')
     deepStrictEqual(deletions, [[removed], [removed]])
   })
 }

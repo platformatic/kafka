@@ -2288,14 +2288,13 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       stream[kAutocommit]()
     }
 
-    this.#updateAssignments(newAssignment, error => {
+    this.#updateAssignments(newAssignment, (error, updated) => {
       for (const stream of affectedStreams) {
         if (!stream[kPendingCommitTargets]) {
           stream.resume()
         }
       }
-      /* c8 ignore next 3 - Hard to test */
-      if (error) {
+      if (error || !updated) {
         return
       }
       this.#cancelHeartbeat()
@@ -2323,8 +2322,8 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       }
       return
     }
-    this.#updateAssignments(newAssignment, error => {
-      if (error) {
+    this.#updateAssignments(newAssignment, (error, updated) => {
+      if (error || !updated) {
         return
       }
       this.#cancelHeartbeat()
@@ -2336,31 +2335,34 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     })
   }
 
-  #updateAssignments (newAssignments: TopicPartition[], callback: CallbackWithPromise<void>): void {
-    // A recreated topic has a new UUID, even if its old metadata has not expired yet.
+  #updateAssignments (newAssignments: TopicPartition[], callback: CallbackWithPromise<boolean>): void {
+    // A recreated topic has a new UUID, even if the cached topic still has partitions.
     const topics = this.topics.current
-    const forceUpdate = topics.some(topic => this.currentMetadata?.topics.get(topic)?.partitionsCount === 0)
+    const current = this.currentMetadata
+    const cached = current && this.#topicIdsById(current)
+    const forceUpdate = newAssignments.some(({ topicId }) => !cached?.has(topicId))
     this[kMetadata]({ topics, forceUpdate }, (error, metadata) => {
-      if (!this.#membershipActive) {
-        callback(null)
+      if (!this.#membershipActive || error) {
+        callback(error, false)
         return
       }
 
-      if (error) {
-        callback(error)
-        return
+      // Keep reporting the previous assignment until the metadata broker catches up
+      // with the coordinator. Acknowledging an unknown UUID would prevent redelivery.
+      const topicIds = this.#topicIdsById(metadata!)
+      const assignments: GroupAssignment[] = []
+      for (const { topicId, partitions } of newAssignments) {
+        const topic = topicIds.get(topicId)
+        if (!topic) {
+          callback(null, false)
+          return
+        }
+        assignments.push({ topic, partitions })
       }
-      const topicIdToTopic = new Map<string, string>()
-      for (const [topic, topicMetadata] of metadata!.topics) {
-        topicIdToTopic.set(topicMetadata.id, topic)
-      }
-      const assignments: GroupAssignment[] = newAssignments.map(tp => ({
-        topic: topicIdToTopic.get(tp.topicId)!,
-        partitions: tp.partitions
-      }))
+
       this.#assignments = newAssignments
       this.#setAssignments(assignments)
-      callback(null)
+      callback(null, true)
     })
   }
 

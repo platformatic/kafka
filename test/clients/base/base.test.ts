@@ -712,64 +712,31 @@ test('metadata should cache metadata according to metadataMaxAge', async t => {
 })
 
 test('metadata should only fetch missing topics if requested to', async t => {
-  const client = createBase(t, {
-    metadataMaxAge: 2000 // 2 second
-  })
-
-  // Keep topic creation outside the cache lifetime being measured.
+  const metadataMaxAge = 2000
+  const client = createBase(t, { metadataMaxAge })
   const testTopic1 = await createTopic(t, true)
   const testTopic2 = await createTopic(t, true)
 
-  // First metadata request should fetch from broker
-  const metadata1 = await client.metadata({
-    topics: [testTopic1],
-    autocreateTopics: true
-  })
+  // Both updates can occur in the same millisecond. Count metadata events to distinguish cache hits.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const updates: string[][] = []
+  client.on('client:metadata', metadata => updates.push([...metadata.topics.keys()]))
 
-  // Record the last update timestamp
-  const lastUpdate1 = metadata1.lastUpdate
+  const first = await client.metadata({ topics: [testTopic1] })
+  await client.metadata({ topics: [testTopic1] })
+  deepStrictEqual(updates, [[testTopic1]])
 
-  // Second immediate request should use cache
-  const metadata2 = await client.metadata({
-    topics: [testTopic1]
-  })
+  const second = await client.metadata({ topics: [testTopic2] })
+  const cached = await client.metadata({ topics: [testTopic1, testTopic2] })
+  deepStrictEqual(updates, [[testTopic1], [testTopic2]])
+  strictEqual(cached.topics.get(testTopic1), first.topics.get(testTopic1))
+  strictEqual(cached.topics.get(testTopic2), second.topics.get(testTopic2))
 
-  // The timestamps should be the same if cache was used
-  strictEqual(metadata2.lastUpdate, lastUpdate1)
-
-  // Make the two updates distinguishable even on a fast broker.
-  await sleep(1)
-
-  // Third request for a different topic should fetch from broker
-  const metadata3 = await client.metadata({
-    topics: [testTopic2],
-    autocreateTopics: true
-  })
-
-  const lastUpdate2 = metadata3.lastUpdate
-
-  strictEqual(metadata3.lastUpdate, lastUpdate2)
-  ok(metadata3.lastUpdate > lastUpdate1)
-
-  // Fourth request for the first topic should still use cache
-  const metadata4 = await client.metadata({
-    topics: [testTopic1, testTopic2]
-  })
-
-  strictEqual(metadata4.lastUpdate, lastUpdate2)
-  strictEqual(metadata4.topics.get(testTopic1)!.lastUpdate, lastUpdate1)
-  strictEqual(metadata4.topics.get(testTopic2)!.lastUpdate, lastUpdate2)
-
-  // Wait for cache to expire
-  await sleep(2500)
-
-  // Third request after delay should fetch from broker again
-  const metadata5 = await client.metadata({
-    topics: [testTopic1, testTopic2]
-  })
-
-  // The timestamp should be updated
-  strictEqual(metadata5.lastUpdate > lastUpdate2, true)
+  t.mock.timers.tick(metadataMaxAge + 1)
+  const refreshed = await client.metadata({ topics: [testTopic1, testTopic2] })
+  strictEqual(updates.length, 3)
+  deepStrictEqual(new Set(updates[2]), new Set([testTopic1, testTopic2]))
+  ok(refreshed.lastUpdate > second.lastUpdate)
 })
 
 test('metadata should support force update option', async t => {

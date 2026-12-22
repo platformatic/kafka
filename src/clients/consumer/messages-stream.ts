@@ -5,7 +5,7 @@ import {
   noopCallback,
   type CallbackWithPromise
 } from '../../apis/callbacks.ts'
-import type { FetchRequestTopic, FetchResponse, FetchResponsePartition } from '../../apis/consumer/fetch-v17.ts'
+import type { FetchRequestTopic, FetchResponse } from '../../apis/consumer/fetch-v17.ts'
 import type { Callback } from '../../apis/definitions.ts'
 import { ListOffsetTimestamps } from '../../apis/enumerations.ts'
 import {
@@ -94,13 +94,19 @@ type MessageToConsumeWithDeserializationError = MessageToConsume & {
 
 type RecoveredOffset = [topic: string, partition: number, offset: bigint]
 
+interface FetchCursor {
+  partitionKey?: string
+  batchIndex: number
+}
+
 // The arguments of a #pushRecords call whose delivery was suspended by backpressure.
 type FetchResidual = [
   metadata: ClusterMetadata,
   topicIds: Map<string, string>,
   response: FetchResponse,
   requestedOffsets: Map<string, bigint>,
-  offsetsEpoch: number
+  offsetsEpoch: number,
+  cursor: FetchCursor
 ]
 
 function messageToJSON<Key, Value, HeaderKey, HeaderValue> (this: Message<Key, Value, HeaderKey, HeaderValue>) {
@@ -163,7 +169,6 @@ export class MessagesStream<
   #partitionsEpochs: Map<string, number>
   #inflightNodes: Map<number, { startedAt: number }>
   #residuals: FetchResidual[]
-  #batchCursors: WeakMap<FetchResponsePartition, number>
   #partitionBackoffs: Map<string, NodeJS.Timeout>
   #pendingDeserializations: number
   #backoffFetchPending: boolean
@@ -295,7 +300,6 @@ export class MessagesStream<
     this.#deletedTopics = new Set()
     this.#inflightNodes = new Map()
     this.#residuals = []
-    this.#batchCursors = new WeakMap()
     this.#partitionBackoffs = new Map()
     this.#pendingDeserializations = 0
     this.#backoffFetchPending = false
@@ -1308,7 +1312,8 @@ export class MessagesStream<
     topicIds: Map<string, string>,
     response: FetchResponse,
     requestedOffsets: Map<string, bigint>,
-    offsetsEpoch: number
+    offsetsEpoch: number,
+    cursor: FetchCursor
   ): boolean {
     if (offsetsEpoch !== this.#offsetsEpoch || this.#maxFetchesReached()) {
       return false
@@ -1387,7 +1392,7 @@ export class MessagesStream<
         let pendingContexts: DiagnosticContext<unknown>[] | undefined = batchSize && tracing ? [] : undefined
 
         // Resume at the suspended batch; requestedOffsets still selects the next record within it.
-        const firstBatch = this.#batchCursors.get(partitionResponse) ?? 0
+        const firstBatch = cursor.partitionKey === key ? cursor.batchIndex : 0
         for (let batchIndex = firstBatch; batchIndex < recordsBatches.length; batchIndex++) {
           const batch = recordsBatches[batchIndex]
           const firstTimestamp = batch.firstTimestamp
@@ -1460,8 +1465,8 @@ export class MessagesStream<
                 this.#offsetsToCommit.set(key, { topic, partition, offset, leaderEpoch })
               }
 
-              // Weak keys release the cursor when its fetch response is no longer retained.
-              this.#batchCursors.set(partitionResponse, batchIndex)
+              cursor.partitionKey = key
+              cursor.batchIndex = batchIndex
               return true
             }
 
@@ -1701,7 +1706,8 @@ export class MessagesStream<
 
         // The partition is complete, a resumed delivery skips it
         requestedOffsets.delete(key)
-        this.#batchCursors.delete(partitionResponse)
+        cursor.partitionKey = undefined
+        cursor.batchIndex = 0
       }
     }
 
@@ -1740,7 +1746,16 @@ export class MessagesStream<
   }
 
   // Delivers a response, unless the delivery of a previous one is suspended: then it waits behind it.
-  #deliver (...residual: FetchResidual): void {
+  #deliver (
+    metadata: ClusterMetadata,
+    topicIds: Map<string, string>,
+    response: FetchResponse,
+    requestedOffsets: Map<string, bigint>,
+    offsetsEpoch: number
+  ): void {
+    // Keep resume state with its delivery so discarding a residual also releases its cursor.
+    const residual: FetchResidual = [metadata, topicIds, response, requestedOffsets, offsetsEpoch, { batchIndex: 0 }]
+
     if (this.#residuals.length > 0 || this.#pushRecords(...residual)) {
       this.#residuals.push(residual)
     }

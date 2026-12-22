@@ -6,6 +6,7 @@ import * as Prometheus from 'prom-client'
 import type { FetchResponse, FetchResponsePartition } from '../../../src/apis/consumer/fetch-v17.ts'
 import type { Callback } from '../../../src/apis/definitions.ts'
 import { kCreateConnectionPool, kPrometheus } from '../../../src/clients/base/base.ts'
+import { partitionKey } from '../../../src/clients/consumer/utils.ts'
 import type { Metrics } from '../../../src/clients/metrics.ts'
 import {
   consumerReceivesChannel,
@@ -31,7 +32,7 @@ import {
   TimestampTypes
 } from '../../../src/index.ts'
 import { MultipleErrors, NetworkError } from '../../../src/errors.ts'
-import { kForgetRevokedPartitions, kGetFetchNode, kResumeFetch } from '../../../src/symbols.ts'
+import { kForgetRevokedPartitions, kGetFetchNode, kResumeFetch, kRevokingPartitions } from '../../../src/symbols.ts'
 import { createConsumer, createProducer, createTopic } from '../../helpers.ts'
 
 const topic = 'test-topic'
@@ -265,6 +266,32 @@ for (const batch of [false, 2] as const) {
       strictEqual(fake.fetches.length, 1)
     })
   }
+
+  test(`a suspended delivery does not reuse a revoked partition cursor (batch: ${batch})`, async t => {
+    const fake = new FakeConsumer()
+    const revoking = new Set<string>()
+    Object.assign(fake, { [kRevokingPartitions]: revoking })
+    fake.responses.push([0, 1].map(partition =>
+      partitionResponse(partition, ...Array.from({ length: 20 }, (_, offset) => recordBatch(offset, 1)))))
+
+    const stream = createStream(t, fake, { batch, maxFetches: 1 })
+    const received: bigint[] = []
+    for await (const item of stream) {
+      const messages = batch === false ? [item as unknown as Message] : item.messages
+      for (const message of messages) {
+        if (message.partition === 0 && message.offset >= 6n) {
+          // Skip the suspended partition while its cursor points past the first batch.
+          revoking.add(partitionKey(topic, 0))
+        } else if (message.partition === 1) {
+          received.push(message.offset)
+        }
+      }
+    }
+
+    ok(revoking.has(partitionKey(topic, 0)))
+    deepStrictEqual(received, Array.from({ length: 20 }, (_, offset) => BigInt(offset)))
+    strictEqual(fake.fetches.length, 1)
+  })
 
   test(`a suspended delivery preserves control batches and offset gaps (batch: ${batch})`, async t => {
     const fake = new FakeConsumer()

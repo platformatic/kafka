@@ -125,7 +125,7 @@ interface DeliveryCursor {
   quantum: bigint
   round: bigint
   nextRound: bigint
-  // The batch each partition resumes from in a later round
+  // The batch each partition resumes from, in a later round or after a suspension. The offset still picks the record.
   batches: Map<string, number> | undefined
 }
 
@@ -1759,8 +1759,8 @@ export class MessagesStream<
 
               /*
                 The queue is full: suspend before deserializing this record. The response is kept by reference and
-                requestedOffsets becomes the cursor, so that the records before this one are skipped when the
-                delivery resumes. In batch mode a partial batch keeps filling, while a full one is pushed first, with
+                requestedOffsets becomes the cursor, together with the index of this batch, so that the records
+                before this one are skipped when the delivery resumes. In batch mode a partial batch keeps filling, while a full one is pushed first, with
                 this record as its commit boundary, so that no deserialized message is retained.
               */
               if (!canPush && (!batchSize || !pending?.length || pending.length === batchSize)) {
@@ -1777,6 +1777,13 @@ export class MessagesStream<
                 if (autocommit) {
                   this.#offsetsToCommit.set(key, { topic, partition, offset, leaderEpoch })
                 }
+
+                /*
+                  Resume from this batch rather than from the first one of the partition: a full queue suspends
+                  the delivery at every record, so walking the delivered batches again costs the square of them.
+                */
+                cursor.batches ??= new Map()
+                cursor.batches.set(key, batchIndex)
 
                 return true
               }

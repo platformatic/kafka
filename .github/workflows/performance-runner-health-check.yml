@@ -1,0 +1,52 @@
+---
+name: Performance Runner Health Check
+
+on:
+  workflow_run:
+    workflows:
+      - Performance Tests
+    branches:
+      - main
+    types:
+      - requested
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: performance-runner-health-check-${{ github.event.workflow_run.id }}
+  cancel-in-progress: true
+
+jobs:
+  runner-health-check:
+    name: Check performance runner health
+    if: github.event.action == 'requested'
+    runs-on: ubuntu-26.04
+    # The environment wait timer keeps this job pending without allocating a runner.
+    environment: regression-runner-health-check
+    steps:
+      - name: Check performance job status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PERFORMANCE_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          status=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${PERFORMANCE_RUN_ID}" --jq '.status')
+
+          if [ "$status" = 'completed' ]; then
+            exit 0
+          fi
+
+          jobs=$(gh api --paginate --slurp \
+            "repos/${GITHUB_REPOSITORY}/actions/runs/${PERFORMANCE_RUN_ID}/jobs?per_page=100")
+          queued=$(printf '%s' "$jobs" | jq '[.[].jobs[] | select((.labels | index("kafka-regression")) and .status == "queued")] | length')
+          running=$(printf '%s' "$jobs" | jq '[.[].jobs[] | select((.labels | index("kafka-regression")) and .status == "in_progress")] | length')
+
+          # Waiting matrix entries are expected while another performance lane uses the hardware.
+          if [ "$queued" -eq 0 ] || [ "$running" -gt 0 ]; then
+            exit 0
+          fi
+
+          printf '::error::Kafka performance job has not been picked up by the dedicated runner within 2 hours.\n'
+          printf 'Performance jobs are queued with no active dedicated runner job.\n' >> "$GITHUB_STEP_SUMMARY"
+          exit 1

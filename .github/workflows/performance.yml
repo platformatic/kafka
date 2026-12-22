@@ -1,0 +1,141 @@
+---
+name: Performance Tests
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kafka-performance-linux
+  cancel-in-progress: true
+
+jobs:
+  performance:
+    name: Performance / Kafka ${{ matrix.kafka-version }} / ${{ matrix.suite }}
+    strategy:
+      fail-fast: false
+      # Only one benchmark job may use the dedicated hardware at a time.
+      max-parallel: 1
+      matrix:
+        kafka-version: [7.5.0, 7.6.0, 7.7.0, 7.8.0, 7.9.0, 8.0.0, 8.1.0, 8.2.0]
+        suite: [performance, produce, consume]
+        include:
+          - kafka-version: 1.1.0
+            suite: produce
+          - kafka-version: 1.1.0
+            suite: consume
+    runs-on: [self-hosted, kafka-regression]
+    environment: regression
+    timeout-minutes: 180
+    env:
+      KAFKA_VERSION: ${{ matrix.kafka-version }}
+      # Keep the existing baseline lane identity; reports distinguish each isolated workload.
+      REGRESSION_LANE: linux-kafka-${{ matrix.kafka-version }}-node-24
+      PERFORMANCE_LANE: performance-kafka-${{ matrix.kafka-version }}-${{ matrix.suite }}-node-24
+      COMPOSE_PROJECT_NAME: performance-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
+      COMPOSE_FILE: ${{ matrix.kafka-version == '1.1.0' && 'docker-compose.legacy.yml' || (matrix.suite == 'performance' && 'docker-compose.yml' || 'docker-compose.yml:docker-compose.perf.yml') }}
+      KAFKA_SINGLE_PORT: ${{ matrix.kafka-version == '1.1.0' && '29001' || '9001' }}
+      PROTOCOL_BENCH_BROKERS: ${{ matrix.kafka-version == '1.1.0' && 'localhost:29001' || 'localhost:9001' }}
+      PROTOCOL_TIER: ${{ matrix.kafka-version == '1.1.0' && '2' || '1' }}
+      PERFORMANCE_SUITE: ${{ matrix.suite }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - name: Use supported Node.js Version
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 26.x
+      - name: Setup pnpm
+        uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
+        with:
+          version: 12.30.1
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build
+        run: pnpm run build
+      - name: Start performance cluster
+        run: |
+          if [ "$PERFORMANCE_SUITE" = performance ]; then
+            docker compose up -d --wait broker-cluster-1 broker-cluster-2 broker-cluster-3
+          else
+            docker compose up -d --wait broker-single
+          fi
+      - name: Run performance suite
+        run: |
+          if [ "$PERFORMANCE_SUITE" = performance ]; then
+            bash ./scripts/run-regression-suite.sh performance "$KAFKA_VERSION" "$PERFORMANCE_LANE"
+          else
+            bash ./scripts/run-regression-suite.sh protocol "$KAFKA_VERSION" "$PERFORMANCE_LANE" "$PROTOCOL_TIER" "$PERFORMANCE_SUITE"
+          fi
+      - name: Collect performance diagnostics
+        if: always()
+        run: bash ./scripts/collect-kafka-diagnostics.sh "$PERFORMANCE_LANE"
+      - name: Stop performance cluster
+        if: always()
+        run: docker compose down --volumes --remove-orphans
+      - name: Upload performance artifacts
+        if: always()
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        env:
+          ARTIFACT_NAME: performance-artifacts-${{ matrix.kafka-version }}-${{ matrix.suite }}
+        with:
+          script: |
+            const { pathToFileURL } = require('node:url')
+            const { uploadArtifacts } = await import(pathToFileURL(`${process.env.GITHUB_WORKSPACE}/scripts/upload-artifacts.js`).href)
+            await uploadArtifacts(process.env.ARTIFACT_NAME, 'regression/artifacts')
+
+  report:
+    name: Report performance results
+    needs: performance
+    if: ${{ always() }}
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Download performance artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: performance-artifacts-*
+          path: regression/artifacts
+          merge-multiple: true
+      - name: Create aggregate performance summary
+        env:
+          PERFORMANCE_RESULT: ${{ needs.performance.result }}
+        run: |
+          summary=regression/artifacts/performance-summary.md
+          mkdir -p regression/artifacts
+          {
+            printf '# Performance test summary\n\n'
+            printf -- '- Commit: [`%s`](%s)\n' "$GITHUB_SHA" "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}"
+            printf -- '- Workflow run: [#%s](%s)\n\n' "$GITHUB_RUN_NUMBER" "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            printf '## Performance — dedicated runner\n\n'
+            printf -- '- Matrix result: `%s`\n\n' "$PERFORMANCE_RESULT"
+            for version in 7.5.0 7.6.0 7.7.0 7.8.0 7.9.0 8.0.0 8.1.0 8.2.0 1.1.0; do
+              for suite in performance produce consume; do
+                if [ "$version" = 1.1.0 ] && [ "$suite" = performance ]; then
+                  continue
+                fi
+                report="regression/artifacts/performance-kafka-${version}-${suite}-node-24-report.md"
+                if [ -f "$report" ]; then
+                  cat "$report"
+                else
+                  printf '### Kafka %s / %s\n\nNo performance report was produced.\n' "$version" "$suite"
+                fi
+                printf '\n'
+              done
+            done
+          } > "$summary"
+          cp "$summary" "$GITHUB_STEP_SUMMARY"
+      - name: Upload aggregate performance report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: performance-artifacts-${{ github.run_id }}
+          path: regression/artifacts
+          if-no-files-found: ignore
+      - name: Fail aggregate job when a lane failed
+        if: ${{ always() && needs.performance.result != 'success' }}
+        run: exit 1

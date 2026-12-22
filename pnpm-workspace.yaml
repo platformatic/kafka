@@ -1,5 +1,4 @@
 allowBuilds:
-  '@swc/core': true
   kerberos: true
   protobufjs: true
   unrs-resolver: true

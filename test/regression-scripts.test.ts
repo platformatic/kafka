@@ -53,7 +53,7 @@ exec "$@"
     await writeFile(target, contents, { mode: 0o755 })
   }
   await writeFile(
-    join(scripts, 'node'),
+    join(bin, 'node'),
     `#!/bin/sh
 printf 'node %s pin=%s artifact=%s\n' "$*" "$PROTOCOL_BENCH_PIN" "$PROTOCOL_BENCH_ARTIFACT" >> "$TRACE"
 if [ "$1" = "$FAIL_SCRIPT" ]; then

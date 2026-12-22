@@ -79,6 +79,7 @@ import {
   type RecordsBatch,
   ResponseError,
   sleep,
+  TimeoutError,
   UnsupportedApiError,
   UserError,
   type Writer
@@ -2584,6 +2585,112 @@ test('fetch should retry with a full fetch when the broker evicts the session', 
     { sessionId: 0, sessionEpoch: 0, partitions: 1 }
   ])
 })
+
+for (const [name, createError] of [
+  ['connection closed', () => new NetworkError('Connection closed')],
+  ['request timed out', () => new TimeoutError('Request timed out', { canRetry: true })]
+] as const) {
+  test(`fetch should retry with a full fetch when an incremental fetch fails (${name})`, async t => {
+    const topicId = '00000000-0000-0000-0000-000000000001'
+    const consumer = createConsumer(t, { retryDelay: 0 })
+    const pool = consumer[kCreateConnectionPool]()
+    const connection = { instanceId: 1, send () {} }
+    const fetchRequests: { sessionId: number; sessionEpoch: number; partitions: number }[] = []
+
+    t.after(() => pool.close())
+
+    mockMetadata(
+      consumer,
+      () => true,
+      null,
+      null,
+      (_original, _options, callback: CallbackWithPromise<unknown>) => {
+        callback(null, {
+          brokers: new Map([[0, { nodeId: 0, ...broker }]]),
+          topics: new Map()
+        })
+
+        return true
+      }
+    )
+    mockConnectionPoolGet(
+      pool,
+      () => true,
+      null,
+      null,
+      (_original, _broker, callback: CallbackWithPromise<unknown>) => {
+        callback(null, connection)
+        return true
+      }
+    )
+    mockMethod(
+      consumer,
+      kGetApi,
+      () => true,
+      null,
+      null,
+      (_original, _name, callback: CallbackWithPromise<unknown>) => {
+        const api = (
+          _connection: unknown,
+          _maxWaitMs: number,
+          _minBytes: number,
+          _maxBytes: number,
+          _isolationLevel: number,
+          sessionId: number,
+          sessionEpoch: number,
+          topics: { partitions: unknown[] }[],
+          _forgottenTopicsData: unknown[],
+          _rackId: string,
+          callback: CallbackWithPromise<FetchResponse>
+        ) => {
+          fetchRequests.push({ sessionId, sessionEpoch, partitions: topics.reduce((c, t) => c + t.partitions.length, 0) })
+
+          // The broker may have handled the first incremental request, but its response is lost
+          if (fetchRequests.length === 2) {
+            callback(createError(), undefined)
+            return
+          }
+
+          callback(null, { throttleTimeMs: 0, errorCode: 0, sessionId: 123, nodeEndpoints: [], responses: [] })
+        }
+
+        callback(null, api)
+        return true
+      }
+    )
+
+    function fetchOptions () {
+      return {
+        connectionPool: pool,
+        node: 0,
+        topics: [
+          {
+            topicId,
+            partitions: [
+              {
+                partition: 0,
+                currentLeaderEpoch: 0,
+                fetchOffset: 0n,
+                lastFetchedEpoch: 0,
+                partitionMaxBytes: 1048576
+              }
+            ]
+          }
+        ]
+      }
+    }
+
+    await consumer.fetch(fetchOptions())
+    await consumer.fetch(fetchOptions())
+
+    // Sending epoch 1 again would fail with INVALID_FETCH_SESSION_EPOCH if the broker handled the lost request
+    deepStrictEqual(fetchRequests, [
+      { sessionId: 0, sessionEpoch: 0, partitions: 1 },
+      { sessionId: 123, sessionEpoch: 1, partitions: 0 },
+      { sessionId: 0, sessionEpoch: 0, partitions: 1 }
+    ])
+  })
+}
 
 test('fetch should refresh metadata and reset leader epoch when leadership moves (NOT_LEADER_OR_FOLLOWER)', async t => {
   const topicId = '00000000-0000-0000-0000-000000000001'

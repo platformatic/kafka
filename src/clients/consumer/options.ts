@@ -83,7 +83,7 @@ export const groupOptionsSchema = {
 export const consumeOptionsSchema = {
   type: 'object',
   properties: {
-    topics: { type: 'array', items: idProperty },
+    topics: { type: 'array', items: { oneOf: [idProperty, { regexp: true }] } },
     context: true,
     mode: { type: 'string', enum: allowedMessagesStreamModes },
     fallbackMode: { type: 'string', enum: allowedMessagesStreamFallbackModes },

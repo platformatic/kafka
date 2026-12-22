@@ -102,7 +102,6 @@ import {
   type KafkaConsumerGroupStateValue
 } from '../../apis/enumerations.ts'
 import { type FindCoordinatorRequest, type FindCoordinatorResponse } from '../../apis/metadata/find-coordinator-v6.ts'
-import { type MetadataRequest, type MetadataResponse } from '../../apis/metadata/metadata-v12.ts'
 import { type Acl } from '../../apis/types.ts'
 import {
   adminAclsChannel,
@@ -116,7 +115,7 @@ import {
   adminTopicsChannel,
   createDiagnosticContext
 } from '../../diagnostic.ts'
-import { findErrorBy, MultipleErrors, NetworkError, ResponseError, UserError } from '../../errors.ts'
+import { findErrorBy, MultipleErrors, NetworkError, UserError } from '../../errors.ts'
 import { type Broker, type Connection } from '../../index.ts'
 import {
   Base,
@@ -126,6 +125,7 @@ import {
   kGetApi,
   kGetBootstrapConnection,
   kGetConnection,
+  kListTopics,
   kMetadata,
   kOptions,
   kPerformDeduplicated,
@@ -1145,69 +1145,7 @@ export class Admin extends Base<AdminOptions> {
   }
 
   #listTopics (options: ListTopicsOptions, callback: CallbackWithPromise<string[]>): void {
-    const includeInternals = options.includeInternals ?? false
-
-    this[kPerformDeduplicated](
-      'metadata',
-      deduplicateCallback => {
-        this[kPerformWithRetry]<MetadataResponse>(
-          'metadata',
-          retryCallback => {
-            this[kGetBootstrapConnection]((error, connection) => {
-              if (error) {
-                retryCallback(error)
-                return
-              }
-
-              this[kGetApi]<MetadataRequest, MetadataResponse>('Metadata', (error, api) => {
-                if (error) {
-                  retryCallback(error)
-                  return
-                }
-
-                api!(connection!, null, false, false, (error, response) => {
-                  // Topic names remain usable when only partition metadata has errors.
-                  if (
-                    error instanceof ResponseError &&
-                    error.errors.length > 0 &&
-                    (error.response as MetadataResponse).topics.every(topic => topic.errorCode === 0) &&
-                    (error.response as MetadataResponse).topics.some(topic =>
-                      topic.partitions.some(partition => partition.errorCode !== 0)
-                    )
-                  ) {
-                    retryCallback(null, error.response as MetadataResponse)
-                    return
-                  }
-
-                  retryCallback(error, response)
-                })
-              })
-            })
-          },
-          (error, metadata) => {
-            if (error) {
-              deduplicateCallback(new MultipleErrors('Listing topics failed.', [error]))
-              return
-            }
-
-            const topics: Set<string> = new Set()
-
-            for (const { name, isInternal } of metadata!.topics) {
-              /* c8 ignore next 3 - Sometimes internal topics might be returned by Kafka */
-              if (isInternal && !includeInternals) {
-                continue
-              }
-
-              topics.add(name!)
-            }
-
-            deduplicateCallback(null, Array.from(topics).sort())
-          },
-          0
-        )
-      },
-      callback
-    )
+    this[kListTopics](options.includeInternals ?? false, callback)
   }
 
   #mapTopicAssignments (assignments?: BrokerAssignment[]): CreateTopicsRequestTopicAssignment[] {

@@ -61,6 +61,7 @@ export const kConnections = Symbol('plt.kafka.base.connections')
 export const kCreateConnectionPool = Symbol('plt.kafka.base.createConnectionPool')
 export const kClosed = Symbol('plt.kafka.base.closed')
 export const kListApis = Symbol('plt.kafka.base.listApis')
+export const kListTopics = Symbol('plt.kafka.base.listTopics')
 export const kMetadata = Symbol('plt.kafka.base.metadata')
 export const kAcceptMetadataResponse = Symbol('plt.kafka.base.acceptMetadataResponse')
 export const kCheckNotClosed = Symbol('plt.kafka.base.checkNotClosed')
@@ -413,6 +414,70 @@ export class Base<
             }
 
             deduplicateCallback(null, metadata!.apiKeys)
+          },
+          0
+        )
+      },
+      callback
+    )
+  }
+
+  [kListTopics] (includeInternals: boolean, callback: CallbackWithPromise<string[]>): void {
+    this[kPerformDeduplicated](
+      'metadata',
+      deduplicateCallback => {
+        this[kPerformWithRetry]<MetadataResponse>(
+          'metadata',
+          retryCallback => {
+            this[kGetBootstrapConnection]((error, connection) => {
+              if (error) {
+                retryCallback(error)
+                return
+              }
+
+              this[kGetApi]<MetadataRequest, MetadataResponse>('Metadata', (error, api) => {
+                if (error) {
+                  retryCallback(error)
+                  return
+                }
+
+                api!(connection!, null, false, false, (error, response) => {
+                  // Topic names remain usable when only partition metadata has errors.
+                  if (
+                    error instanceof ResponseError &&
+                    error.errors.length > 0 &&
+                    (error.response as MetadataResponse).topics.every(topic => topic.errorCode === 0) &&
+                    (error.response as MetadataResponse).topics.some(topic =>
+                      topic.partitions.some(partition => partition.errorCode !== 0)
+                    )
+                  ) {
+                    retryCallback(null, error.response as MetadataResponse)
+                    return
+                  }
+
+                  retryCallback(error, response)
+                })
+              })
+            })
+          },
+          (error, metadata) => {
+            if (error) {
+              deduplicateCallback(new MultipleErrors('Listing topics failed.', [error]))
+              return
+            }
+
+            const topics: Set<string> = new Set()
+
+            for (const { name, isInternal } of metadata!.topics) {
+              /* c8 ignore next 3 - Sometimes internal topics might be returned by Kafka */
+              if (isInternal && !includeInternals) {
+                continue
+              }
+
+              topics.add(name!)
+            }
+
+            deduplicateCallback(null, Array.from(topics).sort())
           },
           0
         )

@@ -5,7 +5,7 @@ import {
   noopCallback,
   type CallbackWithPromise
 } from '../../apis/callbacks.ts'
-import type { FetchRequestTopic, FetchResponse } from '../../apis/consumer/fetch-v17.ts'
+import type { FetchRequestTopic, FetchResponse, FetchResponsePartition } from '../../apis/consumer/fetch-v17.ts'
 import type { Callback } from '../../apis/definitions.ts'
 import { ListOffsetTimestamps } from '../../apis/enumerations.ts'
 import {
@@ -163,6 +163,7 @@ export class MessagesStream<
   #partitionsEpochs: Map<string, number>
   #inflightNodes: Map<number, { startedAt: number }>
   #residuals: FetchResidual[]
+  #batchCursors: WeakMap<FetchResponsePartition, number>
   #partitionBackoffs: Map<string, NodeJS.Timeout>
   #pendingDeserializations: number
   #backoffFetchPending: boolean
@@ -294,6 +295,7 @@ export class MessagesStream<
     this.#deletedTopics = new Set()
     this.#inflightNodes = new Map()
     this.#residuals = []
+    this.#batchCursors = new WeakMap()
     this.#partitionBackoffs = new Map()
     this.#pendingDeserializations = 0
     this.#backoffFetchPending = false
@@ -1384,7 +1386,10 @@ export class MessagesStream<
         let pending: Message<Key, Value, HeaderKey, HeaderValue>[] | undefined
         let pendingContexts: DiagnosticContext<unknown>[] | undefined = batchSize && tracing ? [] : undefined
 
-        for (const batch of recordsBatches) {
+        // Resume at the suspended batch; requestedOffsets still selects the next record within it.
+        const firstBatch = this.#batchCursors.get(partitionResponse) ?? 0
+        for (let batchIndex = firstBatch; batchIndex < recordsBatches.length; batchIndex++) {
+          const batch = recordsBatches[batchIndex]
           const firstTimestamp = batch.firstTimestamp
           const firstOffset = batch.firstOffset
           /*
@@ -1436,9 +1441,9 @@ export class MessagesStream<
 
             /*
               The queue is full: suspend before deserializing this record. The response is kept by reference and
-              requestedOffsets becomes the cursor, so that the records before this one are skipped when the
-              delivery resumes. In batch mode a partial batch keeps filling, while a full one is pushed first, with
-              this record as its commit boundary, so that no deserialized message is retained.
+              requestedOffsets and the batch index become the cursor, so that earlier batches are not walked
+              again when delivery resumes. In batch mode a partial batch keeps filling, while a full one is pushed
+              first, with this record as its commit boundary, so that no deserialized message is retained.
             */
             if (!canPush && (!batchSize || !pending?.length || pending.length === batchSize)) {
               if (pending?.length) {
@@ -1455,6 +1460,8 @@ export class MessagesStream<
                 this.#offsetsToCommit.set(key, { topic, partition, offset, leaderEpoch })
               }
 
+              // Weak keys release the cursor when its fetch response is no longer retained.
+              this.#batchCursors.set(partitionResponse, batchIndex)
               return true
             }
 
@@ -1694,6 +1701,7 @@ export class MessagesStream<
 
         // The partition is complete, a resumed delivery skips it
         requestedOffsets.delete(key)
+        this.#batchCursors.delete(partitionResponse)
       }
     }
 

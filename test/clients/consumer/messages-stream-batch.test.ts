@@ -1,4 +1,4 @@
-import { deepStrictEqual, rejects, strictEqual } from 'node:assert'
+import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert'
 import { EventEmitter, once } from 'node:events'
 import { test, type TestContext } from 'node:test'
 import { setImmediate, setTimeout } from 'node:timers/promises'
@@ -219,6 +219,83 @@ for (const batch of [100, true] as const) {
       }
     }
     strictEqual(fake.fetches.length, 1)
+  })
+}
+
+for (const batch of [false, 2] as const) {
+  for (const partitions of [1, 2]) {
+    test(`a suspended delivery resumes from its batch (batch: ${batch}, partitions: ${partitions})`, async t => {
+      const fake = new FakeConsumer()
+      const count = 200
+      let clock = 0
+      const visits: Set<number>[] = []
+      const responses = Array.from({ length: partitions }, (_, partition) => {
+        const batches = Array.from({ length: count }, (_, offset) => {
+          const seen = new Set<number>()
+          visits.push(seen)
+
+          // Count deliveries which inspect a batch, rather than relying on timing.
+          return new Proxy(recordBatch(offset, 1), {
+            get (target, property, receiver) {
+              seen.add(clock)
+              return Reflect.get(target, property, receiver)
+            }
+          })
+        })
+
+        return partitionResponse(partition, ...batches)
+      })
+      fake.responses.push(responses)
+
+      // maxFetches also limits the readable buffer to a single item.
+      const stream = createStream(t, fake, { batch, maxFetches: 1 })
+      const received: Array<[number, bigint]> = []
+      for await (const item of stream) {
+        const messages = batch === false ? [item as unknown as Message] : item.messages
+        received.push(...messages.map(message => [message.partition, message.offset] as [number, bigint]))
+        clock++
+      }
+
+      // Maintenance releases keep delivering every partition in order, without taking turns.
+      deepStrictEqual(received, Array.from({ length: partitions }, (_, partition) =>
+        Array.from({ length: count }, (_, offset) => [partition, BigInt(offset)])).flat())
+
+      const walked = Math.max(...visits.map(seen => seen.size))
+      ok(walked <= 4, `a batch was inspected by ${walked} deliveries`)
+      strictEqual(fake.fetches.length, 1)
+    })
+  }
+
+  test(`a suspended delivery preserves control batches and offset gaps (batch: ${batch})`, async t => {
+    const fake = new FakeConsumer()
+    fake.responses.push([
+      partitionResponse(
+        0,
+        recordBatch(0, 3),
+        recordBatch(3, 1, IS_CONTROL),
+        recordBatch(4, 1),
+        // Compaction removed offsets 5 through 9 and offset 11.
+        { ...recordBatch(10, 3), records: recordBatch(10, 3).records.filter(record => record.offsetDelta !== 1) },
+        recordBatch(13, 1, IS_CONTROL),
+        recordBatch(14, 2),
+        recordBatch(16, 1, IS_CONTROL)
+      )
+    ], [])
+    const stream = createStream(t, fake, { batch, maxFetches: 2 })
+    const received: bigint[] = []
+
+    for await (const item of stream) {
+      const messages = batch === false ? [item as unknown as Message] : item.messages
+      received.push(...messages.map(message => message.offset))
+      await item.commit()
+    }
+
+    deepStrictEqual(received, [0n, 1n, 2n, 4n, 10n, 12n, 14n, 15n])
+    deepStrictEqual(
+      fake.fetches[1].topics.flatMap(topic => topic.partitions).map(({ partition, fetchOffset }) => [partition, fetchOffset]),
+      [[0, 17n], [1, 0n]]
+    )
+    strictEqual(fake.commits.at(-1)?.offset, batch === false ? 16n : 17n)
   })
 }
 

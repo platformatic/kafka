@@ -37,6 +37,19 @@ export function performanceThresholds (): BaselineThresholds {
   }
 }
 
+// How many times slower a message may get when the fetch which holds it grows, see benchmarkSmallBatchesConsumer
+export function scalingFailRatio (): number {
+  return Number(process.env.REGRESSION_SCALING_FAIL_RATIO ?? 3)
+}
+
+/*
+  The size of the backlog of the small batches benchmark. It is not driven by REGRESSION_PERFORMANCE_MESSAGES:
+  the benchmark only means something when a single fetch holds thousands of record batches, and when the
+  backlog is several times the highWaterMark of the stream, so that the delivery is suspended over and over.
+*/
+export const smallBatchesMessages = 12_000
+export const smallBatchesFetchSizes = { small: 64 * 1024, large: 4 * 1024 * 1024 }
+
 export function jsonDeserializers () {
   return {
     key: (data: Buffer | undefined) => data?.toString() ?? '',
@@ -97,6 +110,122 @@ export async function benchmarkConsumerStream (t: TestContext, iterations = perf
     await collectMessages(stream, iterations)
     return { bytes }
   })
+}
+
+export interface SmallBatchesBenchmark {
+  // The fetches which hold the whole backlog
+  result: BenchmarkResult
+  // The same backlog in fetches of a few hundred record batches
+  reference: BenchmarkResult
+  // How many times slower a message is in the large fetches
+  scalingRatio: number
+}
+
+async function seedSmallBatches (t: TestContext, count: number): Promise<{ topic: string; bytes: number }> {
+  const topic = await createRegressionTopic(t, 1)
+  const producer = createRegressionProducer(t)
+  const value = 'x'.repeat(100)
+
+  /*
+    One awaited send per message, so that each record gets a record batch of its own. This is what a service
+    which produces its events one by one writes, and it is the shape which makes a fetch hold the most batches.
+    Concurrent sends are faster, but they stop being one batch each the day the producer coalesces them.
+  */
+  for (let id = 0; id < count; id++) {
+    await producer.send({ messages: [{ topic, key: String(id), value }], acks: ProduceAcks.LEADER })
+  }
+
+  await producer.close()
+  return { topic, bytes: count * Buffer.byteLength(value) }
+}
+
+async function benchmarkBackpressuredConsume (
+  t: TestContext,
+  name: string,
+  topic: string,
+  count: number,
+  bytes: number,
+  maxBytesPerPartition: number
+): Promise<BenchmarkResult> {
+  const consumer = createRegressionConsumer(t)
+  await consumer.topics.trackAll(topic)
+  await consumer.joinGroup()
+
+  const stream = await consumer.consume({
+    topics: [topic],
+    mode: MessagesStreamModes.EARLIEST,
+    autocommit: false,
+    maxBytesPerPartition
+  })
+
+  try {
+    return await runRegressionBenchmark(name, count, async () => {
+      /*
+        A for await loop takes one message at a time while the stream pushes a whole fetch synchronously, so
+        the queue is full after the first highWaterMark messages and every later read resumes a suspended
+        delivery. A data listener would never fill the queue, and would measure nothing of this.
+      */
+      let received = 0
+      let nextOffset = 0n
+
+      for await (const message of stream) {
+        if (message.offset !== nextOffset) {
+          fail(`${name}: expected offset ${nextOffset}, received ${message.offset}`)
+        }
+
+        nextOffset++
+        if (++received === count) {
+          break
+        }
+      }
+
+      return { bytes }
+    })
+  } finally {
+    await stream.close()
+    await consumer.close(true)
+  }
+}
+
+/*
+  Consumes a backlog of one-record batches under backpressure, in small and in large fetches.
+
+  The time spent on a message must not depend on how many record batches its fetch holds. When resuming a
+  suspended delivery walks what was already delivered (#686), a fetch costs the square of its batches: the
+  large fetches then get many times slower than the small ones, while a healthy stream is at least as fast
+  with them, since they save round trips. That ratio is measured within one run on one machine, so unlike a
+  throughput it needs no stored baseline to be checked.
+*/
+export async function benchmarkSmallBatchesConsumer (
+  t: TestContext,
+  samples = performanceSamples(),
+  warmups = performanceWarmups()
+): Promise<SmallBatchesBenchmark> {
+  const count = smallBatchesMessages
+  const { topic, bytes } = await seedSmallBatches(t, count)
+  const { small, large } = smallBatchesFetchSizes
+  const runSmall = () =>
+    benchmarkBackpressuredConsume(t, 'consumer-stream-small-batches-reference', topic, count, bytes, small)
+  const runLarge = () => benchmarkBackpressuredConsume(t, 'consumer-stream-small-batches', topic, count, bytes, large)
+
+  for (let index = 0; index < warmups; index++) {
+    await runSmall()
+    await runLarge()
+  }
+
+  const smallRuns: BenchmarkResult[] = []
+  const largeRuns: BenchmarkResult[] = []
+
+  // Interleaved, so that a drift of the machine during the test lands on both sides
+  for (let index = 0; index < samples; index++) {
+    smallRuns.push(await runSmall())
+    largeRuns.push(await runLarge())
+  }
+
+  const result = aggregateBenchmarkRuns('consumer-stream-small-batches', largeRuns)
+  const reference = aggregateBenchmarkRuns('consumer-stream-small-batches-reference', smallRuns)
+
+  return { result, reference, scalingRatio: result.durationMs / reference.durationMs }
 }
 
 export async function runSampledPerformanceBenchmark (

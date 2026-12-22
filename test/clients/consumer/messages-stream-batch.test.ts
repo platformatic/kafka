@@ -326,6 +326,43 @@ for (const batch of [false, 2] as const) {
   })
 }
 
+test('a delivery suspended with a larger buffer resumes from its batch', async t => {
+  const fake = new FakeConsumer()
+  const count = 256
+  let clock = 0
+  const visits: Set<number>[] = []
+  fake.responses.push([0, 1].map(partition =>
+    partitionResponse(partition, ...Array.from({ length: count }, (_, offset) => {
+      const seen = new Set<number>()
+      visits.push(seen)
+
+      // Count visits across deliveries rather than relying on timing.
+      return new Proxy(recordBatch(offset, 1), {
+        get (target, property, receiver) {
+          seen.add(clock)
+          return Reflect.get(target, property, receiver)
+        }
+      })
+    }))))
+  const stream = createStream(t, fake, { batch: false, highWaterMark: 64 })
+
+  const received: Array<[number, bigint]> = []
+  for await (const message of stream as unknown as AsyncIterable<Message>) {
+    received.push([message.partition, message.offset])
+    clock++
+    if (received.length === count * 2) {
+      break
+    }
+  }
+
+  // Maintenance releases finish each partition before delivering the next one.
+  deepStrictEqual(received, [0, 1].flatMap(partition =>
+    Array.from({ length: count }, (_, offset) => [partition, BigInt(offset)])))
+
+  const walked = Math.max(...visits.map(seen => seen.size))
+  ok(walked <= 4, `a batch was inspected by ${walked} deliveries`)
+})
+
 test('batch mode converts the message high-water mark unless maxFetches overrides it', t => {
   const fake = new FakeConsumer()
   for (const [options, expected] of [

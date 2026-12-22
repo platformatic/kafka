@@ -66,6 +66,7 @@ import {
   NetworkError,
   type ProtocolError,
   protocolErrors,
+  TimeoutError,
   UserError
 } from '../../errors.ts'
 import { type ConnectionPool } from '../../network/connection-pool.ts'
@@ -1275,6 +1276,12 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                   if (error && !recoverableFetchResponse(error)) {
                     refreshMetadata = NetworkError.isRetryable(error)
                     this.#clearPreferredReadReplicas(options.topics, topicIds)
+
+                    // The broker may have handled the request and moved the session to the next epoch,
+                    // so retrying on the same session fails with INVALID_FETCH_SESSION_EPOCH
+                    if (findErrorBy(error, 'code', NetworkError.code) || findErrorBy(error, 'code', TimeoutError.code)) {
+                      this.#fetchSessions.delete(node)
+                    }
 
                     if (
                       findErrorBy(error, 'apiId', 'FETCH_SESSION_ID_NOT_FOUND') ||

@@ -520,18 +520,32 @@ export class Base<
         )
       },
       (error, topics) => {
-        if (error || !patterns) {
-          callback(error, topics)
+        if (error) {
+          callback(error)
+          return
+        } else if (!patterns) {
+          callback(null, topics)
           return
         }
 
-        // search() ignores lastIndex, which test() would advance for a global or sticky expression
-        callback(
-          null,
-          topics!.filter(name =>
-            patterns.some(pattern => (typeof pattern === 'string' ? pattern === name : name.search(pattern) !== -1))
-          )
-        )
+        const filtered: string[] = []
+        for (const topic of topics!) {
+          let valid = false
+
+          for (const pattern of patterns) {
+            // search() ignores lastIndex, which test() would advance for a global or sticky expression
+            if (typeof pattern === 'string' ? pattern === topic : topic.search(pattern) !== -1) {
+              valid = true
+              break
+            }
+          }
+
+          if (valid) {
+            filtered.push(topic)
+          }
+        }
+
+        callback(null, filtered)
       }
     )
   }

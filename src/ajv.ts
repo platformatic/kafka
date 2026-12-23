@@ -54,6 +54,15 @@ export function createAjv (options: AjvOptions = {}): Ajv2020 {
   })
 
   ajv.addKeyword({
+    keyword: 'regexp',
+    schemaType: 'boolean',
+    code (cxt: KeywordCxt) {
+      cxt.fail(_`!(${cxt.data} instanceof RegExp)`)
+    },
+    error: { message: 'must be RegExp' }
+  })
+
+  ajv.addKeyword({
     keyword: 'function',
     schemaType: 'boolean',
     code (cxt: KeywordCxt) {

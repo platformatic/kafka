@@ -4,14 +4,14 @@
 import { defineValidator, type OptionsValidator } from '../../ajv.ts'
 import { produceOptionsSchema, producerOptionsSchema, sendOptionsSchema, producerStreamOptionsSchema } from './options.ts'
 
-export const produceOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate22, () => produceOptionsSchema);
-const schema33 = {"type":"object","properties":{"producerId":{"bigint":true},"producerEpoch":{"type":"number"},"idempotent":{"type":"boolean"},"transactionalId":{"type":"string"},"acks":{"type":"number","enumeration":{"allowed":[-1,0,1],"errorMessage":"should be one of -1 (ALL), 0 (NO_RESPONSE) or 1 (LEADER)"}},"compression":{"type":"string","enumeration":{"allowed":["none","gzip","snappy","lz4","zstd"],"errorMessage":"should be one of [object Object] (none), [object Object] (gzip), [object Object] (snappy), [object Object] (lz4) or [object Object] (zstd)"}},"partitioner":{"function":true},"autocreateTopics":{"type":"boolean"},"repeatOnStaleMetadata":{"type":"boolean"},"sendTimeout":{"type":"number","exclusiveMinimum":0,"maximum":2147483647}},"additionalProperties":false};
+export const produceOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate23, () => produceOptionsSchema);
+const schema34 = {"type":"object","properties":{"producerId":{"bigint":true},"producerEpoch":{"type":"number"},"idempotent":{"type":"boolean"},"transactionalId":{"type":"string"},"acks":{"type":"number","enumeration":{"allowed":[-1,0,1],"errorMessage":"should be one of -1 (ALL), 0 (NO_RESPONSE) or 1 (LEADER)"}},"compression":{"type":"string","enumeration":{"allowed":["none","gzip","snappy","lz4","zstd"],"errorMessage":"should be one of [object Object] (none), [object Object] (gzip), [object Object] (snappy), [object Object] (lz4) or [object Object] (zstd)"}},"partitioner":{"function":true},"autocreateTopics":{"type":"boolean"},"repeatOnStaleMetadata":{"type":"boolean"},"sendTimeout":{"type":"number","exclusiveMinimum":0,"maximum":2147483647}},"additionalProperties":false};
 const func1 = Object.prototype.hasOwnProperty;
 
-function validate22(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+function validate23(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
-const evaluated0 = validate22.evaluated;
+const evaluated0 = validate23.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -20,7 +20,7 @@ evaluated0.items = undefined;
 }
 if(data && typeof data == "object" && !Array.isArray(data)){
 for(const key0 in data){
-if(!(func1.call(schema33.properties, key0))){
+if(!(func1.call(schema34.properties, key0))){
 const err0 = {instancePath,schemaPath:"#/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key0},message:"must NOT have additional properties"};
 if(vErrors === null){
 vErrors = [err0];
@@ -208,18 +208,18 @@ vErrors.push(err15);
 }
 errors++;
 }
-validate22.errors = vErrors;
+validate23.errors = vErrors;
 return errors === 0;
 }
-validate22.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+validate23.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
-export const producerOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate23, () => producerOptionsSchema);
-const schema34 = {"type":"object","properties":{"producerId":{"bigint":true},"producerEpoch":{"type":"number"},"idempotent":{"type":"boolean"},"transactionalId":{"type":"string"},"acks":{"type":"number","enumeration":{"allowed":[-1,0,1],"errorMessage":"should be one of -1 (ALL), 0 (NO_RESPONSE) or 1 (LEADER)"}},"compression":{"type":"string","enumeration":{"allowed":["none","gzip","snappy","lz4","zstd"],"errorMessage":"should be one of [object Object] (none), [object Object] (gzip), [object Object] (snappy), [object Object] (lz4) or [object Object] (zstd)"}},"partitioner":{"function":true},"autocreateTopics":{"type":"boolean"},"repeatOnStaleMetadata":{"type":"boolean"},"sendTimeout":{"type":"number","exclusiveMinimum":0,"maximum":2147483647},"linger":{"type":"number","minimum":0},"batchMaxBytes":{"type":"integer","minimum":1},"maxBufferedMessages":{"type":"integer","minimum":1},"maxBufferedBytes":{"type":"integer","minimum":1},"orderedSends":{"type":"boolean"},"serializers":{"type":"object","properties":{"key":{"function":true},"value":{"function":true},"headerKey":{"function":true},"headerValue":{"function":true}},"additionalProperties":false},"beforeSerialization":{"function":true},"registry":{"type":"object"}},"additionalProperties":true};
+export const producerOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate24, () => producerOptionsSchema);
+const schema35 = {"type":"object","properties":{"producerId":{"bigint":true},"producerEpoch":{"type":"number"},"idempotent":{"type":"boolean"},"transactionalId":{"type":"string"},"acks":{"type":"number","enumeration":{"allowed":[-1,0,1],"errorMessage":"should be one of -1 (ALL), 0 (NO_RESPONSE) or 1 (LEADER)"}},"compression":{"type":"string","enumeration":{"allowed":["none","gzip","snappy","lz4","zstd"],"errorMessage":"should be one of [object Object] (none), [object Object] (gzip), [object Object] (snappy), [object Object] (lz4) or [object Object] (zstd)"}},"partitioner":{"function":true},"autocreateTopics":{"type":"boolean"},"repeatOnStaleMetadata":{"type":"boolean"},"sendTimeout":{"type":"number","exclusiveMinimum":0,"maximum":2147483647},"linger":{"type":"number","minimum":0},"batchMaxBytes":{"type":"integer","minimum":1},"maxBufferedMessages":{"type":"integer","minimum":1},"maxBufferedBytes":{"type":"integer","minimum":1},"orderedSends":{"type":"boolean"},"serializers":{"type":"object","properties":{"key":{"function":true},"value":{"function":true},"headerKey":{"function":true},"headerValue":{"function":true}},"additionalProperties":false},"beforeSerialization":{"function":true},"registry":{"type":"object"}},"additionalProperties":true};
 
-function validate23(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+function validate24(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
-const evaluated0 = validate23.evaluated;
+const evaluated0 = validate24.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -616,18 +616,18 @@ vErrors.push(err31);
 }
 errors++;
 }
-validate23.errors = vErrors;
+validate24.errors = vErrors;
 return errors === 0;
 }
-validate23.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+validate24.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
-export const sendOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate24, () => sendOptionsSchema);
-const schema35 = {"type":"object","properties":{"messages":{"type":"array","items":{"type":"object","properties":{"key":true,"value":true,"headers":{"anyOf":[{"map":true},{"type":"object","additionalProperties":true}]},"topic":{"type":"string"},"partition":{"type":"integer"},"timestamp":{"bigint":true}},"required":["value","topic"],"additionalProperties":true}},"producerId":{"bigint":true},"producerEpoch":{"type":"number"},"idempotent":{"type":"boolean"},"transactionalId":{"type":"string"},"acks":{"type":"number","enumeration":{"allowed":[-1,0,1],"errorMessage":"should be one of -1 (ALL), 0 (NO_RESPONSE) or 1 (LEADER)"}},"compression":{"type":"string","enumeration":{"allowed":["none","gzip","snappy","lz4","zstd"],"errorMessage":"should be one of [object Object] (none), [object Object] (gzip), [object Object] (snappy), [object Object] (lz4) or [object Object] (zstd)"}},"partitioner":{"function":true},"autocreateTopics":{"type":"boolean"},"repeatOnStaleMetadata":{"type":"boolean"},"sendTimeout":{"type":"number","exclusiveMinimum":0,"maximum":2147483647}},"required":["messages"],"additionalProperties":false};
+export const sendOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate25, () => sendOptionsSchema);
+const schema36 = {"type":"object","properties":{"messages":{"type":"array","items":{"type":"object","properties":{"key":true,"value":true,"headers":{"anyOf":[{"map":true},{"type":"object","additionalProperties":true}]},"topic":{"type":"string"},"partition":{"type":"integer"},"timestamp":{"bigint":true}},"required":["value","topic"],"additionalProperties":true}},"producerId":{"bigint":true},"producerEpoch":{"type":"number"},"idempotent":{"type":"boolean"},"transactionalId":{"type":"string"},"acks":{"type":"number","enumeration":{"allowed":[-1,0,1],"errorMessage":"should be one of -1 (ALL), 0 (NO_RESPONSE) or 1 (LEADER)"}},"compression":{"type":"string","enumeration":{"allowed":["none","gzip","snappy","lz4","zstd"],"errorMessage":"should be one of [object Object] (none), [object Object] (gzip), [object Object] (snappy), [object Object] (lz4) or [object Object] (zstd)"}},"partitioner":{"function":true},"autocreateTopics":{"type":"boolean"},"repeatOnStaleMetadata":{"type":"boolean"},"sendTimeout":{"type":"number","exclusiveMinimum":0,"maximum":2147483647}},"required":["messages"],"additionalProperties":false};
 
-function validate24(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+function validate25(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
-const evaluated0 = validate24.evaluated;
+const evaluated0 = validate25.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -646,7 +646,7 @@ vErrors.push(err0);
 errors++;
 }
 for(const key0 in data){
-if(!(func1.call(schema35.properties, key0))){
+if(!(func1.call(schema36.properties, key0))){
 const err1 = {instancePath,schemaPath:"#/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key0},message:"must NOT have additional properties"};
 if(vErrors === null){
 vErrors = [err1];
@@ -976,18 +976,18 @@ vErrors.push(err26);
 }
 errors++;
 }
-validate24.errors = vErrors;
+validate25.errors = vErrors;
 return errors === 0;
 }
-validate24.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+validate25.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
-export const producerStreamOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate25, () => producerStreamOptionsSchema);
-const schema36 = {"type":"object","properties":{"highWaterMark":{"type":"integer","minimum":1},"batchSize":{"type":"integer","minimum":1},"batchTime":{"type":"integer","minimum":0},"reportMode":{"type":"string","enum":["none","batch","message"]},"producerId":{"bigint":true},"producerEpoch":{"type":"number"},"idempotent":{"type":"boolean"},"transactionalId":{"type":"string"},"acks":{"type":"number","enumeration":{"allowed":[-1,0,1],"errorMessage":"should be one of -1 (ALL), 0 (NO_RESPONSE) or 1 (LEADER)"}},"compression":{"type":"string","enumeration":{"allowed":["none","gzip","snappy","lz4","zstd"],"errorMessage":"should be one of [object Object] (none), [object Object] (gzip), [object Object] (snappy), [object Object] (lz4) or [object Object] (zstd)"}},"partitioner":{"function":true},"autocreateTopics":{"type":"boolean"},"repeatOnStaleMetadata":{"type":"boolean"},"sendTimeout":{"type":"number","exclusiveMinimum":0,"maximum":2147483647}},"additionalProperties":false};
+export const producerStreamOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate26, () => producerStreamOptionsSchema);
+const schema37 = {"type":"object","properties":{"highWaterMark":{"type":"integer","minimum":1},"batchSize":{"type":"integer","minimum":1},"batchTime":{"type":"integer","minimum":0},"reportMode":{"type":"string","enum":["none","batch","message"]},"producerId":{"bigint":true},"producerEpoch":{"type":"number"},"idempotent":{"type":"boolean"},"transactionalId":{"type":"string"},"acks":{"type":"number","enumeration":{"allowed":[-1,0,1],"errorMessage":"should be one of -1 (ALL), 0 (NO_RESPONSE) or 1 (LEADER)"}},"compression":{"type":"string","enumeration":{"allowed":["none","gzip","snappy","lz4","zstd"],"errorMessage":"should be one of [object Object] (none), [object Object] (gzip), [object Object] (snappy), [object Object] (lz4) or [object Object] (zstd)"}},"partitioner":{"function":true},"autocreateTopics":{"type":"boolean"},"repeatOnStaleMetadata":{"type":"boolean"},"sendTimeout":{"type":"number","exclusiveMinimum":0,"maximum":2147483647}},"additionalProperties":false};
 
-function validate25(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+function validate26(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
-const evaluated0 = validate25.evaluated;
+const evaluated0 = validate26.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -996,7 +996,7 @@ evaluated0.items = undefined;
 }
 if(data && typeof data == "object" && !Array.isArray(data)){
 for(const key0 in data){
-if(!(func1.call(schema36.properties, key0))){
+if(!(func1.call(schema37.properties, key0))){
 const err0 = {instancePath,schemaPath:"#/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key0},message:"must NOT have additional properties"};
 if(vErrors === null){
 vErrors = [err0];
@@ -1095,7 +1095,7 @@ vErrors.push(err7);
 errors++;
 }
 if(!(((data3 === "none") || (data3 === "batch")) || (data3 === "message"))){
-const err8 = {instancePath:instancePath+"/reportMode",schemaPath:"#/properties/reportMode/enum",keyword:"enum",params:{allowedValues: schema36.properties.reportMode.enum},message:"must be equal to one of the allowed values"};
+const err8 = {instancePath:instancePath+"/reportMode",schemaPath:"#/properties/reportMode/enum",keyword:"enum",params:{allowedValues: schema37.properties.reportMode.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err8];
 }
@@ -1282,7 +1282,7 @@ vErrors.push(err23);
 }
 errors++;
 }
-validate25.errors = vErrors;
+validate26.errors = vErrors;
 return errors === 0;
 }
-validate25.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+validate26.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};

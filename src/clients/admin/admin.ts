@@ -102,7 +102,6 @@ import {
   type KafkaConsumerGroupStateValue
 } from '../../apis/enumerations.ts'
 import { type FindCoordinatorRequest, type FindCoordinatorResponse } from '../../apis/metadata/find-coordinator-v6.ts'
-import { type MetadataRequest, type MetadataResponse } from '../../apis/metadata/metadata-v12.ts'
 import { type Acl } from '../../apis/types.ts'
 import {
   adminAclsChannel,
@@ -116,7 +115,7 @@ import {
   adminTopicsChannel,
   createDiagnosticContext
 } from '../../diagnostic.ts'
-import { findErrorBy, MultipleErrors, NetworkError, ResponseError, UserError } from '../../errors.ts'
+import { findErrorBy, MultipleErrors, NetworkError, UserError } from '../../errors.ts'
 import { type Broker, type Connection } from '../../index.ts'
 import {
   Base,
@@ -158,7 +157,6 @@ import {
   listConsumerGroupOffsetsOptionsValidator,
   listGroupsOptionsValidator,
   listShareGroupOffsetsOptionsValidator,
-  listTopicsOptionsValidator,
   removeMembersFromConsumerGroupOptionsValidator
 } from './validators.ts'
 import {
@@ -199,7 +197,6 @@ import {
   type ListGroupsOptions,
   type ListShareGroupOffsetsGroup,
   type ListShareGroupOffsetsOptions,
-  type ListTopicsOptions,
   type RemoveMembersFromConsumerGroupOptions,
   type ShareGroup,
   type ShareGroupMember
@@ -211,39 +208,6 @@ export class Admin extends Base<AdminOptions> {
   constructor (options: AdminOptions) {
     super(options as BaseOptions)
     this[kAfterCreate]('admin')
-  }
-
-  listTopics (options: ListTopicsOptions, callback: Callback<string[]>): void
-  listTopics (options?: ListTopicsOptions): Promise<string[]>
-  listTopics (options?: ListTopicsOptions, callback?: CallbackWithPromise<string[]>): void | Promise<string[]> {
-    if (!callback) {
-      callback = createPromisifiedCallback<string[]>()
-    }
-
-    if (this[kCheckNotClosed](callback)) {
-      return callback[kCallbackPromise]
-    }
-
-    if (!options) {
-      options = {}
-    }
-
-    const validationError = this[kValidateOptions](options, listTopicsOptionsValidator, '/options', false)
-    if (validationError) {
-      callback(validationError)
-      return callback[kCallbackPromise]
-    }
-
-    adminTopicsChannel.traceCallback(
-      this.#listTopics,
-      1,
-      createDiagnosticContext({ client: this, operation: 'listTopics', options }),
-      this,
-      options,
-      callback
-    )
-
-    return callback[kCallbackPromise]
   }
 
   createTopics (options: CreateTopicsOptions, callback: Callback<CreatedTopic[]>): void
@@ -1142,72 +1106,6 @@ export class Admin extends Base<AdminOptions> {
     } else {
       callback(error, value)
     }
-  }
-
-  #listTopics (options: ListTopicsOptions, callback: CallbackWithPromise<string[]>): void {
-    const includeInternals = options.includeInternals ?? false
-
-    this[kPerformDeduplicated](
-      'metadata',
-      deduplicateCallback => {
-        this[kPerformWithRetry]<MetadataResponse>(
-          'metadata',
-          retryCallback => {
-            this[kGetBootstrapConnection]((error, connection) => {
-              if (error) {
-                retryCallback(error)
-                return
-              }
-
-              this[kGetApi]<MetadataRequest, MetadataResponse>('Metadata', (error, api) => {
-                if (error) {
-                  retryCallback(error)
-                  return
-                }
-
-                api!(connection!, null, false, false, (error, response) => {
-                  // Topic names remain usable when only partition metadata has errors.
-                  if (
-                    error instanceof ResponseError &&
-                    error.errors.length > 0 &&
-                    (error.response as MetadataResponse).topics.every(topic => topic.errorCode === 0) &&
-                    (error.response as MetadataResponse).topics.some(topic =>
-                      topic.partitions.some(partition => partition.errorCode !== 0)
-                    )
-                  ) {
-                    retryCallback(null, error.response as MetadataResponse)
-                    return
-                  }
-
-                  retryCallback(error, response)
-                })
-              })
-            })
-          },
-          (error, metadata) => {
-            if (error) {
-              deduplicateCallback(new MultipleErrors('Listing topics failed.', [error]))
-              return
-            }
-
-            const topics: Set<string> = new Set()
-
-            for (const { name, isInternal } of metadata!.topics) {
-              /* c8 ignore next 3 - Sometimes internal topics might be returned by Kafka */
-              if (isInternal && !includeInternals) {
-                continue
-              }
-
-              topics.add(name!)
-            }
-
-            deduplicateCallback(null, Array.from(topics).sort())
-          },
-          0
-        )
-      },
-      callback
-    )
   }
 
   #mapTopicAssignments (assignments?: BrokerAssignment[]): CreateTopicsRequestTopicAssignment[] {

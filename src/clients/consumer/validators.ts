@@ -4,14 +4,14 @@
 import { defineValidator, type OptionsValidator } from '../../ajv.ts'
 import { groupOptionsValidationSchema, groupIdAndOptionsSchema, consumeOptionsSchema, consumerOptionsSchema, fetchOptionsSchema, commitOptionsSchema, listCommitsOptionsSchema, listOffsetsOptionsSchema, getLagOptionsSchema } from './options.ts'
 
-export const groupOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate26, () => groupOptionsValidationSchema);
-const schema37 = {"type":"object","properties":{"groupInstanceId":{"type":"string","pattern":"^\\S+$"},"sessionTimeout":{"type":"number","minimum":0},"rebalanceTimeout":{"type":"number","minimum":0},"heartbeatInterval":{"type":"number","minimum":0},"heartbeatStallTimeout":{"type":"number","minimum":0},"groupProtocol":{"type":"string","enum":["classic","consumer"]},"groupRemoteAssignor":{"type":"string"},"protocols":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","pattern":"^\\S+$"},"version":{"type":"number","minimum":0},"topics":{"type":"array","items":{"type":"string"}},"metadata":{"oneOf":[{"type":"string"},{"buffer":true}]}}}},"protocolsMetadata":{"function":true},"partitionAssigner":{"function":true},"partitionAssignerTopicsSelector":{"function":true}},"additionalProperties":true,"dependentSchemas":{"rebalanceTimeout":{"properties":{"rebalanceTimeout":{"type":"number","minimum":0,"gteProperty":"sessionTimeout"}}},"heartbeatInterval":{"properties":{"heartbeatInterval":{"type":"number","minimum":0,"allOf":[{"lteProperty":"sessionTimeout"},{"lteProperty":"rebalanceTimeout"}]}}}}};
+export const groupOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate27, () => groupOptionsValidationSchema);
+const schema38 = {"type":"object","properties":{"groupInstanceId":{"type":"string","pattern":"^\\S+$"},"sessionTimeout":{"type":"number","minimum":0},"rebalanceTimeout":{"type":"number","minimum":0},"heartbeatInterval":{"type":"number","minimum":0},"heartbeatStallTimeout":{"type":"number","minimum":0},"groupProtocol":{"type":"string","enum":["classic","consumer"]},"groupRemoteAssignor":{"type":"string"},"protocols":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","pattern":"^\\S+$"},"version":{"type":"number","minimum":0},"topics":{"type":"array","items":{"type":"string"}},"metadata":{"oneOf":[{"type":"string"},{"buffer":true}]}}}},"protocolsMetadata":{"function":true},"partitionAssigner":{"function":true},"partitionAssignerTopicsSelector":{"function":true}},"additionalProperties":true,"dependentSchemas":{"rebalanceTimeout":{"properties":{"rebalanceTimeout":{"type":"number","minimum":0,"gteProperty":"sessionTimeout"}}},"heartbeatInterval":{"properties":{"heartbeatInterval":{"type":"number","minimum":0,"allOf":[{"lteProperty":"sessionTimeout"},{"lteProperty":"rebalanceTimeout"}]}}}}};
 const pattern4 = new RegExp("^\\S+$", "u");
 
-function validate26(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+function validate27(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
-const evaluated0 = validate26.evaluated;
+const evaluated0 = validate27.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -157,7 +157,7 @@ vErrors.push(err10);
 errors++;
 }
 if(!((data5 === "classic") || (data5 === "consumer"))){
-const err11 = {instancePath:instancePath+"/groupProtocol",schemaPath:"#/properties/groupProtocol/enum",keyword:"enum",params:{allowedValues: schema37.properties.groupProtocol.enum},message:"must be equal to one of the allowed values"};
+const err11 = {instancePath:instancePath+"/groupProtocol",schemaPath:"#/properties/groupProtocol/enum",keyword:"enum",params:{allowedValues: schema38.properties.groupProtocol.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err11];
 }
@@ -488,18 +488,18 @@ vErrors.push(err34);
 }
 errors++;
 }
-validate26.errors = vErrors;
+validate27.errors = vErrors;
 return errors === 0;
 }
-validate26.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+validate27.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
-export const groupIdAndOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate27, () => groupIdAndOptionsSchema);
-const schema38 = {"type":"object","properties":{"groupId":{"type":"string","pattern":"^\\S+$"},"groupInstanceId":{"type":"string","pattern":"^\\S+$"},"sessionTimeout":{"type":"number","minimum":0},"rebalanceTimeout":{"type":"number","minimum":0},"heartbeatInterval":{"type":"number","minimum":0},"heartbeatStallTimeout":{"type":"number","minimum":0},"groupProtocol":{"type":"string","enum":["classic","consumer"]},"groupRemoteAssignor":{"type":"string"},"protocols":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","pattern":"^\\S+$"},"version":{"type":"number","minimum":0},"topics":{"type":"array","items":{"type":"string"}},"metadata":{"oneOf":[{"type":"string"},{"buffer":true}]}}}},"protocolsMetadata":{"function":true},"partitionAssigner":{"function":true},"partitionAssignerTopicsSelector":{"function":true}},"required":["groupId"],"additionalProperties":true,"dependentSchemas":{"rebalanceTimeout":{"properties":{"rebalanceTimeout":{"type":"number","minimum":0,"gteProperty":"sessionTimeout"}}},"heartbeatInterval":{"properties":{"heartbeatInterval":{"type":"number","minimum":0,"allOf":[{"lteProperty":"sessionTimeout"},{"lteProperty":"rebalanceTimeout"}]}}}}};
+export const groupIdAndOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate28, () => groupIdAndOptionsSchema);
+const schema39 = {"type":"object","properties":{"groupId":{"type":"string","pattern":"^\\S+$"},"groupInstanceId":{"type":"string","pattern":"^\\S+$"},"sessionTimeout":{"type":"number","minimum":0},"rebalanceTimeout":{"type":"number","minimum":0},"heartbeatInterval":{"type":"number","minimum":0},"heartbeatStallTimeout":{"type":"number","minimum":0},"groupProtocol":{"type":"string","enum":["classic","consumer"]},"groupRemoteAssignor":{"type":"string"},"protocols":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","pattern":"^\\S+$"},"version":{"type":"number","minimum":0},"topics":{"type":"array","items":{"type":"string"}},"metadata":{"oneOf":[{"type":"string"},{"buffer":true}]}}}},"protocolsMetadata":{"function":true},"partitionAssigner":{"function":true},"partitionAssignerTopicsSelector":{"function":true}},"required":["groupId"],"additionalProperties":true,"dependentSchemas":{"rebalanceTimeout":{"properties":{"rebalanceTimeout":{"type":"number","minimum":0,"gteProperty":"sessionTimeout"}}},"heartbeatInterval":{"properties":{"heartbeatInterval":{"type":"number","minimum":0,"allOf":[{"lteProperty":"sessionTimeout"},{"lteProperty":"rebalanceTimeout"}]}}}}};
 
-function validate27(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+function validate28(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
-const evaluated0 = validate27.evaluated;
+const evaluated0 = validate28.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -680,7 +680,7 @@ vErrors.push(err13);
 errors++;
 }
 if(!((data6 === "classic") || (data6 === "consumer"))){
-const err14 = {instancePath:instancePath+"/groupProtocol",schemaPath:"#/properties/groupProtocol/enum",keyword:"enum",params:{allowedValues: schema38.properties.groupProtocol.enum},message:"must be equal to one of the allowed values"};
+const err14 = {instancePath:instancePath+"/groupProtocol",schemaPath:"#/properties/groupProtocol/enum",keyword:"enum",params:{allowedValues: schema39.properties.groupProtocol.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err14];
 }
@@ -1011,19 +1011,19 @@ vErrors.push(err37);
 }
 errors++;
 }
-validate27.errors = vErrors;
+validate28.errors = vErrors;
 return errors === 0;
 }
-validate27.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+validate28.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
-export const consumeOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate28, () => consumeOptionsSchema);
-const schema39 = {"type":"object","properties":{"topics":{"type":"array","items":{"type":"string","pattern":"^\\S+$"}},"context":true,"mode":{"type":"string","enum":["latest","earliest","committed","manual"]},"fallbackMode":{"type":"string","enum":["latest","earliest","duration","fail"]},"fallbackDuration":{"type":"integer","minimum":0},"maxFetches":{"type":"number","minimum":0,"default":0},"offsets":{"type":"array","items":{"type":"object","properties":{"topic":{"type":"string","pattern":"^\\S+$"},"partition":{"type":"number","minimum":0},"offset":{"bigint":true}},"required":["topic","partition","offset"],"additionalProperties":false}},"onCorruptedMessage":{"function":true},"onDeserializationError":{"function":true},"groupInstanceId":{"type":"string","pattern":"^\\S+$"},"sessionTimeout":{"type":"number","minimum":0},"rebalanceTimeout":{"type":"number","minimum":0},"heartbeatInterval":{"type":"number","minimum":0},"heartbeatStallTimeout":{"type":"number","minimum":0},"groupProtocol":{"type":"string","enum":["classic","consumer"]},"groupRemoteAssignor":{"type":"string"},"protocols":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","pattern":"^\\S+$"},"version":{"type":"number","minimum":0},"topics":{"type":"array","items":{"type":"string"}},"metadata":{"oneOf":[{"type":"string"},{"buffer":true}]}}}},"protocolsMetadata":{"function":true},"partitionAssigner":{"function":true},"partitionAssignerTopicsSelector":{"function":true},"autocommit":{"oneOf":[{"type":"boolean"},{"type":"number","minimum":100}]},"minBytes":{"type":"number","minimum":0},"maxBytes":{"type":"number","minimum":0},"maxBytesPerPartition":{"type":"number","minimum":0},"maxWaitTime":{"type":"number","minimum":0},"fetchErrorBackoff":{"type":"number","minimum":0,"maximum":2147483647},"recoverFetchErrors":{"type":"boolean"},"isolationLevel":{"type":"number","enum":[0,1]},"deserializers":{"type":"object","properties":{"key":{"function":true},"value":{"function":true},"headerKey":{"function":true},"headerValue":{"function":true}},"additionalProperties":false},"highWaterMark":{"type":"number","minimum":1},"beforeDeserialization":{"function":true},"registry":{"type":"object"},"batch":{"oneOf":[{"type":"boolean"},{"type":"integer","minimum":1}]},"commitLinger":{"type":"number","minimum":0,"maximum":2147483647},"keepPositionsOnRebalance":{"type":"boolean"},"waitForPendingCommitsOnRebalance":{"type":"boolean"}},"required":["topics"],"additionalProperties":false};
+export const consumeOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate29, () => consumeOptionsSchema);
+const schema40 = {"type":"object","properties":{"topics":{"type":"array","items":{"type":"string","pattern":"^\\S+$"}},"context":true,"mode":{"type":"string","enum":["latest","earliest","committed","manual"]},"fallbackMode":{"type":"string","enum":["latest","earliest","duration","fail"]},"fallbackDuration":{"type":"integer","minimum":0},"maxFetches":{"type":"number","minimum":0,"default":0},"offsets":{"type":"array","items":{"type":"object","properties":{"topic":{"type":"string","pattern":"^\\S+$"},"partition":{"type":"number","minimum":0},"offset":{"bigint":true}},"required":["topic","partition","offset"],"additionalProperties":false}},"onCorruptedMessage":{"function":true},"onDeserializationError":{"function":true},"groupInstanceId":{"type":"string","pattern":"^\\S+$"},"sessionTimeout":{"type":"number","minimum":0},"rebalanceTimeout":{"type":"number","minimum":0},"heartbeatInterval":{"type":"number","minimum":0},"heartbeatStallTimeout":{"type":"number","minimum":0},"groupProtocol":{"type":"string","enum":["classic","consumer"]},"groupRemoteAssignor":{"type":"string"},"protocols":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","pattern":"^\\S+$"},"version":{"type":"number","minimum":0},"topics":{"type":"array","items":{"type":"string"}},"metadata":{"oneOf":[{"type":"string"},{"buffer":true}]}}}},"protocolsMetadata":{"function":true},"partitionAssigner":{"function":true},"partitionAssignerTopicsSelector":{"function":true},"autocommit":{"oneOf":[{"type":"boolean"},{"type":"number","minimum":100}]},"minBytes":{"type":"number","minimum":0},"maxBytes":{"type":"number","minimum":0},"maxBytesPerPartition":{"type":"number","minimum":0},"maxWaitTime":{"type":"number","minimum":0},"fetchErrorBackoff":{"type":"number","minimum":0,"maximum":2147483647},"recoverFetchErrors":{"type":"boolean"},"isolationLevel":{"type":"number","enum":[0,1]},"deserializers":{"type":"object","properties":{"key":{"function":true},"value":{"function":true},"headerKey":{"function":true},"headerValue":{"function":true}},"additionalProperties":false},"highWaterMark":{"type":"number","minimum":1},"beforeDeserialization":{"function":true},"registry":{"type":"object"},"batch":{"oneOf":[{"type":"boolean"},{"type":"integer","minimum":1}]},"commitLinger":{"type":"number","minimum":0,"maximum":2147483647},"keepPositionsOnRebalance":{"type":"boolean"},"waitForPendingCommitsOnRebalance":{"type":"boolean"}},"required":["topics"],"additionalProperties":false};
 const func1 = Object.prototype.hasOwnProperty;
 
-function validate28(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+function validate29(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
-const evaluated0 = validate28.evaluated;
+const evaluated0 = validate29.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -1042,7 +1042,7 @@ vErrors.push(err0);
 errors++;
 }
 for(const key0 in data){
-if(!(func1.call(schema39.properties, key0))){
+if(!(func1.call(schema40.properties, key0))){
 const err1 = {instancePath,schemaPath:"#/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key0},message:"must NOT have additional properties"};
 if(vErrors === null){
 vErrors = [err1];
@@ -1107,7 +1107,7 @@ vErrors.push(err5);
 errors++;
 }
 if(!((((data2 === "latest") || (data2 === "earliest")) || (data2 === "committed")) || (data2 === "manual"))){
-const err6 = {instancePath:instancePath+"/mode",schemaPath:"#/properties/mode/enum",keyword:"enum",params:{allowedValues: schema39.properties.mode.enum},message:"must be equal to one of the allowed values"};
+const err6 = {instancePath:instancePath+"/mode",schemaPath:"#/properties/mode/enum",keyword:"enum",params:{allowedValues: schema40.properties.mode.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err6];
 }
@@ -1130,7 +1130,7 @@ vErrors.push(err7);
 errors++;
 }
 if(!((((data3 === "latest") || (data3 === "earliest")) || (data3 === "duration")) || (data3 === "fail"))){
-const err8 = {instancePath:instancePath+"/fallbackMode",schemaPath:"#/properties/fallbackMode/enum",keyword:"enum",params:{allowedValues: schema39.properties.fallbackMode.enum},message:"must be equal to one of the allowed values"};
+const err8 = {instancePath:instancePath+"/fallbackMode",schemaPath:"#/properties/fallbackMode/enum",keyword:"enum",params:{allowedValues: schema40.properties.fallbackMode.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err8];
 }
@@ -1487,7 +1487,7 @@ vErrors.push(err36);
 errors++;
 }
 if(!((data18 === "classic") || (data18 === "consumer"))){
-const err37 = {instancePath:instancePath+"/groupProtocol",schemaPath:"#/properties/groupProtocol/enum",keyword:"enum",params:{allowedValues: schema39.properties.groupProtocol.enum},message:"must be equal to one of the allowed values"};
+const err37 = {instancePath:instancePath+"/groupProtocol",schemaPath:"#/properties/groupProtocol/enum",keyword:"enum",params:{allowedValues: schema40.properties.groupProtocol.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err37];
 }
@@ -1956,7 +1956,7 @@ vErrors.push(err69);
 errors++;
 }
 if(!((data37 === 0) || (data37 === 1))){
-const err70 = {instancePath:instancePath+"/isolationLevel",schemaPath:"#/properties/isolationLevel/enum",keyword:"enum",params:{allowedValues: schema39.properties.isolationLevel.enum},message:"must be equal to one of the allowed values"};
+const err70 = {instancePath:instancePath+"/isolationLevel",schemaPath:"#/properties/isolationLevel/enum",keyword:"enum",params:{allowedValues: schema40.properties.isolationLevel.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err70];
 }
@@ -2238,18 +2238,18 @@ vErrors.push(err90);
 }
 errors++;
 }
-validate28.errors = vErrors;
+validate29.errors = vErrors;
 return errors === 0;
 }
-validate28.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+validate29.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
-export const consumerOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate29, () => consumerOptionsSchema);
-const schema40 = {"type":"object","properties":{"groupId":{"type":"string","pattern":"^\\S+$"},"context":true,"streamContext":true,"leaveGroupTimeout":{"type":"number","minimum":0},"groupLostRejoinDelay":{"type":"number","minimum":0,"maximum":2147483647},"checkCrcs":{"type":"boolean"},"asyncDecompression":{"type":"boolean"},"groupInstanceId":{"type":"string","pattern":"^\\S+$"},"sessionTimeout":{"type":"number","minimum":0},"rebalanceTimeout":{"type":"number","minimum":0},"heartbeatInterval":{"type":"number","minimum":0},"heartbeatStallTimeout":{"type":"number","minimum":0},"groupProtocol":{"type":"string","enum":["classic","consumer"]},"groupRemoteAssignor":{"type":"string"},"protocols":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","pattern":"^\\S+$"},"version":{"type":"number","minimum":0},"topics":{"type":"array","items":{"type":"string"}},"metadata":{"oneOf":[{"type":"string"},{"buffer":true}]}}}},"protocolsMetadata":{"function":true},"partitionAssigner":{"function":true},"partitionAssignerTopicsSelector":{"function":true},"autocommit":{"oneOf":[{"type":"boolean"},{"type":"number","minimum":100}]},"minBytes":{"type":"number","minimum":0},"maxBytes":{"type":"number","minimum":0},"maxBytesPerPartition":{"type":"number","minimum":0},"maxWaitTime":{"type":"number","minimum":0},"fetchErrorBackoff":{"type":"number","minimum":0,"maximum":2147483647},"recoverFetchErrors":{"type":"boolean"},"isolationLevel":{"type":"number","enum":[0,1]},"deserializers":{"type":"object","properties":{"key":{"function":true},"value":{"function":true},"headerKey":{"function":true},"headerValue":{"function":true}},"additionalProperties":false},"highWaterMark":{"type":"number","minimum":1},"beforeDeserialization":{"function":true},"registry":{"type":"object"},"commitLinger":{"type":"number","minimum":0,"maximum":2147483647},"keepPositionsOnRebalance":{"type":"boolean"},"waitForPendingCommitsOnRebalance":{"type":"boolean"}},"required":["groupId"],"additionalProperties":true};
+export const consumerOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate30, () => consumerOptionsSchema);
+const schema41 = {"type":"object","properties":{"groupId":{"type":"string","pattern":"^\\S+$"},"context":true,"streamContext":true,"leaveGroupTimeout":{"type":"number","minimum":0},"groupLostRejoinDelay":{"type":"number","minimum":0,"maximum":2147483647},"checkCrcs":{"type":"boolean"},"asyncDecompression":{"type":"boolean"},"groupInstanceId":{"type":"string","pattern":"^\\S+$"},"sessionTimeout":{"type":"number","minimum":0},"rebalanceTimeout":{"type":"number","minimum":0},"heartbeatInterval":{"type":"number","minimum":0},"heartbeatStallTimeout":{"type":"number","minimum":0},"groupProtocol":{"type":"string","enum":["classic","consumer"]},"groupRemoteAssignor":{"type":"string"},"protocols":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","pattern":"^\\S+$"},"version":{"type":"number","minimum":0},"topics":{"type":"array","items":{"type":"string"}},"metadata":{"oneOf":[{"type":"string"},{"buffer":true}]}}}},"protocolsMetadata":{"function":true},"partitionAssigner":{"function":true},"partitionAssignerTopicsSelector":{"function":true},"autocommit":{"oneOf":[{"type":"boolean"},{"type":"number","minimum":100}]},"minBytes":{"type":"number","minimum":0},"maxBytes":{"type":"number","minimum":0},"maxBytesPerPartition":{"type":"number","minimum":0},"maxWaitTime":{"type":"number","minimum":0},"fetchErrorBackoff":{"type":"number","minimum":0,"maximum":2147483647},"recoverFetchErrors":{"type":"boolean"},"isolationLevel":{"type":"number","enum":[0,1]},"deserializers":{"type":"object","properties":{"key":{"function":true},"value":{"function":true},"headerKey":{"function":true},"headerValue":{"function":true}},"additionalProperties":false},"highWaterMark":{"type":"number","minimum":1},"beforeDeserialization":{"function":true},"registry":{"type":"object"},"commitLinger":{"type":"number","minimum":0,"maximum":2147483647},"keepPositionsOnRebalance":{"type":"boolean"},"waitForPendingCommitsOnRebalance":{"type":"boolean"}},"required":["groupId"],"additionalProperties":true};
 
-function validate29(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+function validate30(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
-const evaluated0 = validate29.evaluated;
+const evaluated0 = validate30.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -2514,7 +2514,7 @@ vErrors.push(err20);
 errors++;
 }
 if(!((data10 === "classic") || (data10 === "consumer"))){
-const err21 = {instancePath:instancePath+"/groupProtocol",schemaPath:"#/properties/groupProtocol/enum",keyword:"enum",params:{allowedValues: schema40.properties.groupProtocol.enum},message:"must be equal to one of the allowed values"};
+const err21 = {instancePath:instancePath+"/groupProtocol",schemaPath:"#/properties/groupProtocol/enum",keyword:"enum",params:{allowedValues: schema41.properties.groupProtocol.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err21];
 }
@@ -2983,7 +2983,7 @@ vErrors.push(err53);
 errors++;
 }
 if(!((data29 === 0) || (data29 === 1))){
-const err54 = {instancePath:instancePath+"/isolationLevel",schemaPath:"#/properties/isolationLevel/enum",keyword:"enum",params:{allowedValues: schema40.properties.isolationLevel.enum},message:"must be equal to one of the allowed values"};
+const err54 = {instancePath:instancePath+"/isolationLevel",schemaPath:"#/properties/isolationLevel/enum",keyword:"enum",params:{allowedValues: schema41.properties.isolationLevel.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err54];
 }
@@ -3188,18 +3188,18 @@ vErrors.push(err70);
 }
 errors++;
 }
-validate29.errors = vErrors;
+validate30.errors = vErrors;
 return errors === 0;
 }
-validate29.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+validate30.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
-export const fetchOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate30, () => fetchOptionsSchema);
-const schema41 = {"type":"object","properties":{"node":{"type":"number","minimum":0},"topics":{"type":"array","items":{"type":"object","properties":{"topicId":{"type":"string"},"partitions":{"type":"array","items":{"type":"object","properties":{"partition":{"type":"integer"},"currentLeaderEpoch":{"type":"integer"},"fetchOffset":{"bigint":true},"lastFetchedEpoch":{"type":"integer"},"partitionMaxBytes":{"type":"integer"}},"required":["partition","currentLeaderEpoch","fetchOffset","lastFetchedEpoch","partitionMaxBytes"]}}},"required":["topicId","partitions"]}},"connectionPool":{"type":"object"},"rawRecords":{"type":"boolean"},"groupInstanceId":{"type":"string","pattern":"^\\S+$"},"sessionTimeout":{"type":"number","minimum":0},"rebalanceTimeout":{"type":"number","minimum":0},"heartbeatInterval":{"type":"number","minimum":0},"heartbeatStallTimeout":{"type":"number","minimum":0},"groupProtocol":{"type":"string","enum":["classic","consumer"]},"groupRemoteAssignor":{"type":"string"},"protocols":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","pattern":"^\\S+$"},"version":{"type":"number","minimum":0},"topics":{"type":"array","items":{"type":"string"}},"metadata":{"oneOf":[{"type":"string"},{"buffer":true}]}}}},"protocolsMetadata":{"function":true},"partitionAssigner":{"function":true},"partitionAssignerTopicsSelector":{"function":true},"autocommit":{"oneOf":[{"type":"boolean"},{"type":"number","minimum":100}]},"minBytes":{"type":"number","minimum":0},"maxBytes":{"type":"number","minimum":0},"maxBytesPerPartition":{"type":"number","minimum":0},"maxWaitTime":{"type":"number","minimum":0},"fetchErrorBackoff":{"type":"number","minimum":0,"maximum":2147483647},"recoverFetchErrors":{"type":"boolean"},"isolationLevel":{"type":"number","enum":[0,1]},"deserializers":{"type":"object","properties":{"key":{"function":true},"value":{"function":true},"headerKey":{"function":true},"headerValue":{"function":true}},"additionalProperties":false},"highWaterMark":{"type":"number","minimum":1},"beforeDeserialization":{"function":true},"registry":{"type":"object"}},"required":["node","topics"],"additionalProperties":false};
+export const fetchOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate31, () => fetchOptionsSchema);
+const schema42 = {"type":"object","properties":{"node":{"type":"number","minimum":0},"topics":{"type":"array","items":{"type":"object","properties":{"topicId":{"type":"string"},"partitions":{"type":"array","items":{"type":"object","properties":{"partition":{"type":"integer"},"currentLeaderEpoch":{"type":"integer"},"fetchOffset":{"bigint":true},"lastFetchedEpoch":{"type":"integer"},"partitionMaxBytes":{"type":"integer"}},"required":["partition","currentLeaderEpoch","fetchOffset","lastFetchedEpoch","partitionMaxBytes"]}}},"required":["topicId","partitions"]}},"connectionPool":{"type":"object"},"rawRecords":{"type":"boolean"},"groupInstanceId":{"type":"string","pattern":"^\\S+$"},"sessionTimeout":{"type":"number","minimum":0},"rebalanceTimeout":{"type":"number","minimum":0},"heartbeatInterval":{"type":"number","minimum":0},"heartbeatStallTimeout":{"type":"number","minimum":0},"groupProtocol":{"type":"string","enum":["classic","consumer"]},"groupRemoteAssignor":{"type":"string"},"protocols":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","pattern":"^\\S+$"},"version":{"type":"number","minimum":0},"topics":{"type":"array","items":{"type":"string"}},"metadata":{"oneOf":[{"type":"string"},{"buffer":true}]}}}},"protocolsMetadata":{"function":true},"partitionAssigner":{"function":true},"partitionAssignerTopicsSelector":{"function":true},"autocommit":{"oneOf":[{"type":"boolean"},{"type":"number","minimum":100}]},"minBytes":{"type":"number","minimum":0},"maxBytes":{"type":"number","minimum":0},"maxBytesPerPartition":{"type":"number","minimum":0},"maxWaitTime":{"type":"number","minimum":0},"fetchErrorBackoff":{"type":"number","minimum":0,"maximum":2147483647},"recoverFetchErrors":{"type":"boolean"},"isolationLevel":{"type":"number","enum":[0,1]},"deserializers":{"type":"object","properties":{"key":{"function":true},"value":{"function":true},"headerKey":{"function":true},"headerValue":{"function":true}},"additionalProperties":false},"highWaterMark":{"type":"number","minimum":1},"beforeDeserialization":{"function":true},"registry":{"type":"object"}},"required":["node","topics"],"additionalProperties":false};
 
-function validate30(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+function validate31(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
-const evaluated0 = validate30.evaluated;
+const evaluated0 = validate31.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -3228,7 +3228,7 @@ vErrors.push(err1);
 errors++;
 }
 for(const key0 in data){
-if(!(func1.call(schema41.properties, key0))){
+if(!(func1.call(schema42.properties, key0))){
 const err2 = {instancePath,schemaPath:"#/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key0},message:"must NOT have additional properties"};
 if(vErrors === null){
 vErrors = [err2];
@@ -3635,7 +3635,7 @@ vErrors.push(err34);
 errors++;
 }
 if(!((data18 === "classic") || (data18 === "consumer"))){
-const err35 = {instancePath:instancePath+"/groupProtocol",schemaPath:"#/properties/groupProtocol/enum",keyword:"enum",params:{allowedValues: schema41.properties.groupProtocol.enum},message:"must be equal to one of the allowed values"};
+const err35 = {instancePath:instancePath+"/groupProtocol",schemaPath:"#/properties/groupProtocol/enum",keyword:"enum",params:{allowedValues: schema42.properties.groupProtocol.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err35];
 }
@@ -4104,7 +4104,7 @@ vErrors.push(err67);
 errors++;
 }
 if(!((data37 === 0) || (data37 === 1))){
-const err68 = {instancePath:instancePath+"/isolationLevel",schemaPath:"#/properties/isolationLevel/enum",keyword:"enum",params:{allowedValues: schema41.properties.isolationLevel.enum},message:"must be equal to one of the allowed values"};
+const err68 = {instancePath:instancePath+"/isolationLevel",schemaPath:"#/properties/isolationLevel/enum",keyword:"enum",params:{allowedValues: schema42.properties.isolationLevel.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err68];
 }
@@ -4250,18 +4250,18 @@ vErrors.push(err79);
 }
 errors++;
 }
-validate30.errors = vErrors;
+validate31.errors = vErrors;
 return errors === 0;
 }
-validate30.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+validate31.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
-export const commitOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate31, () => commitOptionsSchema);
-const schema42 = {"type":"object","properties":{"offsets":{"type":"array","items":{"type":"object","properties":{"topic":{"type":"string","pattern":"^\\S+$"},"partition":{"type":"number","minimum":0},"offset":{"bigint":true},"leaderEpoch":{"type":"integer"}},"required":["topic","partition","offset","leaderEpoch"],"additionalProperties":false}}},"required":["offsets"],"additionalProperties":false};
+export const commitOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate32, () => commitOptionsSchema);
+const schema43 = {"type":"object","properties":{"offsets":{"type":"array","items":{"type":"object","properties":{"topic":{"type":"string","pattern":"^\\S+$"},"partition":{"type":"number","minimum":0},"offset":{"bigint":true},"leaderEpoch":{"type":"integer"}},"required":["topic","partition","offset","leaderEpoch"],"additionalProperties":false}}},"required":["offsets"],"additionalProperties":false};
 
-function validate31(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+function validate32(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
-const evaluated0 = validate31.evaluated;
+const evaluated0 = validate32.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -4460,18 +4460,18 @@ vErrors.push(err15);
 }
 errors++;
 }
-validate31.errors = vErrors;
+validate32.errors = vErrors;
 return errors === 0;
 }
-validate31.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+validate32.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
-export const listCommitsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate32, () => listCommitsOptionsSchema);
-const schema43 = {"type":"object","properties":{"topics":{"type":"array","items":{"type":"object","properties":{"topic":{"type":"string","pattern":"^\\S+$"},"partitions":{"type":"array","items":{"type":"number","minimum":0}}},"required":["topic","partitions"],"additionalProperties":false}}},"required":["topics"],"additionalProperties":false};
+export const listCommitsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate33, () => listCommitsOptionsSchema);
+const schema44 = {"type":"object","properties":{"topics":{"type":"array","items":{"type":"object","properties":{"topic":{"type":"string","pattern":"^\\S+$"},"partitions":{"type":"array","items":{"type":"number","minimum":0}}},"required":["topic","partitions"],"additionalProperties":false}}},"required":["topics"],"additionalProperties":false};
 
-function validate32(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+function validate33(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
-const evaluated0 = validate32.evaluated;
+const evaluated0 = validate33.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -4641,18 +4641,18 @@ vErrors.push(err12);
 }
 errors++;
 }
-validate32.errors = vErrors;
+validate33.errors = vErrors;
 return errors === 0;
 }
-validate32.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+validate33.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
-export const listOffsetsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate33, () => listOffsetsOptionsSchema);
-const schema44 = {"type":"object","properties":{"topics":{"type":"array","items":{"type":"string","pattern":"^\\S+$"}},"partitions":{"type":"object","additionalProperties":{"type":"array","items":{"type":"number","minimum":0}}},"isolationLevel":{"type":"number","enum":[0,1]},"timestamp":{"bigint":true}},"required":["topics"],"additionalProperties":false};
+export const listOffsetsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate34, () => listOffsetsOptionsSchema);
+const schema45 = {"type":"object","properties":{"topics":{"type":"array","items":{"type":"string","pattern":"^\\S+$"}},"partitions":{"type":"object","additionalProperties":{"type":"array","items":{"type":"number","minimum":0}}},"isolationLevel":{"type":"number","enum":[0,1]},"timestamp":{"bigint":true}},"required":["topics"],"additionalProperties":false};
 
-function validate33(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+function validate34(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
-const evaluated0 = validate33.evaluated;
+const evaluated0 = validate34.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -4792,7 +4792,7 @@ vErrors.push(err9);
 errors++;
 }
 if(!((data5 === 0) || (data5 === 1))){
-const err10 = {instancePath:instancePath+"/isolationLevel",schemaPath:"#/properties/isolationLevel/enum",keyword:"enum",params:{allowedValues: schema44.properties.isolationLevel.enum},message:"must be equal to one of the allowed values"};
+const err10 = {instancePath:instancePath+"/isolationLevel",schemaPath:"#/properties/isolationLevel/enum",keyword:"enum",params:{allowedValues: schema45.properties.isolationLevel.enum},message:"must be equal to one of the allowed values"};
 if(vErrors === null){
 vErrors = [err10];
 }
@@ -4825,18 +4825,18 @@ vErrors.push(err12);
 }
 errors++;
 }
-validate33.errors = vErrors;
+validate34.errors = vErrors;
 return errors === 0;
 }
-validate33.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+validate34.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
-export const getLagOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate34, () => getLagOptionsSchema);
-const schema45 = {"type":"object","properties":{"topics":{"type":"array","items":{"type":"string","pattern":"^\\S+$"}},"partitions":{"type":"object","additionalProperties":{"type":"array","items":{"type":"number","minimum":0}}}},"required":["topics"],"additionalProperties":false};
+export const getLagOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate35, () => getLagOptionsSchema);
+const schema46 = {"type":"object","properties":{"topics":{"type":"array","items":{"type":"string","pattern":"^\\S+$"}},"partitions":{"type":"object","additionalProperties":{"type":"array","items":{"type":"number","minimum":0}}}},"required":["topics"],"additionalProperties":false};
 
-function validate34(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+function validate35(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
-const evaluated0 = validate34.evaluated;
+const evaluated0 = validate35.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -4974,7 +4974,7 @@ vErrors.push(err9);
 }
 errors++;
 }
-validate34.errors = vErrors;
+validate35.errors = vErrors;
 return errors === 0;
 }
-validate34.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+validate35.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};

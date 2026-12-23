@@ -8,13 +8,13 @@ The version ranges below are implemented message codec versions, not supported b
 | ------------------ | --- | ------- |
 | Metadata           | 3   | 0-12    |
 | ApiVersions        | 18  | 0-4     |
-| Produce            | 0   | 3-11    |
+| Produce            | 0   | 3-12    |
 | FindCoordinator    | 10  | 0-6     |
 | InitProducerId     | 22  | 0-5     |
 | AddPartitionsToTxn | 24  | 0-5     |
 | AddOffsetsToTxn    | 25  | 0-4     |
-| EndTxn             | 26  | 0-4     |
-| TxnOffsetCommit    | 28  | 0-4     |
+| EndTxn             | 26  | 0-5     |
+| TxnOffsetCommit    | 28  | 0-5     |
 
 > Produce v0-v2 use the legacy MessageSet format. This client supports Record Batches, which were introduced by Produce v3, so v3 is the minimum supported Produce version.
 

@@ -61,6 +61,7 @@ export const kConnections = Symbol('plt.kafka.base.connections')
 export const kCreateConnectionPool = Symbol('plt.kafka.base.createConnectionPool')
 export const kClosed = Symbol('plt.kafka.base.closed')
 export const kListApis = Symbol('plt.kafka.base.listApis')
+export const kFeatures = Symbol('plt.kafka.base.features')
 export const kMetadata = Symbol('plt.kafka.base.metadata')
 export const kAcceptMetadataResponse = Symbol('plt.kafka.base.acceptMetadataResponse')
 export const kCheckNotClosed = Symbol('plt.kafka.base.checkNotClosed')
@@ -88,6 +89,27 @@ export interface NodeEndpoint extends BrokerWithRack {
 }
 
 let currentInstance = 0
+
+// The levels of the features which all the brokers have agreed on. Only ApiVersions v3 or later reports them.
+function finalizedFeatures (
+  response: ApiVersionsResponse & {
+    finalizedFeaturesEpoch?: bigint
+    finalizedFeatures?: { name: string; maxVersionLevel: number }[]
+  }
+): Map<string, number> {
+  const features = new Map<string, number>()
+
+  // The list is only valid when its epoch is known
+  if ((response.finalizedFeaturesEpoch ?? -1n) < 0n) {
+    return features
+  }
+
+  for (const feature of response.finalizedFeatures ?? []) {
+    features.set(feature.name, feature.maxVersionLevel)
+  }
+
+  return features
+}
 
 interface KnownBroker extends BrokerWithRack {
   lastSeen: number
@@ -127,6 +149,7 @@ export class Base<
   [kContext]: unknown;
   [kBootstrapBrokers]: Broker[];
   [kApis]: ApiVersionsResponseApi[];
+  [kFeatures]: Map<string, number> | undefined;
   [kOptions]: OptionsType;
   [kConnections]: ConnectionPool;
   [kClosed]: boolean;
@@ -412,6 +435,7 @@ export class Base<
               return
             }
 
+            this[kFeatures] = finalizedFeatures(metadata!)
             deduplicateCallback(null, metadata!.apiKeys)
           },
           0
@@ -627,7 +651,8 @@ export class Base<
 
   [kGetApi]<RequestArguments extends Array<unknown>, ResponseType> (
     name: string,
-    callback: Callback<API<RequestArguments, ResponseType>>
+    callback: Callback<API<RequestArguments, ResponseType>>,
+    maxVersion?: number
   ) {
     const id = protocolAPIsByName[name]
     const supported = supportedApis[id]
@@ -646,7 +671,7 @@ export class Base<
         }
 
         this[kApis] = apis!
-        this[kGetApi](name, callback)
+        this[kGetApi](name, callback, maxVersion)
       })
 
       return
@@ -659,6 +684,12 @@ export class Base<
     }
 
     let candidateVersion = Math.min(broker.maxVersion, supported.maxVersion)
+
+    // Some requests must not use the newest versions, as those of a transaction of the first version of the protocol
+    if (typeof maxVersion === 'number') {
+      candidateVersion = Math.min(candidateVersion, maxVersion)
+    }
+
     let overriden = false
 
     const context: ApiVersionContext = {

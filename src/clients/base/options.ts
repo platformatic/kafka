@@ -104,6 +104,15 @@ export const metadataOptionsSchema = {
   additionalProperties: false
 }
 
+export const listTopicOptionsSchema = {
+  type: 'object',
+  properties: {
+    includeInternals: { type: 'boolean', default: false },
+    patterns: { type: 'array', items: { oneOf: [idProperty, { regexp: true }] } }
+  },
+  additionalProperties: false
+}
+
 export const defaultPort = 9092
 export const defaultBaseOptions: Partial<BaseOptions> = {
   connectTimeout: 5000,

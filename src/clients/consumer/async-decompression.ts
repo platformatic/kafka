@@ -6,20 +6,24 @@ import { type CompressionAlgorithmSpecification, compressionsAlgorithmsByBitmask
 import { IS_COMPRESSED, readRawRecordsBatch } from '../../protocol/records.ts'
 
 /*
-  Below this compressed size a batch is decompressed on the main thread: there the trip to the thread pool costs
-  more CPU than it saves.
+  The default of the asyncDecompression option. Below this compressed size a batch is decompressed on the main thread:
+  there the trip to the thread pool costs more CPU than it saves.
 */
-export const ASYNC_DECOMPRESSION_THRESHOLD = 16 * 1024
+export const defaultAsyncDecompressionThreshold = 16 * 1024
 
 /*
   Decodes the batches of a Fetch response read with rawRecords.
 
-  A compressed batch of at least ASYNC_DECOMPRESSION_THRESHOLD bytes is decompressed on the libuv thread pool when its
-  algorithm supports it, so the batches of a response are decompressed in parallel. Every other batch is decoded at
+  A compressed batch of at least threshold bytes is decompressed on the libuv thread pool when its algorithm
+  supports it, so the batches of a response are decompressed in parallel. Every other batch is decoded at
   once, as when the response is parsed. The callback runs once every batch is decoded, synchronously when none had to
   wait, so the response is delivered whole and the batches keep their order.
 */
-export function readRawRecords (response: FetchResponse, callback: (error: Error | null) => void): void {
+export function readRawRecords (
+  response: FetchResponse,
+  threshold: number,
+  callback: (error: Error | null) => void
+): void {
   let pending = 1
   let failed = false
 
@@ -43,8 +47,13 @@ export function readRawRecords (response: FetchResponse, callback: (error: Error
     for (const topic of response.responses) {
       for (const partition of topic.partitions) {
         for (const batch of partition.records ?? []) {
-          // A response read with rawRecords has them in every batch
-          const raw = batch.rawRecords!
+          const raw = batch.rawRecords
+
+          // The batch was decoded while the response was parsed
+          if (!raw) {
+            continue
+          }
+
           const compression = batch.attributes & IS_COMPRESSED
 
           if (compression === 0) {
@@ -58,7 +67,7 @@ export function readRawRecords (response: FetchResponse, callback: (error: Error
             throw new UnsupportedCompressionError(`Unsupported compression algorithm with bitmask ${compression}`)
           }
 
-          if (!algorithm.decompress || raw.length < ASYNC_DECOMPRESSION_THRESHOLD) {
+          if (!algorithm.decompress || raw.length < threshold) {
             readRawRecordsBatch(batch, algorithm.decompressSync(raw))
             continue
           }
@@ -94,7 +103,10 @@ export function readRawRecords (response: FetchResponse, callback: (error: Error
   Wraps the Fetch API so that the response is read raw and then decoded by readRawRecords. A failure to decode is
   reported like a failure to parse the response.
 */
-export function withAsyncDecompression (api: API<FetchRequest, FetchResponse>): API<FetchRequest, FetchResponse> {
+export function withAsyncDecompression (
+  api: API<FetchRequest, FetchResponse>,
+  threshold: number
+): API<FetchRequest, FetchResponse> {
   const raw = api.bind({ rawRecords: true })
 
   function fetchWithAsyncDecompression (connection: Connection, ...args: unknown[]): void {
@@ -109,7 +121,7 @@ export function withAsyncDecompression (api: API<FetchRequest, FetchResponse>): 
         return
       }
 
-      readRawRecords(response, decodeError => {
+      readRawRecords(response, threshold, decodeError => {
         if (decodeError) {
           callback(decodeError, undefined as unknown as FetchResponse)
         } else {

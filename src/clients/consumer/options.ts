@@ -120,7 +120,7 @@ export const consumerOptionsSchema = {
     leaveGroupTimeout: { type: 'number', minimum: 0 },
     groupLostRejoinDelay: { type: 'number', minimum: 0, maximum: 2_147_483_647 },
     checkCrcs: { type: 'boolean' },
-    asyncDecompression: { type: 'boolean' },
+    asyncDecompression: { oneOf: [{ type: 'boolean' }, { type: 'integer', minimum: 0 }] },
     ...groupOptionsProperties,
     ...consumeOptionsProperties,
     commitLinger: { type: 'number', minimum: 0, maximum: 2147483647 },

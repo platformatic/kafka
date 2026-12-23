@@ -1,11 +1,10 @@
-import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert'
+import { deepStrictEqual, ok, rejects, strictEqual, throws } from 'node:assert'
 import { randomBytes } from 'node:crypto'
 import test, { type TestContext } from 'node:test'
 import type { FetchResponse } from '../../../src/apis/consumer/fetch-v17.ts'
-import { kApis, kConnections, kMetadata } from '../../../src/clients/base/base.ts'
-import { ASYNC_DECOMPRESSION_THRESHOLD } from '../../../src/clients/consumer/async-decompression.ts'
+import { kApis, kConnections } from '../../../src/clients/base/base.ts'
+import { defaultAsyncDecompressionThreshold } from '../../../src/clients/consumer/async-decompression.ts'
 import {
-  type Broker,
   type Callback,
   type ClusterMetadata,
   type CompressionAlgorithmValue,
@@ -15,16 +14,23 @@ import {
   createRecordsBatch,
   FetchIsolationLevels,
   IS_TRANSACTIONAL,
-  type MetadataOptions,
   MessagesStreamModes,
   ProduceAcks,
   Reader,
   type ResponseParser,
   stringDeserializers,
   stringSerializers,
+  UserError,
   Writer
 } from '../../../src/index.ts'
-import { createConsumer, createProducer, createTopic } from '../../helpers.ts'
+import {
+  createConsumer,
+  createProducer,
+  createTopic,
+  kafkaBootstrapServers,
+  mockConnectionPoolGet,
+  mockMetadata
+} from '../../helpers.ts'
 
 const topicId = '12345678-1234-1234-1234-123456789abc'
 
@@ -48,8 +54,20 @@ function compressedSize (batch: Writer): number {
   return batch.buffer.length - 61
 }
 
-// A consumer whose Fetch responses are the given batches, sent when an element of pending is called
-function createFetchFixture (t: TestContext, batches: Writer[], asyncDecompression: boolean, aborted: boolean = false) {
+/*
+  A consumer whose Fetch responses are the given batches, sent when an element of pending is called.
+
+  The connection is faked here rather than with mockConnectionAPI: the response must go through the Fetch parser with
+  the context of the request, which says whether to read it raw, while mockConnectionAPI returns a parsed response and
+  does not forward the context.
+*/
+function createFetchFixture (
+  t: TestContext,
+  batches: Writer[],
+  asyncDecompression: boolean | number,
+  aborted: boolean = false,
+  ignoreContext: boolean = false
+) {
   const consumer = new Consumer({
     clientId: 'async-decompression',
     groupId: 'group',
@@ -113,7 +131,7 @@ function createFetchFixture (t: TestContext, batches: Writer[], asyncDecompressi
         let response: FetchResponse
 
         try {
-          response = parser(1, 1, 17, reader, context) as FetchResponse
+          response = parser(1, 1, 17, reader, ignoreContext ? undefined : context) as FetchResponse
         } catch (error) {
           callback(error as Error)
           return
@@ -125,10 +143,14 @@ function createFetchFixture (t: TestContext, batches: Writer[], asyncDecompressi
   } as unknown as Connection
 
   consumer[kApis] = [{ apiKey: 1, name: 'Fetch', minVersion: 17, maxVersion: 17 }]
-  t.mock.method(consumer, kMetadata, (_options: MetadataOptions, callback: Callback<ClusterMetadata>) =>
-    callback(null, metadata))
-  t.mock.method(consumer[kConnections], 'get', (_broker: Broker, callback: Callback<Connection>) =>
-    callback(null, connection))
+  mockMetadata(consumer, () => true, null, null, (_original, _options, callback: Callback<ClusterMetadata>) => {
+    callback(null, metadata)
+    return true
+  })
+  mockConnectionPoolGet(consumer[kConnections], () => true, null, null, (_original, _broker, callback: Callback<Connection>) => {
+    callback(null, connection)
+    return true
+  })
 
   const options = {
     node: 1,
@@ -143,14 +165,19 @@ function createFetchFixture (t: TestContext, batches: Writer[], asyncDecompressi
   return { consumer, pending, options }
 }
 
+function recordsOf (response: FetchResponse) {
+  return response.responses[0].partitions[0].records!.map(batch => batch.records)
+}
+
 async function fetchOnce (
   t: TestContext,
   batches: Writer[],
-  asyncDecompression: boolean,
+  asyncDecompression: boolean | number,
   options: Record<string, unknown> = {},
-  aborted: boolean = false
+  aborted: boolean = false,
+  ignoreContext: boolean = false
 ): Promise<FetchResponse> {
-  const fixture = createFetchFixture(t, batches, asyncDecompression, aborted)
+  const fixture = createFetchFixture(t, batches, asyncDecompression, aborted, ignoreContext)
   const result = fixture.consumer.fetch({ ...fixture.options, ...options })
   fixture.pending[0]()
   return result
@@ -165,9 +192,9 @@ test('asyncDecompression decodes the batches of a response as the synchronous pa
     createBatch(createValues(100, 'lz4'), 'lz4'),
     createBatch(createValues(100, 'snappy'), 'snappy')
   ]
-  ok(compressedSize(batches[0]) >= ASYNC_DECOMPRESSION_THRESHOLD)
-  ok(compressedSize(batches[1]) >= ASYNC_DECOMPRESSION_THRESHOLD)
-  ok(compressedSize(batches[2]) < ASYNC_DECOMPRESSION_THRESHOLD)
+  ok(compressedSize(batches[0]) >= defaultAsyncDecompressionThreshold)
+  ok(compressedSize(batches[1]) >= defaultAsyncDecompressionThreshold)
+  ok(compressedSize(batches[2]) < defaultAsyncDecompressionThreshold)
 
   const expected = await fetchOnce(t, batches, false)
 
@@ -221,7 +248,7 @@ test('asyncDecompression leaves the raw fetches raw', async t => {
 
 test('asyncDecompression fails the fetch with a batch which cannot be decompressed', async t => {
   const batch = createBatch(createValues(100), 'gzip')
-  ok(compressedSize(batch) >= ASYNC_DECOMPRESSION_THRESHOLD)
+  ok(compressedSize(batch) >= defaultAsyncDecompressionThreshold)
   // The gzip trailer holds the CRC of the content, which no longer matches
   batch.buffer.fill(0, 61 + 1000, 61 + 1100)
 
@@ -265,6 +292,61 @@ test('asyncDecompression reports a failure once, while other batches are still d
   strictEqual(errors.length, 1)
   strictEqual((errors[0] as Error & { code?: string }).code, 'PLT_KFK_UNSUPPORTED_COMPRESSION')
   deepStrictEqual(responses, [])
+})
+
+test('asyncDecompression accepts the threshold in bytes', async t => {
+  const small = createBatch(createValues(2), 'gzip')
+  const large = createBatch(createValues(100), 'zstd')
+  ok(compressedSize(small) < defaultAsyncDecompressionThreshold)
+  const expected = await fetchOnce(t, [small, large], false)
+
+  // With 0 every gzip and zstd batch leaves the main thread
+  let gzip = t.mock.method(compressionsAlgorithms.gzip, 'decompress')
+  let zstd = t.mock.method(compressionsAlgorithms.zstd, 'decompress')
+  let actual = await fetchOnce(t, [small, large], 0)
+  strictEqual(gzip.mock.callCount(), 1)
+  strictEqual(zstd.mock.callCount(), 1)
+  deepStrictEqual(recordsOf(actual), recordsOf(expected))
+  gzip.mock.restore()
+  zstd.mock.restore()
+
+  // Above the size of both batches nothing leaves the main thread
+  gzip = t.mock.method(compressionsAlgorithms.gzip, 'decompress')
+  zstd = t.mock.method(compressionsAlgorithms.zstd, 'decompress')
+  actual = await fetchOnce(t, [small, large], 1024 * 1024)
+  strictEqual(gzip.mock.callCount(), 0)
+  strictEqual(zstd.mock.callCount(), 0)
+  deepStrictEqual(recordsOf(actual), recordsOf(expected))
+})
+
+test('asyncDecompression must be a boolean or a non-negative integer', () => {
+  for (const asyncDecompression of [-1, 1.5, NaN, 'true', null]) {
+    throws(
+      () =>
+        new Consumer({
+          clientId: 'async-decompression',
+          bootstrapBrokers: kafkaBootstrapServers,
+          groupId: 'group',
+          // @ts-expect-error - Intentionally passing an invalid option.
+          asyncDecompression,
+          strict: true
+        }),
+      (error: Error) =>
+        error instanceof UserError && error.code === UserError.code && error.message.includes('asyncDecompression')
+    )
+  }
+})
+
+test('asyncDecompression keeps the batches which were decoded while the response was parsed', async t => {
+  const values = createValues(100)
+  const response = await fetchOnce(t, [createBatch(values, 'zstd')], true, {}, false, true)
+  const batch = response.responses[0].partitions[0].records![0]
+
+  deepStrictEqual(
+    batch.records.map(record => record.value!.toString()),
+    values
+  )
+  strictEqual('rawRecords' in batch, false)
 })
 
 test('asyncDecompression decodes the batches before the aborted ones are removed', async t => {

@@ -107,7 +107,7 @@ Options:
 | leaveGroupTimeout               | `number`                                                     | Unset                     | Maximum time in milliseconds to wait for a leave request during [`close()`](#closeforce-callback). `0` skips the request, including the temporary leave heartbeat for static members. Defaults to `requestTimeout`. |
 | groupLostRejoinDelay            | `number`                                                     | `0`                       | Time in milliseconds after `consumer:group:lost` before the consumer joins the group again, then between further tries until one succeeds. `0` does not join again. Classic group protocol only. See [Events](#events). |
 | checkCrcs                       | `boolean`                                                    | `false`                   | Verifies the CRC of each fetched record batch. See [Verifying fetched records](#verifying-fetched-records). |
-| asyncDecompression              | `boolean`                                                    | `false`                   | Decompresses large gzip and zstd record batches on the libuv thread pool instead of the main thread. See [Decompressing off the main thread](#decompressing-off-the-main-thread). |
+| asyncDecompression              | `boolean \| number`                                          | `false`                   | Decompresses large gzip and zstd record batches on the libuv thread pool instead of the main thread. `true` applies it to batches of at least 16 KB compressed, a number sets that size in bytes. See [Decompressing off the main thread](#decompressing-off-the-main-thread). |
 
 It also supports all the constructor options of `Base`.
 
@@ -467,7 +467,8 @@ Nothing else runs in the meantime, so a large compressed response delays timers,
 messages already delivered.
 
 With `asyncDecompression: true`, gzip and zstd batches of at least 16 KB compressed are decompressed on the libuv
-thread pool, in parallel, and the response is delivered once all of them are done. Smaller batches, uncompressed
+thread pool, in parallel, and the response is delivered once all of them are done. A number instead of `true` sets
+that size in bytes: below it, the trip to the thread pool costs more CPU than it saves. Smaller batches, uncompressed
 batches and the other algorithms are decoded on the main thread as before. Messages are delivered in the same order.
 
 This needs spare CPU cores, so the option is off by default. With one CPU, or a container whose CPU quota is one core

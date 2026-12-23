@@ -46,9 +46,10 @@ import {
   type BrokerWithRack,
   type ClusterMetadata,
   type ClusterTopicMetadata,
+  type ListTopicsOptions,
   type MetadataOptions
 } from './types.ts'
-import { baseOptionsValidator, metadataOptionsValidator } from './validators.ts'
+import { baseOptionsValidator, listTopicsOptionsValidator, metadataOptionsValidator } from './validators.ts'
 
 export const kClientId = Symbol('plt.kafka.base.clientId')
 export const kBootstrapBrokers = Symbol('plt.kafka.base.bootstrapBrokers')
@@ -61,7 +62,6 @@ export const kConnections = Symbol('plt.kafka.base.connections')
 export const kCreateConnectionPool = Symbol('plt.kafka.base.createConnectionPool')
 export const kClosed = Symbol('plt.kafka.base.closed')
 export const kListApis = Symbol('plt.kafka.base.listApis')
-export const kListTopics = Symbol('plt.kafka.base.listTopics')
 export const kMetadata = Symbol('plt.kafka.base.metadata')
 export const kAcceptMetadataResponse = Symbol('plt.kafka.base.acceptMetadataResponse')
 export const kCheckNotClosed = Symbol('plt.kafka.base.checkNotClosed')
@@ -272,6 +272,39 @@ export class Base<
     return callback[kCallbackPromise]
   }
 
+  listTopics (options: ListTopicsOptions, callback: Callback<string[]>): void
+  listTopics (options?: ListTopicsOptions): Promise<string[]>
+  listTopics (options?: ListTopicsOptions, callback?: CallbackWithPromise<string[]>): void | Promise<string[]> {
+    if (!callback) {
+      callback = createPromisifiedCallback<string[]>()
+    }
+
+    if (this[kCheckNotClosed](callback)) {
+      return callback[kCallbackPromise]
+    }
+
+    if (!options) {
+      options = {}
+    }
+
+    const validationError = this[kValidateOptions](options, listTopicsOptionsValidator, '/options', false)
+    if (validationError) {
+      callback(validationError)
+      return callback[kCallbackPromise]
+    }
+
+    baseMetadataChannel.traceCallback(
+      this.#listTopics,
+      1,
+      createDiagnosticContext({ client: this, operation: 'listTopics', options }),
+      this,
+      options,
+      callback
+    )
+
+    return callback[kCallbackPromise]
+  }
+
   connectToBrokers (nodeIds: number[] | null, callback: CallbackWithPromise<Map<number, Connection>>): void
   connectToBrokers (nodeIds?: number[] | null): Promise<Map<number, Connection>>
   connectToBrokers (
@@ -422,9 +455,13 @@ export class Base<
     )
   }
 
-  [kListTopics] (includeInternals: boolean, callback: CallbackWithPromise<string[]>): void {
-    this[kPerformDeduplicated](
-      'metadata',
+  #listTopics (options: ListTopicsOptions, callback: CallbackWithPromise<string[]>): void {
+    const includeInternals = options.includeInternals ?? false
+    const patterns = options.patterns
+
+    this[kPerformDeduplicated]<string[]>(
+      // Calls with a different includeInternals must not share the response
+      `listTopics-${includeInternals}`,
       deduplicateCallback => {
         this[kPerformWithRetry]<MetadataResponse>(
           'metadata',
@@ -482,7 +519,20 @@ export class Base<
           0
         )
       },
-      callback
+      (error, topics) => {
+        if (error || !patterns) {
+          callback(error, topics)
+          return
+        }
+
+        // search() ignores lastIndex, which test() would advance for a global or sticky expression
+        callback(
+          null,
+          topics!.filter(name =>
+            patterns.some(pattern => (typeof pattern === 'string' ? pattern === name : name.search(pattern) !== -1))
+          )
+        )
+      }
     )
   }
 

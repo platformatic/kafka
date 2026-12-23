@@ -125,7 +125,6 @@ import {
   kGetApi,
   kGetBootstrapConnection,
   kGetConnection,
-  kListTopics,
   kMetadata,
   kOptions,
   kPerformDeduplicated,
@@ -158,7 +157,6 @@ import {
   listConsumerGroupOffsetsOptionsValidator,
   listGroupsOptionsValidator,
   listShareGroupOffsetsOptionsValidator,
-  listTopicsOptionsValidator,
   removeMembersFromConsumerGroupOptionsValidator
 } from './validators.ts'
 import {
@@ -199,7 +197,6 @@ import {
   type ListGroupsOptions,
   type ListShareGroupOffsetsGroup,
   type ListShareGroupOffsetsOptions,
-  type ListTopicsOptions,
   type RemoveMembersFromConsumerGroupOptions,
   type ShareGroup,
   type ShareGroupMember
@@ -211,39 +208,6 @@ export class Admin extends Base<AdminOptions> {
   constructor (options: AdminOptions) {
     super(options as BaseOptions)
     this[kAfterCreate]('admin')
-  }
-
-  listTopics (options: ListTopicsOptions, callback: Callback<string[]>): void
-  listTopics (options?: ListTopicsOptions): Promise<string[]>
-  listTopics (options?: ListTopicsOptions, callback?: CallbackWithPromise<string[]>): void | Promise<string[]> {
-    if (!callback) {
-      callback = createPromisifiedCallback<string[]>()
-    }
-
-    if (this[kCheckNotClosed](callback)) {
-      return callback[kCallbackPromise]
-    }
-
-    if (!options) {
-      options = {}
-    }
-
-    const validationError = this[kValidateOptions](options, listTopicsOptionsValidator, '/options', false)
-    if (validationError) {
-      callback(validationError)
-      return callback[kCallbackPromise]
-    }
-
-    adminTopicsChannel.traceCallback(
-      this.#listTopics,
-      1,
-      createDiagnosticContext({ client: this, operation: 'listTopics', options }),
-      this,
-      options,
-      callback
-    )
-
-    return callback[kCallbackPromise]
   }
 
   createTopics (options: CreateTopicsOptions, callback: Callback<CreatedTopic[]>): void
@@ -1142,10 +1106,6 @@ export class Admin extends Base<AdminOptions> {
     } else {
       callback(error, value)
     }
-  }
-
-  #listTopics (options: ListTopicsOptions, callback: CallbackWithPromise<string[]>): void {
-    this[kListTopics](options.includeInternals ?? false, callback)
   }
 
   #mapTopicAssignments (assignments?: BrokerAssignment[]): CreateTopicsRequestTopicAssignment[] {

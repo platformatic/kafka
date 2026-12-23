@@ -136,6 +136,19 @@ The return value is a [`ClusterMetadata`](./other.md#clustermetadata) object.
 | `metadataMaxAge`   | `number`   | 5 seconds | Maximum lifetime of cluster metadata.                                    |
 | `maxRetryErrors`   | `number`   | `10`      | Overrides the client `maxRetryErrors` option for this call.              |
 
+### `listTopics([options[, callback]])`
+
+List all topics available on the cluster.
+
+The return value is a list of available topics, sorted by name.
+
+Options:
+
+| Property           | Type                   | Description                                                                                                                                                                        |
+| ------------------ | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `includeInternals` | `boolean`              | Whether to include internal Kafka topics in the returned list.                                                                                                                     |
+| `patterns`         | `(string \| RegExp)[]` | Only return the topics that match at least one pattern. A string matches a topic with the same name. The result can be passed as the `topics` option of `Consumer.consume`. |
+
 ### `close([callback])`
 
 Closes the client and all its connections.

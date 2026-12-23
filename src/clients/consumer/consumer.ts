@@ -100,7 +100,6 @@ import {
   kGetApi,
   kGetBootstrapConnection,
   kGetConnection,
-  kListTopics,
   kMetadata,
   kOptions,
   kPerformDeduplicated,
@@ -153,8 +152,7 @@ import {
   type MessagesStreamItem,
   type Offsets,
   type OffsetsWithTimestamps,
-  type PreferredReadReplica,
-  type WithTopicPatterns
+  type PreferredReadReplica
 } from './types.ts'
 import { nextFetchEpoch, partitionKey, recoverableFetchResponse } from './utils.ts'
 import {
@@ -448,23 +446,23 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   }
 
   consume (
-    options: WithTopicPatterns<ConsumeBatchOptions<Key, Value, HeaderKey, HeaderValue>>,
+    options: ConsumeBatchOptions<Key, Value, HeaderKey, HeaderValue>,
     callback: CallbackWithPromise<
       MessagesStream<Key, Value, HeaderKey, HeaderValue, MessagesBatch<Key, Value, HeaderKey, HeaderValue>>
     >
   ): void
   consume (
-    options: WithTopicPatterns<ConsumeBatchOptions<Key, Value, HeaderKey, HeaderValue>>
+    options: ConsumeBatchOptions<Key, Value, HeaderKey, HeaderValue>
   ): Promise<MessagesStream<Key, Value, HeaderKey, HeaderValue, MessagesBatch<Key, Value, HeaderKey, HeaderValue>>>
   consume (
-    options: WithTopicPatterns<ConsumeOptions<Key, Value, HeaderKey, HeaderValue>>,
+    options: ConsumeOptions<Key, Value, HeaderKey, HeaderValue>,
     callback: CallbackWithPromise<MessagesStream<Key, Value, HeaderKey, HeaderValue>>
   ): void
   consume (
-    options: WithTopicPatterns<ConsumeOptions<Key, Value, HeaderKey, HeaderValue>>
+    options: ConsumeOptions<Key, Value, HeaderKey, HeaderValue>
   ): Promise<MessagesStream<Key, Value, HeaderKey, HeaderValue>>
   consume (
-    options: WithTopicPatterns<ConsumeOptions<Key, Value, HeaderKey, HeaderValue>>,
+    options: ConsumeOptions<Key, Value, HeaderKey, HeaderValue>,
     streamCallback?:
       | CallbackWithPromise<MessagesStream<Key, Value, HeaderKey, HeaderValue>>
       | CallbackWithPromise<
@@ -540,49 +538,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       options.deserializers = Object.assign({}, options.deserializers, this[kOptions].deserializers)
     }
 
-    if (!options.topics.some(topic => topic instanceof RegExp)) {
-      // Without regular expressions, every topic is already a name
-      this.#consume(options as ConsumeOptions<Key, Value, HeaderKey, HeaderValue>, callback)
-      return callback![kCallbackPromise]
-    }
-
-    // ponytail: the regular expressions are matched once, so topics created later are not consumed. Matching them
-    // again on metadata refresh (as the Java client does), or sending them to the broker with the consumer protocol
-    // (KIP-848), would pick those up.
-    this[kListTopics](false, (error, existing) => {
-      // The consumer may have been closed while the topics were listed
-      if (this[kCheckNotClosed](callback)) {
-        return
-      }
-
-      if (error) {
-        callback(error)
-        return
-      }
-
-      const topics = new Set<string>()
-
-      for (const topic of options.topics) {
-        if (typeof topic === 'string') {
-          topics.add(topic)
-          continue
-        }
-
-        // search() ignores lastIndex, which test() would advance for a global or sticky expression
-        const matching = existing!.filter(name => name.search(topic) !== -1)
-
-        if (matching.length === 0) {
-          callback(new UserError(`No topic matches ${topic}.`))
-          return
-        }
-
-        for (const name of matching) {
-          topics.add(name)
-        }
-      }
-
-      this.#consume({ ...options, topics: Array.from(topics) }, callback)
-    })
+    this.#consume(options, callback)
 
     return callback![kCallbackPromise]
   }

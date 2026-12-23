@@ -78,14 +78,6 @@ export const createTopicOptionsSchema = {
   additionalProperties: false
 }
 
-export const listTopicOptionsSchema = {
-  type: 'object',
-  properties: {
-    includeInternals: { type: 'boolean', default: false }
-  },
-  additionalProperties: false
-}
-
 export const deleteTopicOptionsSchema = {
   type: 'object',
   properties: {

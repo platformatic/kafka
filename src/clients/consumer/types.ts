@@ -243,14 +243,6 @@ export type ConsumeBatchOptions<Key, Value, HeaderKey, HeaderValue> = ConsumeOpt
   batch: true | number
 }
 
-/**
- * The options of `consume()`, whose topics can also be regular expressions. Each one is replaced by the topics,
- * except the internal ones, that it matches when `consume()` is called.
- */
-export type WithTopicPatterns<Options extends StreamOptions> = Omit<Options, 'topics'> & {
-  topics: (string | RegExp)[]
-}
-
 export type ConsumerOptions<Key, Value, HeaderKey, HeaderValue> = BaseOptions & {
   groupId: string
   context?: unknown

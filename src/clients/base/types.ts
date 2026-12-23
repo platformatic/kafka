@@ -78,6 +78,11 @@ export interface BaseOptions extends ConnectionOptions {
   metrics?: Metrics
 }
 
+export interface ListTopicsOptions {
+  includeInternals?: boolean
+  patterns?: (string | RegExp)[]
+}
+
 export interface MetadataOptions {
   topics?: string[]
   autocreateTopics?: boolean

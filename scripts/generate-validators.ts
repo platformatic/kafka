@@ -28,7 +28,8 @@ export const ajv = createAjv({ code: { source: true, esm: true, lines: true } })
 export const sources: Record<string, Record<string, string>> = {
   base: {
     baseOptionsValidator: 'baseOptionsSchema',
-    metadataOptionsValidator: 'metadataOptionsSchema'
+    metadataOptionsValidator: 'metadataOptionsSchema',
+    listTopicsOptionsValidator: 'listTopicOptionsSchema'
   },
   producer: {
     produceOptionsValidator: 'produceOptionsSchema',
@@ -50,7 +51,6 @@ export const sources: Record<string, Record<string, string>> = {
   admin: {
     createTopicsOptionsValidator: 'createTopicOptionsSchema',
     createPartitionsOptionsValidator: 'createPartitionsOptionsSchema',
-    listTopicsOptionsValidator: 'listTopicOptionsSchema',
     deleteTopicsOptionsValidator: 'deleteTopicOptionsSchema',
     listGroupsOptionsValidator: 'listGroupsOptionsSchema',
     describeGroupsOptionsValidator: 'describeGroupsOptionsSchema',

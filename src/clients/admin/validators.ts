@@ -2,16 +2,16 @@
 // @ts-nocheck
 /* eslint-disable */
 import { defineValidator, type OptionsValidator } from '../../ajv.ts'
-import { createTopicOptionsSchema, createPartitionsOptionsSchema, listTopicOptionsSchema, deleteTopicOptionsSchema, listGroupsOptionsSchema, describeGroupsOptionsSchema, deleteGroupsOptionsSchema, removeMembersFromConsumerGroupOptionsSchema, describeClientQuotasOptionsSchema, alterClientQuotasOptionsSchema, describeLogDirsOptionsSchema, alterConsumerGroupOffsetsOptionsSchema, deleteConsumerGroupOffsetsOptionsSchema, deleteRecordsOptionsSchema, listConsumerGroupOffsetsOptionsSchema, listShareGroupOffsetsOptionsSchema, deleteShareGroupOffsetsOptionsSchema, describeConfigsOptionsSchema, alterConfigsOptionsSchema, incrementalAlterConfigsOptionsSchema, createAclsOptionsSchema, describeAclsOptionsSchema, deleteAclsOptionsSchema, adminListOffsetsOptionsSchema, findCoordinatorOptionsSchema } from './options.ts'
+import { createTopicOptionsSchema, createPartitionsOptionsSchema, deleteTopicOptionsSchema, listGroupsOptionsSchema, describeGroupsOptionsSchema, deleteGroupsOptionsSchema, removeMembersFromConsumerGroupOptionsSchema, describeClientQuotasOptionsSchema, alterClientQuotasOptionsSchema, describeLogDirsOptionsSchema, alterConsumerGroupOffsetsOptionsSchema, deleteConsumerGroupOffsetsOptionsSchema, deleteRecordsOptionsSchema, listConsumerGroupOffsetsOptionsSchema, listShareGroupOffsetsOptionsSchema, deleteShareGroupOffsetsOptionsSchema, describeConfigsOptionsSchema, alterConfigsOptionsSchema, incrementalAlterConfigsOptionsSchema, createAclsOptionsSchema, describeAclsOptionsSchema, deleteAclsOptionsSchema, adminListOffsetsOptionsSchema, findCoordinatorOptionsSchema } from './options.ts'
 
-export const createTopicsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate35, () => createTopicOptionsSchema);
-const schema46 = {"type":"object","properties":{"topics":{"type":"array","items":{"oneOf":[{"type":"string","pattern":"^\\S+$"},{"type":"object","properties":{"topic":{"type":"string","pattern":"^\\S+$"},"partitions":{"type":"number"},"replicas":{"type":"number"},"assignments":{"type":"array","items":{"type":"object","properties":{"partition":{"type":"number","minimum":0},"brokers":{"type":"array","items":{"type":"number"},"minItems":1}},"required":["partition","brokers"],"additionalProperties":false},"minItems":1}},"required":["topic"],"additionalProperties":false}]}},"partitions":{"type":"number"},"replicas":{"type":"number"},"assignments":{"type":"array","items":{"type":"object","properties":{"partition":{"type":"number","minimum":0},"brokers":{"type":"array","items":{"type":"number"},"minItems":1}},"required":["partition","brokers"],"additionalProperties":false},"minItems":1},"configs":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"value":{"type":["string","null"]}},"required":["name"],"additionalProperties":false}}},"required":["topics"],"additionalProperties":false};
+export const createTopicsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate36, () => createTopicOptionsSchema);
+const schema47 = {"type":"object","properties":{"topics":{"type":"array","items":{"oneOf":[{"type":"string","pattern":"^\\S+$"},{"type":"object","properties":{"topic":{"type":"string","pattern":"^\\S+$"},"partitions":{"type":"number"},"replicas":{"type":"number"},"assignments":{"type":"array","items":{"type":"object","properties":{"partition":{"type":"number","minimum":0},"brokers":{"type":"array","items":{"type":"number"},"minItems":1}},"required":["partition","brokers"],"additionalProperties":false},"minItems":1}},"required":["topic"],"additionalProperties":false}]}},"partitions":{"type":"number"},"replicas":{"type":"number"},"assignments":{"type":"array","items":{"type":"object","properties":{"partition":{"type":"number","minimum":0},"brokers":{"type":"array","items":{"type":"number"},"minItems":1}},"required":["partition","brokers"],"additionalProperties":false},"minItems":1},"configs":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"value":{"type":["string","null"]}},"required":["name"],"additionalProperties":false}}},"required":["topics"],"additionalProperties":false};
 const pattern4 = new RegExp("^\\S+$", "u");
 
-function validate35(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+function validate36(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
-const evaluated0 = validate35.evaluated;
+const evaluated0 = validate36.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -553,7 +553,7 @@ errors++;
 if(data18.value !== undefined){
 let data20 = data18.value;
 if((typeof data20 !== "string") && (data20 !== null)){
-const err40 = {instancePath:instancePath+"/configs/" + i5+"/value",schemaPath:"#/properties/configs/items/properties/value/type",keyword:"type",params:{type: schema46.properties.configs.items.properties.value.type},message:"must be string,null"};
+const err40 = {instancePath:instancePath+"/configs/" + i5+"/value",schemaPath:"#/properties/configs/items/properties/value/type",keyword:"type",params:{type: schema47.properties.configs.items.properties.value.type},message:"must be string,null"};
 if(vErrors === null){
 vErrors = [err40];
 }
@@ -598,18 +598,18 @@ vErrors.push(err43);
 }
 errors++;
 }
-validate35.errors = vErrors;
+validate36.errors = vErrors;
 return errors === 0;
 }
-validate35.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+validate36.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
-export const createPartitionsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate36, () => createPartitionsOptionsSchema);
-const schema47 = {"type":"object","properties":{"topics":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","pattern":"^\\S+$"},"count":{"type":"number","minimum":1},"assignments":{"type":"array","items":{"type":"object","properties":{"brokerIds":{"type":"array","items":{"type":"number"},"minItems":1}},"required":["brokerIds"],"additionalProperties":false}}},"required":["name","count"],"additionalProperties":false},"minItems":1},"validateOnly":{"type":"boolean","default":false}},"required":["topics"],"additionalProperties":false};
+export const createPartitionsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate37, () => createPartitionsOptionsSchema);
+const schema48 = {"type":"object","properties":{"topics":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","pattern":"^\\S+$"},"count":{"type":"number","minimum":1},"assignments":{"type":"array","items":{"type":"object","properties":{"brokerIds":{"type":"array","items":{"type":"number"},"minItems":1}},"required":["brokerIds"],"additionalProperties":false}}},"required":["name","count"],"additionalProperties":false},"minItems":1},"validateOnly":{"type":"boolean","default":false}},"required":["topics"],"additionalProperties":false};
 
-function validate36(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+function validate37(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
 let errors = 0;
-const evaluated0 = validate36.evaluated;
+const evaluated0 = validate37.evaluated;
 if(evaluated0.dynamicProps){
 evaluated0.props = undefined;
 }
@@ -874,60 +874,6 @@ vErrors = [err20];
 }
 else {
 vErrors.push(err20);
-}
-errors++;
-}
-validate36.errors = vErrors;
-return errors === 0;
-}
-validate36.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
-
-export const listTopicsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate37, () => listTopicOptionsSchema);
-const schema48 = {"type":"object","properties":{"includeInternals":{"type":"boolean","default":false}},"additionalProperties":false};
-
-function validate37(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
-let vErrors = null;
-let errors = 0;
-const evaluated0 = validate37.evaluated;
-if(evaluated0.dynamicProps){
-evaluated0.props = undefined;
-}
-if(evaluated0.dynamicItems){
-evaluated0.items = undefined;
-}
-if(data && typeof data == "object" && !Array.isArray(data)){
-for(const key0 in data){
-if(!(key0 === "includeInternals")){
-const err0 = {instancePath,schemaPath:"#/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key0},message:"must NOT have additional properties"};
-if(vErrors === null){
-vErrors = [err0];
-}
-else {
-vErrors.push(err0);
-}
-errors++;
-}
-}
-if(data.includeInternals !== undefined){
-if(typeof data.includeInternals !== "boolean"){
-const err1 = {instancePath:instancePath+"/includeInternals",schemaPath:"#/properties/includeInternals/type",keyword:"type",params:{type: "boolean"},message:"must be boolean"};
-if(vErrors === null){
-vErrors = [err1];
-}
-else {
-vErrors.push(err1);
-}
-errors++;
-}
-}
-}
-else {
-const err2 = {instancePath,schemaPath:"#/type",keyword:"type",params:{type: "object"},message:"must be object"};
-if(vErrors === null){
-vErrors = [err2];
-}
-else {
-vErrors.push(err2);
 }
 errors++;
 }

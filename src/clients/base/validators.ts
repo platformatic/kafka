@@ -2,7 +2,7 @@
 // @ts-nocheck
 /* eslint-disable */
 import { defineValidator, type OptionsValidator } from '../../ajv.ts'
-import { baseOptionsSchema, metadataOptionsSchema } from './options.ts'
+import { baseOptionsSchema, metadataOptionsSchema, listTopicOptionsSchema } from './options.ts'
 
 export const baseOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate20, () => baseOptionsSchema);
 const schema31 = {"type":"object","properties":{"clientId":{"type":"string","pattern":"^\\S+$"},"clientRack":{"type":"string"},"bootstrapBrokers":{"oneOf":[{"type":"array","items":{"type":"string"}},{"type":"array","items":{"type":"object","properties":{"host":{"type":"string"},"port":{"type":"number","minimum":0,"maximum":65535}}}}]},"timeout":{"type":"number","minimum":0},"connectTimeout":{"type":"number","minimum":0},"retries":{"oneOf":[{"type":"number","minimum":0},{"type":"boolean"}]},"retryDelay":{"oneOf":[{"type":"number","minimum":0},{"function":true}]},"apiVersions":{"type":"object","patternProperties":{"^(0|[1-9][0-9]*)$":{"oneOf":[{"type":"integer","minimum":0,"maximum":32767},{"function":true}]}},"additionalProperties":false},"maxRetryErrors":{"type":"integer","minimum":1},"maxInflights":{"type":"number","minimum":0},"keepAlive":{"type":"object","properties":{"initialDelay":{"type":"number","anyOf":[{"const":0},{"minimum":1000}]},"interval":{"type":"number","anyOf":[{"const":0},{"minimum":1000}]},"count":{"type":"integer","minimum":1}},"additionalProperties":false},"connectionsMaxIdle":{"type":"number","minimum":0},"handleBackPressure":{"type":"boolean","default":false},"tls":{"type":"object","additionalProperties":true},"ssl":{"type":"object","additionalProperties":true},"tlsServerName":{"oneOf":[{"type":"boolean"},{"type":"string"}]},"socketFactory":{"function":true},"sasl":{"type":"object","properties":{"mechanism":{"type":"string","enum":["PLAIN","SCRAM-SHA-256","SCRAM-SHA-512","OAUTHBEARER","GSSAPI"]},"reauthFraction":{"type":"number","exclusiveMinimum":0,"maximum":1,"default":0.8},"reauthLeadTime":{"type":"number","minimum":0},"lazyReauthentication":{"type":"boolean"},"username":{"oneOf":[{"type":"string"},{"function":true}]},"password":{"oneOf":[{"type":"string"},{"function":true}]},"token":{"oneOf":[{"type":"string"},{"function":true}]},"oauthBearerExtensions":{"oneOf":[{"type":"object","patternProperties":{".+":{"type":"string"}}},{"function":true}]},"authBytesValidator":{"function":true},"authenticate":{"function":true}},"required":["mechanism"],"additionalProperties":false},"context":true,"metadataMaxAge":{"type":"number","minimum":0},"knownBrokersMaxAge":{"type":"number","minimum":0},"maxAbsentKnownBrokers":{"type":"number","minimum":0},"autocreateTopics":{"type":"boolean"},"strict":{"type":"boolean"},"metrics":{"type":"object","additionalProperties":true},"maxResponseBytes":{"type":"number","minimum":1}},"required":["clientId","bootstrapBrokers"],"additionalProperties":true};
@@ -1692,3 +1692,150 @@ validate21.errors = vErrors;
 return errors === 0;
 }
 validate21.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
+
+export const listTopicsOptionsValidator: OptionsValidator = /* @__PURE__ */ defineValidator(validate22, () => listTopicOptionsSchema);
+const schema33 = {"type":"object","properties":{"includeInternals":{"type":"boolean","default":false},"patterns":{"type":"array","items":{"oneOf":[{"type":"string","pattern":"^\\S+$"},{"regexp":true}]}}},"additionalProperties":false};
+
+function validate22(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
+let vErrors = null;
+let errors = 0;
+const evaluated0 = validate22.evaluated;
+if(evaluated0.dynamicProps){
+evaluated0.props = undefined;
+}
+if(evaluated0.dynamicItems){
+evaluated0.items = undefined;
+}
+if(data && typeof data == "object" && !Array.isArray(data)){
+for(const key0 in data){
+if(!((key0 === "includeInternals") || (key0 === "patterns"))){
+const err0 = {instancePath,schemaPath:"#/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key0},message:"must NOT have additional properties"};
+if(vErrors === null){
+vErrors = [err0];
+}
+else {
+vErrors.push(err0);
+}
+errors++;
+}
+}
+if(data.includeInternals !== undefined){
+if(typeof data.includeInternals !== "boolean"){
+const err1 = {instancePath:instancePath+"/includeInternals",schemaPath:"#/properties/includeInternals/type",keyword:"type",params:{type: "boolean"},message:"must be boolean"};
+if(vErrors === null){
+vErrors = [err1];
+}
+else {
+vErrors.push(err1);
+}
+errors++;
+}
+}
+if(data.patterns !== undefined){
+let data1 = data.patterns;
+if(Array.isArray(data1)){
+const len0 = data1.length;
+for(let i0=0; i0<len0; i0++){
+let data2 = data1[i0];
+const _errs7 = errors;
+let valid3 = false;
+let passing0 = null;
+const _errs8 = errors;
+if(typeof data2 === "string"){
+if(!pattern4.test(data2)){
+const err2 = {instancePath:instancePath+"/patterns/" + i0,schemaPath:"#/properties/patterns/items/oneOf/0/pattern",keyword:"pattern",params:{pattern: "^\\S+$"},message:"must match pattern \""+"^\\S+$"+"\""};
+if(vErrors === null){
+vErrors = [err2];
+}
+else {
+vErrors.push(err2);
+}
+errors++;
+}
+}
+else {
+const err3 = {instancePath:instancePath+"/patterns/" + i0,schemaPath:"#/properties/patterns/items/oneOf/0/type",keyword:"type",params:{type: "string"},message:"must be string"};
+if(vErrors === null){
+vErrors = [err3];
+}
+else {
+vErrors.push(err3);
+}
+errors++;
+}
+var _valid0 = _errs8 === errors;
+if(_valid0){
+valid3 = true;
+passing0 = 0;
+}
+const _errs10 = errors;
+if(!(data2 instanceof RegExp)){
+const err4 = {instancePath:instancePath+"/patterns/" + i0,schemaPath:"#/properties/patterns/items/oneOf/1/regexp",keyword:"regexp",params:{},message:"must be RegExp"};
+if(vErrors === null){
+vErrors = [err4];
+}
+else {
+vErrors.push(err4);
+}
+errors++;
+}
+var _valid0 = _errs10 === errors;
+if(_valid0 && valid3){
+valid3 = false;
+passing0 = [passing0, 1];
+}
+else {
+if(_valid0){
+valid3 = true;
+passing0 = 1;
+}
+}
+if(!valid3){
+const err5 = {instancePath:instancePath+"/patterns/" + i0,schemaPath:"#/properties/patterns/items/oneOf",keyword:"oneOf",params:{passingSchemas: passing0},message:"must match exactly one schema in oneOf"};
+if(vErrors === null){
+vErrors = [err5];
+}
+else {
+vErrors.push(err5);
+}
+errors++;
+}
+else {
+errors = _errs7;
+if(vErrors !== null){
+if(_errs7){
+vErrors.length = _errs7;
+}
+else {
+vErrors = null;
+}
+}
+}
+}
+}
+else {
+const err6 = {instancePath:instancePath+"/patterns",schemaPath:"#/properties/patterns/type",keyword:"type",params:{type: "array"},message:"must be array"};
+if(vErrors === null){
+vErrors = [err6];
+}
+else {
+vErrors.push(err6);
+}
+errors++;
+}
+}
+}
+else {
+const err7 = {instancePath,schemaPath:"#/type",keyword:"type",params:{type: "object"},message:"must be object"};
+if(vErrors === null){
+vErrors = [err7];
+}
+else {
+vErrors.push(err7);
+}
+errors++;
+}
+validate22.errors = vErrors;
+return errors === 0;
+}
+validate22.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};

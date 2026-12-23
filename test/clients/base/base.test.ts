@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { test } from 'node:test'
 import * as apis from '../../../src/apis/index.ts'
+import { type MetadataResponse } from '../../../src/apis/metadata/metadata-v12.ts'
 import { createPromisifiedCallback } from '../../../src/apis/callbacks.ts'
 import {
   kBootstrapBrokers,
@@ -2009,4 +2010,145 @@ test('updateLeaders should refuse the leaders it cannot apply', async t => {
     false
   )
   strictEqual(client.currentMetadata!.topics.get(topic)!.partitions[0].leaderEpoch, leaderEpoch + 1)
+})
+
+function mockListTopicsMetadata (client: Base, names: string[]) {
+  const response: MetadataResponse = {
+    throttleTimeMs: 0,
+    brokers: [],
+    clusterId: 'cluster',
+    controllerId: 0,
+    topics: names.map(name => ({
+      errorCode: 0,
+      name,
+      topicId: randomUUID(),
+      isInternal: name.startsWith('__'),
+      partitions: [],
+      topicAuthorizedOperations: 0
+    }))
+  }
+
+  const requests = { count: 0 }
+  const connection = {
+    send<ReturnType> (
+      _apiKey: number,
+      _apiVersion: number,
+      _payload: () => Writer,
+      _responseParser: ResponseParser<ReturnType>,
+      _hasRequestHeaderTaggedFields: boolean,
+      _hasResponseHeaderTaggedFields: boolean,
+      callback: Callback<ReturnType>
+    ) {
+      requests.count++
+      // Answer later, so that concurrent calls overlap
+      setImmediate(() => callback(null, response as ReturnType))
+    }
+  } as unknown as Connection
+
+  client[kApis] = [{ apiKey: 3, name: 'Metadata', minVersion: 12, maxVersion: 12 }]
+  client[kGetBootstrapConnection] = callback => callback(null, connection)
+
+  return requests
+}
+
+test('listTopics should filter the topics by patterns', async t => {
+  const client = createBase(t)
+  mockListTopicsMetadata(client, ['orders-2', 'payments', '__internal', 'orders-1', 'audit'])
+
+  deepStrictEqual(await client.listTopics(), ['audit', 'orders-1', 'orders-2', 'payments'])
+  deepStrictEqual(await client.listTopics({ patterns: [/^orders-/, 'payments'] }), [
+    'orders-1',
+    'orders-2',
+    'payments'
+  ])
+
+  // A string only matches the exact name
+  deepStrictEqual(await client.listTopics({ patterns: ['orders'] }), [])
+  deepStrictEqual(await client.listTopics({ patterns: [] }), [])
+
+  // A global expression matches the same topics every time
+  const global = /orders/g
+  deepStrictEqual(await client.listTopics({ patterns: [global] }), ['orders-1', 'orders-2'])
+  deepStrictEqual(await client.listTopics({ patterns: [global] }), ['orders-1', 'orders-2'])
+
+  // Internal topics are only matched when they are included
+  deepStrictEqual(await client.listTopics({ patterns: [/^__/] }), [])
+  deepStrictEqual(await client.listTopics({ patterns: [/^__/], includeInternals: true }), ['__internal'])
+})
+
+test('listTopics should not share the response of calls with a different includeInternals', async t => {
+  const client = createBase(t)
+  const requests = mockListTopicsMetadata(client, ['__internal', 'topic'])
+
+  const [withoutInternals, withInternals, again] = await Promise.all([
+    client.listTopics(),
+    client.listTopics({ includeInternals: true }),
+    client.listTopics({ patterns: [/./] })
+  ])
+
+  deepStrictEqual(withoutInternals, ['topic'])
+  deepStrictEqual(withInternals, ['__internal', 'topic'])
+  deepStrictEqual(again, ['topic'])
+  // Calls with the same includeInternals still share one request
+  strictEqual(requests.count, 2)
+})
+
+test('listTopics should list topics of the cluster', async t => {
+  const client = createBase(t)
+  const topic = await createTopic(t, true)
+
+  deepStrictEqual(await client.listTopics({ patterns: [topic] }), [topic])
+  deepStrictEqual(await client.listTopics({ patterns: [new RegExp(`^${topic}$`)] }), [topic])
+})
+
+test('listTopics should support diagnostic channels', async t => {
+  const client = createBase(t)
+  mockListTopicsMetadata(client, ['topic'])
+  const options = { patterns: ['topic'] }
+
+  const verifyTracingChannel = createTracingChannelVerifier(baseMetadataChannel, 'client', {
+    start (context: ClientDiagnosticEvent) {
+      deepStrictEqual(context, { client, operation: 'listTopics', options, operationId: mockedOperationId })
+    },
+    asyncStart (context: ClientDiagnosticEvent) {
+      deepStrictEqual(context.result, ['topic'])
+    },
+    error (context: ClientDiagnosticEvent) {
+      ok(typeof context === 'undefined')
+    }
+  })
+
+  await client.listTopics(options)
+  verifyTracingChannel()
+})
+
+test('listTopics should support the callback API', (t, done) => {
+  const client = createBase(t)
+  mockListTopicsMetadata(client, ['topic'])
+
+  client.listTopics({ patterns: [/^t/] }, (error, topics) => {
+    strictEqual(error, null)
+    deepStrictEqual(topics, ['topic'])
+    done()
+  })
+})
+
+test('listTopics should return validation error in strict mode', async t => {
+  const client = createBase(t, { strict: true })
+
+  // @ts-expect-error - Intentionally passing invalid patterns
+  await rejects(client.listTopics({ patterns: 'topic' }), { message: '/options/patterns must be array.' })
+  // @ts-expect-error - Intentionally passing invalid patterns
+  await rejects(client.listTopics({ patterns: [1] }), (error: Error) => {
+    ok(error instanceof UserError)
+    ok(error.message.includes('/options/patterns/0'))
+    return true
+  })
+})
+
+test('listTopics should fail when the client is closed', async t => {
+  const client = createBase(t)
+  await client.close()
+
+  await rejects(client.listTopics(), { message: 'Client is closed.' })
 })

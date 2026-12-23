@@ -29,6 +29,27 @@ const producer = new Producer({
 
 The `transactionalId` should be stable across application restarts to ensure exactly-once semantics. If not specified, a random UUID is generated.
 
+## Protocol Versions
+
+When the cluster has finalized `transaction.version` 2, which Kafka 4.0 and later support, the producer uses the second version of the transaction protocol ([KIP-890](https://cwiki.apache.org/confluence/display/KAFKA/KIP-890%3A+Transactions+Server-Side+Defense)):
+
+- The partition leaders add the partitions to the transaction when they receive the messages, and the group coordinator adds the offsets when it receives them. The producer does not send `AddPartitionsToTxn` and `AddOffsetsToTxn`.
+- Every transaction ends with a new producer epoch, which the producer uses for the next one.
+
+The version is chosen when the first transaction begins, and kept for the life of the producer. Otherwise the producer uses the first version.
+
+To keep the first version on a cluster which supports the second, keep `EndTxn` (API key 26) below version 5 with the `apiVersions` option:
+
+```typescript
+const producer = new Producer({
+  clientId: 'my-client',
+  bootstrapBrokers: ['localhost:9092'],
+  idempotent: true,
+  transactionalId: 'my-unique-transaction-id',
+  apiVersions: { 26: 4 }
+})
+```
+
 ## Basic Usage
 
 ### Simple Transaction

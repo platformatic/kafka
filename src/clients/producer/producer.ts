@@ -12,7 +12,7 @@ import {
   type AddPartitionsToTxnRequest,
   type AddPartitionsToTxnRequestTopic
 } from '../../apis/producer/add-partitions-to-txn-v5.ts'
-import { type EndTxnRequest, type EndTxnResponse } from '../../apis/producer/end-txn-v4.ts'
+import { type EndTxnRequest, type EndTxnResponse } from '../../apis/producer/end-txn-v5.ts'
 import { type InitProducerIdRequest, type InitProducerIdResponse } from '../../apis/producer/init-producer-id-v5.ts'
 import {
   type ProduceRequest,
@@ -60,11 +60,14 @@ import {
   Base,
   type PartitionLeader,
   kAfterCreate,
+  kApis,
   kCheckNotClosed,
   kClosed,
+  kFeatures,
   kGetApi,
   kGetBootstrapConnection,
   kGetConnection,
+  kListApis,
   kMetadata,
   kOptions,
   kPerformDeduplicated,
@@ -119,6 +122,9 @@ const lingerInflightMaxBytes = 262144
 
 // How many serialized header keys a producer keeps, see #serializeHeaderKey
 const maxSerializedHeaderKeys = 256
+
+// The first versions of the requests of the second version of the transaction protocol, see #detectTransactionsVersion
+const transactionsV2Versions: Record<string, number> = { Produce: 12, EndTxn: 5, TxnOffsetCommit: 5 }
 
 // Don't move this function as being in the same file will enable V8 to remove.
 // For futher info, ask Matteo.
@@ -252,6 +258,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   #metricsProducedMessages: Counter | undefined
   #coordinatorId: number | undefined
   #transaction: Transaction<Key, Value, HeaderKey, HeaderValue> | undefined
+  #useTransactionsV2: boolean | undefined
   #streams: Set<ProducerStream<Key, Value, HeaderKey, HeaderValue>>
   #linger: number
   #batchMaxBytes: number
@@ -641,6 +648,19 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       return callback[kCallbackPromise]
     }
 
+    if (typeof this.#useTransactionsV2 === 'undefined') {
+      this.#detectTransactionsVersion(error => {
+        if (error) {
+          callback(error)
+          return
+        }
+
+        this.beginTransaction(options, callback)
+      })
+
+      return callback[kCallbackPromise]
+    }
+
     this.#transaction = new Transaction(this)
 
     producerTransactionsChannel.traceCallback(
@@ -859,6 +879,12 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       return
     }
 
+    // The leaders of the partitions add them to the transaction when they receive the messages
+    if (this.#useTransactionsV2) {
+      callback(null)
+      return
+    }
+
     const transactions: AddPartitionsToTxnRequestTopic[] = []
 
     for (const [topic, partitionsSet] of topicsPartitions) {
@@ -919,6 +945,12 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   [kTransactionAddOffsets] (transactionId: number, groupId: string, callback: CallbackWithPromise<void>): void {
     if (transactionId !== this.#transaction?.[kInstance]) {
       callback(new UserError('The producer is in use by another transaction.'))
+      return
+    }
+
+    // The group coordinator adds the offsets to the transaction when it receives them
+    if (this.#useTransactionsV2) {
+      callback(null)
       return
     }
 
@@ -1039,7 +1071,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                       retryCallback(null)
                     }
                   )
-                })
+                }, this.#maxTransactionApiVersion('TxnOffsetCommit'))
               })
             })
           },
@@ -1080,18 +1112,28 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                   this.#producerInfo!.producerId,
                   this.#producerInfo!.producerEpoch,
                   commit,
-                  error => {
+                  (error, response) => {
                     if (error) {
                       this.#handleFencingError(error)
                       retryCallback(this.#handleError(error))
                       return
                     }
 
+                    // With the second version of the protocol, the next transaction uses a new epoch or producer ID
+                    if (typeof response?.producerId === 'bigint' && response.producerId >= 0n) {
+                      this.#producerInfo = {
+                        ...this.#producerInfo!,
+                        producerId: response.producerId,
+                        producerEpoch: response.producerEpoch
+                      }
+                      this.#sequences.clear()
+                    }
+
                     this.#transaction = undefined
                     retryCallback(null)
                   }
                 )
-              })
+              }, this.#maxTransactionApiVersion('EndTxn'))
             })
           },
           deduplicateCallback
@@ -2316,7 +2358,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                 refreshMetadata = NetworkError.isRetryable(error)
                 retryCallback(error, response)
               })
-            })
+            }, produceOptions.transactionalId ? this.#maxTransactionApiVersion('Produce') : undefined)
           })
         })
       },
@@ -2517,6 +2559,66 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       { producerId: produceOptions.producerId, producerEpoch: produceOptions.producerEpoch },
       resend
     )
+  }
+
+  /*
+    The brokers use the second version of the transaction protocol (KIP-890) for the transactions which use Produce
+    v12, EndTxn v5 and TxnOffsetCommit v5 or later. With it the partition leaders and the group coordinator add the
+    partitions to the transaction, so AddPartitionsToTxn and AddOffsetsToTxn are not sent, and every transaction ends
+    with a new producer epoch.
+
+    It is used once the cluster has finalized transaction.version 2, which means that all the brokers support it, unless
+    the apiVersions option keeps one of these requests below the version it needs. The choice is made once, so that the
+    producer never mixes the two versions of the protocol with the same producer epoch.
+  */
+  #detectTransactionsVersion (callback: CallbackWithPromise<void>): void {
+    // A client whose APIs were set without asking the brokers does not know the features yet
+    if (!this[kFeatures]) {
+      this[kListApis]((error, apis) => {
+        if (error) {
+          callback(error)
+          return
+        }
+
+        if (!this[kApis].length) {
+          this[kApis] = apis!
+        }
+
+        this.#detectTransactionsVersion(callback)
+      })
+
+      return
+    }
+
+    if ((this[kFeatures].get('transaction.version') ?? 0) < 2) {
+      this.#useTransactionsV2 = false
+      callback(null)
+      return
+    }
+
+    runConcurrentCallbacks<boolean, string>(
+      'Detecting the transaction protocol failed.',
+      Object.keys(transactionsV2Versions),
+      (name, concurrentCallback) => {
+        this[kGetApi](name, (error, api) => {
+          concurrentCallback(error, !error && api!.version >= transactionsV2Versions[name])
+        })
+      },
+      (error, results) => {
+        if (error) {
+          callback(error)
+          return
+        }
+
+        this.#useTransactionsV2 = results!.every(Boolean)
+        callback(null)
+      }
+    )
+  }
+
+  // Within a transaction of the first version of the protocol, the requests must not use the versions of the second one
+  #maxTransactionApiVersion (name: string): number | undefined {
+    return this.#useTransactionsV2 ? undefined : transactionsV2Versions[name] - 1
   }
 
   #getCoordinatorConnection (callback: CallbackWithPromise<Connection>): void {

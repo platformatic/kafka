@@ -6,14 +6,16 @@ import {
   type FindCoordinatorRequest,
   type FindCoordinatorResponse
 } from '../../../src/apis/metadata/find-coordinator-v6.ts'
-import { kConnections, kGetApi, kOptions } from '../../../src/clients/base/base.ts'
+import { kConnections, kFeatures, kGetApi, kOptions } from '../../../src/clients/base/base.ts'
 import { Transaction } from '../../../src/clients/producer/transaction.ts'
 import { addOffsetsToTxnV4, addPartitionsToTxnV5, endTxnV4, txnOffsetCommitV4 } from '../../../src/apis/index.ts'
 import {
   type API,
+  type ApiVersionContext,
   type Callback,
   type ClientDiagnosticEvent,
   type Connection,
+  EndTxnId,
   type Message,
   MessagesStreamModes,
   MultipleErrors,
@@ -39,7 +41,13 @@ import {
   mockUnavailableAPI
 } from '../../helpers.ts'
 
+// EndTxn below v5 keeps the producer on the first version of the transaction protocol, which adds the partitions itself
+const transactionsV1ApiVersions = { [EndTxnId]: (context: ApiVersionContext) => Math.min(context.candidateVersion, 4) }
+
 function mockTransactionCoordinator (producer: any, coordinatorId: number, endError?: Error): void {
+  // The mocked coordinator does not support the second version of the transaction protocol
+  producer[kFeatures] = new Map()
+
   mockConnectionPoolGetFirstAvailable(producer[kConnections], 1, null, {} as any)
   mockConnectionPoolGet(
     producer[kConnections],
@@ -842,6 +850,7 @@ test('send should handle errors from Base.metadata during a transaction (produce
 test('send should handle unavailable API errors during transaction', async t => {
   const producer = createProducer(t, {
     strict: true,
+    apiVersions: transactionsV1ApiVersions,
     idempotent: true,
     transactionalId: randomUUID()
   })
@@ -870,6 +879,7 @@ test('send should handle unavailable API errors during transaction', async t => 
 test('send should handle errors from ConnectionPool.get during transaction', async t => {
   const producer = createProducer(t, {
     strict: true,
+    apiVersions: transactionsV1ApiVersions,
     idempotent: true,
     transactionalId: randomUUID()
   })
@@ -898,6 +908,7 @@ test('send should handle errors from ConnectionPool.get during transaction', asy
 test('send should handle errors from the transaction API', async t => {
   const producer = createProducer(t, {
     strict: true,
+    apiVersions: transactionsV1ApiVersions,
     idempotent: true,
     transactionalId: randomUUID()
   })
@@ -1076,6 +1087,7 @@ test('addConsumer should reject requests from a completed transaction', async t 
 test('addConsumer should handle unavailable API errors', async t => {
   const producer = createProducer(t, {
     strict: true,
+    apiVersions: transactionsV1ApiVersions,
     idempotent: true,
     transactionalId: randomUUID()
   })
@@ -1101,6 +1113,7 @@ test('addConsumer should handle unavailable API errors', async t => {
 test('addConsumer should handle errors from the API', async t => {
   const producer = createProducer(t, {
     strict: true,
+    apiVersions: transactionsV1ApiVersions,
     idempotent: true,
     transactionalId: randomUUID()
   })
@@ -1126,6 +1139,7 @@ test('addConsumer should handle errors from the API', async t => {
 test('addConsumer should handle errors from ConnectionPool.get', async t => {
   const producer = createProducer(t, {
     strict: true,
+    apiVersions: transactionsV1ApiVersions,
     idempotent: true,
     transactionalId: randomUUID()
   })

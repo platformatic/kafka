@@ -17,6 +17,20 @@ import {
 // Transactions run against the cluster: the transaction state log needs more than one broker to be
 // representative, and this is the only place the transaction coordinator APIs are exercised at all.
 
+// Only the first version of the transaction protocol sends these, so EndTxn is kept below v5 while they are pinned
+const TRANSACTIONS_V1_APIS = new Set(['AddPartitionsToTxn', 'AddOffsetsToTxn'])
+
+async function pinsFor (probe: any, name: string, version: number): Promise<Record<string, number>> {
+  const pins: Record<string, number> = { [name]: version }
+  const endTxnVersions = await usableVersions(probe, 'EndTxn')
+
+  if (TRANSACTIONS_V1_APIS.has(name) && endTxnVersions.at(-1)! > 4) {
+    pins.EndTxn = 4
+  }
+
+  return pins
+}
+
 function createTransactionalProducer (t: any, pins: Record<string, number> = {}) {
   const producer = createProducer(t, {
     bootstrapBrokers: kafkaBootstrapServers,
@@ -77,7 +91,7 @@ test('A transaction commits at every version of every transactional API', async 
       await t.test(`${name} v${version}`, async t => {
         await runAtVersion(t, `${name} v${version}`, async () => {
           const topic = await createTopic(t, 1, kafkaBootstrapServers)
-          const producer = await createTransactionalProducer(t, { [name]: version })
+          const producer = await createTransactionalProducer(t, await pinsFor(probe, name, version))
 
           const transaction = await producer.beginTransaction()
           ok(producer.producerId! >= 0n, `${name} v${version} produced no producer id`)
@@ -118,7 +132,7 @@ test('A transaction aborts at every version of every transactional API', async t
       await t.test(`${name} v${version}`, async t => {
         await runAtVersion(t, `${name} v${version}`, async () => {
           const topic = await createTopic(t, 1, kafkaBootstrapServers)
-          const producer = await createTransactionalProducer(t, { [name]: version })
+          const producer = await createTransactionalProducer(t, await pinsFor(probe, name, version))
 
           const aborted = await producer.beginTransaction()
           await aborted.send({

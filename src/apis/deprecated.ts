@@ -118,6 +118,7 @@ import type * as $endTxnV1 from './producer/end-txn-v1.ts'
 import type * as $endTxnV2 from './producer/end-txn-v2.ts'
 import type * as $endTxnV3 from './producer/end-txn-v3.ts'
 import type * as $endTxnV4 from './producer/end-txn-v4.ts'
+import type * as $endTxnV5 from './producer/end-txn-v5.ts'
 import type * as $envelopeV0 from './admin/envelope-v0.ts'
 import type * as $expireDelegationTokenV0 from './admin/expire-delegation-token-v0.ts'
 import type * as $expireDelegationTokenV1 from './admin/expire-delegation-token-v1.ts'
@@ -237,6 +238,7 @@ import type * as $offsetForLeaderEpochV3 from './consumer/offset-for-leader-epoc
 import type * as $offsetForLeaderEpochV4 from './consumer/offset-for-leader-epoch-v4.ts'
 import type * as $produceV10 from './producer/produce-v10.ts'
 import type * as $produceV11 from './producer/produce-v11.ts'
+import type * as $produceV12 from './producer/produce-v12.ts'
 import type * as $produceV3 from './producer/produce-v3.ts'
 import type * as $produceV4 from './producer/produce-v4.ts'
 import type * as $produceV5 from './producer/produce-v5.ts'
@@ -270,6 +272,7 @@ import type * as $txnOffsetCommitV1 from './producer/txn-offset-commit-v1.ts'
 import type * as $txnOffsetCommitV2 from './producer/txn-offset-commit-v2.ts'
 import type * as $txnOffsetCommitV3 from './producer/txn-offset-commit-v3.ts'
 import type * as $txnOffsetCommitV4 from './producer/txn-offset-commit-v4.ts'
+import type * as $txnOffsetCommitV5 from './producer/txn-offset-commit-v5.ts'
 import type * as $unregisterBrokerV0 from './admin/unregister-broker-v0.ts'
 import type * as $updateFeaturesV0 from './admin/update-features-v0.ts'
 import type * as $updateFeaturesV1 from './admin/update-features-v1.ts'
@@ -1526,6 +1529,14 @@ export const endTxnV4 = /* @__PURE__ */ lazy<typeof $endTxnV4>('./producer/end-t
 export declare namespace endTxnV4 {
   export type EndTxnRequest = $endTxnV4.EndTxnRequest
   export type EndTxnResponse = $endTxnV4.EndTxnResponse
+}
+
+/** @deprecated Import it from `@platformatic/kafka/apis` instead. */
+export const endTxnV5 = /* @__PURE__ */ lazy<typeof $endTxnV5>('./producer/end-txn-v5')
+/** @deprecated Import it from `@platformatic/kafka/apis` instead. */
+export declare namespace endTxnV5 {
+  export type EndTxnRequest = $endTxnV5.EndTxnRequest
+  export type EndTxnResponse = $endTxnV5.EndTxnResponse
 }
 
 /** @deprecated Import it from `@platformatic/kafka/apis` instead. */
@@ -2848,6 +2859,19 @@ export declare namespace produceV11 {
 }
 
 /** @deprecated Import it from `@platformatic/kafka/apis` instead. */
+export const produceV12 = /* @__PURE__ */ lazy<typeof $produceV12>('./producer/produce-v12')
+/** @deprecated Import it from `@platformatic/kafka/apis` instead. */
+export declare namespace produceV12 {
+  export type ProduceRequest = $produceV12.ProduceRequest
+  export type ProduceResponse = $produceV12.ProduceResponse
+  export type ProduceResponseCurrentLeader = $produceV12.ProduceResponseCurrentLeader
+  export type ProduceResponseNodeEndpoint = $produceV12.ProduceResponseNodeEndpoint
+  export type ProduceResponsePartition = $produceV12.ProduceResponsePartition
+  export type ProduceResponsePartitionRecordError = $produceV12.ProduceResponsePartitionRecordError
+  export type ProduceResponseTopic = $produceV12.ProduceResponseTopic
+}
+
+/** @deprecated Import it from `@platformatic/kafka/apis` instead. */
 export const produceV3 = /* @__PURE__ */ lazy<typeof $produceV3>('./producer/produce-v3')
 /** @deprecated Import it from `@platformatic/kafka/apis` instead. */
 export declare namespace produceV3 {
@@ -3197,6 +3221,18 @@ export declare namespace txnOffsetCommitV4 {
   export type TxnOffsetCommitResponse = $txnOffsetCommitV4.TxnOffsetCommitResponse
   export type TxnOffsetCommitResponsePartition = $txnOffsetCommitV4.TxnOffsetCommitResponsePartition
   export type TxnOffsetCommitResponseTopic = $txnOffsetCommitV4.TxnOffsetCommitResponseTopic
+}
+
+/** @deprecated Import it from `@platformatic/kafka/apis` instead. */
+export const txnOffsetCommitV5 = /* @__PURE__ */ lazy<typeof $txnOffsetCommitV5>('./producer/txn-offset-commit-v5')
+/** @deprecated Import it from `@platformatic/kafka/apis` instead. */
+export declare namespace txnOffsetCommitV5 {
+  export type TxnOffsetCommitRequest = $txnOffsetCommitV5.TxnOffsetCommitRequest
+  export type TxnOffsetCommitRequestPartition = $txnOffsetCommitV5.TxnOffsetCommitRequestPartition
+  export type TxnOffsetCommitRequestTopic = $txnOffsetCommitV5.TxnOffsetCommitRequestTopic
+  export type TxnOffsetCommitResponse = $txnOffsetCommitV5.TxnOffsetCommitResponse
+  export type TxnOffsetCommitResponsePartition = $txnOffsetCommitV5.TxnOffsetCommitResponsePartition
+  export type TxnOffsetCommitResponseTopic = $txnOffsetCommitV5.TxnOffsetCommitResponseTopic
 }
 
 /** @deprecated Import it from `@platformatic/kafka/apis` instead. */

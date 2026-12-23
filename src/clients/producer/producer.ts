@@ -258,7 +258,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   #metricsProducedMessages: Counter | undefined
   #coordinatorId: number | undefined
   #transaction: Transaction<Key, Value, HeaderKey, HeaderValue> | undefined
-  #transactionsV2: boolean | undefined
+  #useTransactionsV2: boolean | undefined
   #streams: Set<ProducerStream<Key, Value, HeaderKey, HeaderValue>>
   #linger: number
   #batchMaxBytes: number
@@ -648,7 +648,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       return callback[kCallbackPromise]
     }
 
-    if (typeof this.#transactionsV2 === 'undefined') {
+    if (typeof this.#useTransactionsV2 === 'undefined') {
       this.#detectTransactionsVersion(error => {
         if (error) {
           callback(error)
@@ -880,7 +880,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     }
 
     // The leaders of the partitions add them to the transaction when they receive the messages
-    if (this.#transactionsV2) {
+    if (this.#useTransactionsV2) {
       callback(null)
       return
     }
@@ -949,7 +949,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     }
 
     // The group coordinator adds the offsets to the transaction when it receives them
-    if (this.#transactionsV2) {
+    if (this.#useTransactionsV2) {
       callback(null)
       return
     }
@@ -2591,7 +2591,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     }
 
     if ((this[kFeatures].get('transaction.version') ?? 0) < 2) {
-      this.#transactionsV2 = false
+      this.#useTransactionsV2 = false
       callback(null)
       return
     }
@@ -2610,7 +2610,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           return
         }
 
-        this.#transactionsV2 = results!.every(Boolean)
+        this.#useTransactionsV2 = results!.every(Boolean)
         callback(null)
       }
     )
@@ -2618,7 +2618,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
   // Within a transaction of the first version of the protocol, the requests must not use the versions of the second one
   #maxTransactionApiVersion (name: string): number | undefined {
-    return this.#transactionsV2 ? undefined : transactionsV2Versions[name] - 1
+    return this.#useTransactionsV2 ? undefined : transactionsV2Versions[name] - 1
   }
 
   #getCoordinatorConnection (callback: CallbackWithPromise<Connection>): void {

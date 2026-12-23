@@ -250,6 +250,7 @@ export type ConsumerOptions<Key, Value, HeaderKey, HeaderValue> = BaseOptions & 
   leaveGroupTimeout?: number
   groupLostRejoinDelay?: number
   checkCrcs?: boolean
+  asyncDecompression?: boolean
 } & (GroupOptions | ConsumerGroupOptions) &
   ConsumeBaseOptions<Key, Value, HeaderKey, HeaderValue>
 

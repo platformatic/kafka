@@ -72,6 +72,7 @@ import {
 import { type ConnectionPool } from '../../network/connection-pool.ts'
 import { type Connection } from '../../network/connection.ts'
 import { IS_CONTROL, IS_TRANSACTIONAL } from '../../protocol/records.ts'
+import { withAsyncDecompression } from './async-decompression.ts'
 import { Writer } from '../../protocol/writer.ts'
 import {
   kAutocommit,
@@ -1249,6 +1250,10 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
               if (options.rawRecords === true) {
                 api = api!.bind({ rawRecords: true })
+              }
+
+              if (options.rawRecords !== true && this[kOptions].asyncDecompression === true) {
+                api = withAsyncDecompression(api!)
               }
 
               api!(

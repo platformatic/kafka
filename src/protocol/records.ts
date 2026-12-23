@@ -770,6 +770,15 @@ export function readRecordsBatch (reader: Reader, rawRecords: boolean = false, c
   return batch
 }
 
+// Decodes the records of a batch read with rawRecords, given its payload once decompressed
+export function readRawRecordsBatch (batch: RecordsBatch, records: Buffer): void {
+  readRecords(records, batch.recordsCount!, batch.records)
+
+  // Deleting the properties instead would turn the batch into a dictionary, which is slower to read for each record
+  batch.rawRecords = undefined
+  batch.recordsCount = undefined
+}
+
 export function readRecordsBatches (
   reader: Reader,
   rawRecords: boolean = false,

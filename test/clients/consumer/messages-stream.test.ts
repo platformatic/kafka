@@ -3333,6 +3333,61 @@ test('should destroy the stream with the original error when a hook failure is n
   strictEqual(error.cause, undefined)
 })
 
+test('should skip only the message whose beforeDeserialization hook throws synchronously', async t => {
+  const groupId = createTestGroupId()
+  const topic = await createTopic(t, true)
+
+  await produceTestMessages(t, topic, 3)
+
+  const consumer = createConsumer(t, groupId, {
+    beforeDeserialization (payload, type, _message, callback) {
+      if (type === 'value' && payload!.toString() === 'value-1') {
+        throw new UserError('Hook failed.')
+      }
+
+      callback(null)
+    }
+  })
+
+  const failures: DeserializationErrorContext[] = []
+  const stream = await consumer.consume({
+    topics: [topic],
+    mode: MessagesStreamModes.EARLIEST,
+    maxFetches: 1,
+    onDeserializationError (context) {
+      failures.push(context)
+      return DeserializationErrorActions.SKIP
+    }
+  })
+
+  const messages = await Array.fromAsync(stream)
+
+  deepStrictEqual(
+    messages.map(message => message.value),
+    ['value-0', 'value-2']
+  )
+  strictEqual(failures.length, 1)
+  strictEqual(failures[0].offset, 1n)
+  strictEqual(failures[0].payloadType, 'value')
+  strictEqual((failures[0].error as UserError).message, 'Hook failed.')
+})
+
+test('should destroy the stream when a beforeDeserialization hook throws synchronously', async t => {
+  const topic = await createTopic(t, true)
+
+  await produceTestMessages(t, topic, 1)
+
+  const consumer = createConsumer(t, undefined, {
+    beforeDeserialization () {
+      throw new UserError('Hook failed.')
+    }
+  })
+
+  const stream = await consumer.consume({ topics: [topic], mode: MessagesStreamModes.EARLIEST, maxFetches: 1 })
+
+  await rejects(Array.fromAsync(stream), { code: 'PLT_KFK_USER', message: 'Hook failed.' })
+})
+
 test('should create the headers of a message without headers when they are read', async t => {
   const topic = await createTopic(t, true)
   const producer = createProducer<string, string, string, string>(t, { serializers: stringSerializers })

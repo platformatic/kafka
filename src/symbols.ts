@@ -12,6 +12,7 @@ export const kRevokingPartitions = Symbol('plt.kafka.consumer.revokingPartitions
 export const kResumeFetch = Symbol('plt.kafka.messagesStream.resumeFetch')
 export const kUpdateCommittedOffset = Symbol('plt.kafka.messagesStream.updateCommittedOffset')
 export const kGetFetchNode = Symbol('plt.kafka.consumer.getFetchNode')
+export const kLazyRecords = Symbol('plt.kafka.consumer.lazyRecords')
 export const kDeserializationError = Symbol('plt.kafka.messagesStream.deserializationError')
 
 export const kTransaction = Symbol('plt.kafka.producer.transactions')

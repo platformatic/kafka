@@ -184,7 +184,8 @@ export interface RecordsBatch {
 }
 
 export interface RecordsContext {
-  rawRecords?: boolean
+  // With 'data' the control batches are still decoded
+  rawRecords?: boolean | 'data'
 }
 
 export const messageSchema = {
@@ -698,7 +699,11 @@ export async function createRecordsBatchAsync (
 
   The CRC only exists in this position, and with this algorithm, from the version 2 of the message format.
 */
-export function readRecordsBatch (reader: Reader, rawRecords: boolean = false, checkCrc: boolean = false): RecordsBatch {
+export function readRecordsBatch (
+  reader: Reader,
+  rawRecords: boolean | 'data' = false,
+  checkCrc: boolean = false
+): RecordsBatch {
   const initialPosition = reader.position
   const batch: RecordsBatch = {
     firstOffset: reader.readInt64(),
@@ -721,6 +726,10 @@ export function readRecordsBatch (reader: Reader, rawRecords: boolean = false, c
   }
 
   const recordsLength = reader.readInt32()
+
+  if (rawRecords === 'data' && batch.attributes & IS_CONTROL) {
+    rawRecords = false
+  }
 
   // The raw records are returned as they are, whatever their compression is
   const compression = rawRecords ? 0 : batch.attributes & IS_COMPRESSED
@@ -770,9 +779,25 @@ export function readRecordsBatch (reader: Reader, rawRecords: boolean = false, c
   return batch
 }
 
+// Decodes the records of a batch which was read with rawRecords
+export function decodeRawRecordsBatch (batch: RecordsBatch): void {
+  const compression = batch.attributes & IS_COMPRESSED
+  const algorithm = compressionsAlgorithmsByBitmask[compression]
+
+  if (!algorithm) {
+    throw new UnsupportedCompressionError(`Unsupported compression algorithm with bitmask ${compression}`)
+  }
+
+  readRecords(algorithm.decompressSync(batch.rawRecords!), batch.recordsCount!, batch.records)
+
+  // Deleting the properties instead would make the batch slower to read
+  batch.rawRecords = undefined
+  batch.recordsCount = undefined
+}
+
 export function readRecordsBatches (
   reader: Reader,
-  rawRecords: boolean = false,
+  rawRecords: boolean | 'data' = false,
   checkCrcs: boolean = false
 ): RecordsBatch[] {
   const batches: RecordsBatch[] = []

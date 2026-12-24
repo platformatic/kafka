@@ -82,6 +82,7 @@ import {
   kResumeFetch,
   kForgetRevokedPartitions,
   kGetFetchNode,
+  kLazyRecords,
   kRefreshOffsetsAndFetch,
   kTopicDeleted,
   kUpdateCommittedOffset
@@ -1249,6 +1250,8 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
               if (options.rawRecords === true) {
                 api = api!.bind({ rawRecords: true })
+              } else if (options[kLazyRecords]) {
+                api = api!.bind({ rawRecords: 'data' })
               }
 
               api!(
@@ -1372,7 +1375,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
         if (isolationLevel === FetchIsolationLevels.READ_COMMITTED) {
           // Filter out aborted messages
-          this.#filterUncommittedMessages(response!)
+          this.#filterUncommittedMessages(response!, options[kLazyRecords])
         }
 
         callback(error, response!)
@@ -3552,7 +3555,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       .map(assignment => ({ topic: assignment.topic, partitions: [...assignment.partitions] }))
   }
 
-  #filterUncommittedMessages (response: FetchResponse) {
+  #filterUncommittedMessages (response: FetchResponse, lazyRecords?: boolean) {
     for (const topic of response.responses) {
       for (const partition of topic.partitions) {
         if (!partition.records) {
@@ -3582,6 +3585,9 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
               // Preserve batch offsets even when the entire response is aborted. Both
               // MessagesStream and low-level fetch callers need them to advance.
               batch.records = []
+              if (lazyRecords) {
+                batch.rawRecords = undefined
+              }
             }
           }
         }

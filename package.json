@@ -103,7 +103,7 @@
     "import-in-the-middle": "^3.5.2",
     "json5": "^2.2.3",
     "kafkajs": "^2.2.4",
-    "kerberos": "^7.0.0",
+    "kerberos": "^8.0.0",
     "lz4-napi": "^2.10.0",
     "neostandard": "^0.14.0",
     "parse5": "^8.0.1",

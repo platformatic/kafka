@@ -100,8 +100,8 @@ importers:
         specifier: ^2.2.4
         version: 2.2.4
       kerberos:
-        specifier: ^7.0.0
-        version: 7.1.0
+        specifier: ^8.0.0
+        version: 8.0.0
       lz4-napi:
         specifier: ^2.10.0
         version: 2.10.0
@@ -1890,9 +1890,9 @@ packages:
     resolution: {integrity: sha512-j/YeapB1vfPT2iOIUn/vxdyKEuhuY2PxMBvf5JWux6iSaukAccrMtXEY/Lb7OvavDhOWME589bpLrEdnVHjfjA==}
     engines: {node: '>=14.0.0'}
 
-  kerberos@7.1.0:
-    resolution: {integrity: sha512-r98r/zPL70VV34TQ5wceTGmKhUIeGs83nsnV5kLdOmwrIM5bkVpQMU0SLQIohRFR6RGZJpC0qN2X3fvsD7Ixqg==}
-    engines: {node: '>=20.19.0'}
+  kerberos@8.0.0:
+    resolution: {integrity: sha512-fCrpw9dQ7U0GV6g6pd7TOqTbREFoP16GPB1+wHRPX2ehzfVsgSCp/VkNetLJ2UG9qmTVWnYhxG/r3a6G2Kdv8g==}
+    engines: {node: '>=22.24.0'}
 
   keyv@5.6.0:
     resolution: {integrity: sha512-CYDD3SOtsHtyXeEORYRx2qBtpDJFjRTGXUtmNEMGyzYOKj1TE3tycdlho7kA1Ufx9OYWZzg52QFBGALTirzDSw==}
@@ -4551,7 +4551,7 @@ snapshots:
 
   kafkajs@2.2.4: {}
 
-  kerberos@7.1.0:
+  kerberos@8.0.0:
     dependencies:
       node-addon-api: 8.9.2
       prebuild-install: 7.1.3

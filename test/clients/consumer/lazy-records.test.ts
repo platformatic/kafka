@@ -213,9 +213,30 @@ test('the batches of a response are decoded while the stream is read', async t =
   }
   // Neither the raw records nor the decoded ones are kept once delivered
   for (const batch of batches) {
-    strictEqual(batch.rawRecords, undefined)
+    strictEqual(batch.undecodedRecords, undefined)
     strictEqual(batch.records.length, 0)
   }
+})
+
+test('a delivered message is not kept by the batch it comes from', async t => {
+  const { stream, batches } = createStreamFixture(t, [[{ batches: [gzipBatch(0, 10)] }]], { highWaterMark: 1 })
+  const iterator = stream[Symbol.asyncIterator]()
+  const messages: Message[] = []
+
+  for (let i = 0; i < 5; i++) {
+    messages.push((await iterator.next()).value!)
+  }
+
+  const [{ records }] = batches
+  strictEqual(records.length, 10)
+  for (let i = 0; i < 5; i++) {
+    strictEqual(records[i].value, null)
+  }
+
+  for (let i = 5; i < 10; i++) {
+    messages.push((await iterator.next()).value!)
+  }
+  deepStrictEqual(values(messages), range(0, 10))
 })
 
 test('the batches of a paused partition, and the ones left when the stream closes, are not decoded', async t => {

@@ -3586,7 +3586,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
               // MessagesStream and low-level fetch callers need them to advance.
               batch.records = []
               if (lazyRecords) {
-                batch.rawRecords = undefined
+                batch.undecodedRecords = undefined
               }
             }
           }

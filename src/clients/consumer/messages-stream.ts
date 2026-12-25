@@ -21,6 +21,7 @@ import {
   IS_CONTROL,
   IS_LOG_APPEND_TIME,
   TimestampTypes,
+  type KafkaRecord,
   type Message,
   type MessageJSON,
   type MessageMetadata,
@@ -92,6 +93,20 @@ export function noopDeserializer (data?: Buffer): Buffer | undefined {
 
 // The deserializers of this package which do not read the headers of the message they are given
 const dataOnlyDeserializers = new Set<unknown>([noopDeserializer, stringDeserializer, jsonDeserializer])
+
+/*
+  Replaces each record once it is delivered, so that a handled message does not stay in memory until the rest of its
+  batch is delivered. Its offset is before any other one, so a resumed delivery skips it.
+*/
+const deliveredRecord: KafkaRecord = {
+  length: 0,
+  attributes: 0,
+  timestampDelta: 0n,
+  offsetDelta: -1,
+  key: null,
+  value: null,
+  headers: []
+}
 
 export function defaultCorruptedMessageHandler (): boolean {
   return true
@@ -1716,7 +1731,7 @@ export class MessagesStream<
               continue
             }
 
-            if (batch.rawRecords) {
+            if (batch.undecodedRecords) {
               try {
                 decodeRawRecordsBatch(batch)
               } catch {
@@ -2068,6 +2083,8 @@ export class MessagesStream<
                   consumerReceivesChannel.end.publish(diagnosticContext)
                 }
               }
+
+              batch.records[index] = deliveredRecord
             }
 
             if (roundEnded) {

@@ -1,4 +1,4 @@
-import { int64ZigZagDecode, intZigZagDecode, OutOfBoundsError } from '@platformatic/dynamic-buffer'
+import { type DynamicBuffer, int64ZigZagDecode, intZigZagDecode, OutOfBoundsError } from '@platformatic/dynamic-buffer'
 import { CorruptedRecordsBatchError, UnsupportedCompressionError } from '../errors.ts'
 import type { NumericMap } from '../utils.ts'
 import {
@@ -181,10 +181,12 @@ export interface RecordsBatch {
   records: KafkaRecord[]
   rawRecords?: Buffer
   recordsCount?: number
+  // The records which decodeRawRecordsBatch still has to decode
+  undecodedRecords?: Buffer | DynamicBuffer
 }
 
 export interface RecordsContext {
-  // With 'data' the control batches are still decoded
+  // With 'data' the control batches, and the ones with a single uncompressed record, are still decoded
   rawRecords?: boolean | 'data'
 }
 
@@ -727,8 +729,19 @@ export function readRecordsBatch (
 
   const recordsLength = reader.readInt32()
 
-  if (rawRecords === 'data' && batch.attributes & IS_CONTROL) {
+  // A single record which is not compressed takes no more memory once decoded
+  const single = recordsLength === 1 && (batch.attributes & IS_COMPRESSED) === 0
+  if (rawRecords === 'data' && (batch.attributes & IS_CONTROL || single)) {
     rawRecords = false
+  }
+
+  // Records which span several chunks are only copied when they are decoded, not all at once for a whole response
+  if (rawRecords === 'data' && !(checkCrc && batch.magic === CURRENT_RECORD_VERSION)) {
+    const recordsEnd = initialPosition + BATCH_HEAD + batch.length
+    batch.undecodedRecords = reader.buffer.subarray(reader.position, recordsEnd)
+    batch.recordsCount = recordsLength
+    reader.position = recordsEnd
+    return batch
   }
 
   // The raw records are returned as they are, whatever their compression is
@@ -765,7 +778,11 @@ export function readRecordsBatch (
 
   // Preserve the wire payload without decompressing or allocating individual records.
   if (rawRecords) {
-    batch.rawRecords = records
+    if (rawRecords === 'data') {
+      batch.undecodedRecords = records
+    } else {
+      batch.rawRecords = records
+    }
     batch.recordsCount = recordsLength
     return batch
   }
@@ -788,10 +805,10 @@ export function decodeRawRecordsBatch (batch: RecordsBatch): void {
     throw new UnsupportedCompressionError(`Unsupported compression algorithm with bitmask ${compression}`)
   }
 
-  readRecords(algorithm.decompressSync(batch.rawRecords!), batch.recordsCount!, batch.records)
+  readRecords(algorithm.decompressSync(batch.undecodedRecords!.slice()), batch.recordsCount!, batch.records)
 
   // Deleting the properties instead would make the batch slower to read
-  batch.rawRecords = undefined
+  batch.undecodedRecords = undefined
   batch.recordsCount = undefined
 }
 

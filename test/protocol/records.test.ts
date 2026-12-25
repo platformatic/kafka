@@ -8,6 +8,7 @@ import {
   createRecord,
   createRecordsBatch,
   createRecordsBatchAsync,
+  decodeRawRecordsBatch,
   NumericMap,
   Reader,
   readRecord,
@@ -65,6 +66,43 @@ test('raw batches do not parse malformed records', () => {
   deepStrictEqual(batch.records, [])
   strictEqual(batch.recordsCount, 1)
   deepStrictEqual(batch.rawRecords, buffer.subarray(61))
+})
+
+for (const checkCrcs of [false, true]) {
+  test(`records which span several chunks are decoded on demand (checkCrcs: ${checkCrcs})`, () => {
+    const writer = createRecordsBatch(
+      Array.from({ length: 10 }, (_, i) => ({ topic: 'topic', value: Buffer.from(`value-${i}`) })),
+      { compression: 'gzip' }
+    )
+    const buffer = Buffer.from(writer.buffer)
+    const middle = 61 + Math.floor((buffer.length - 61) / 2)
+    const reader = Reader.from(new DynamicBuffer([buffer.subarray(0, middle), buffer.subarray(middle), buffer]))
+    const [batch, next] = readRecordsBatches(reader, 'data', checkCrcs)
+
+    strictEqual(reader.remaining, 0)
+    deepStrictEqual(batch.records, [])
+    // Without a CRC to check, the chunks are referenced rather than copied into a new buffer
+    strictEqual(DynamicBuffer.isDynamicBuffer(batch.undecodedRecords), !checkCrcs)
+    if (!checkCrcs) {
+      strictEqual((batch.undecodedRecords as DynamicBuffer).buffers[0].buffer, buffer.buffer)
+    }
+
+    decodeRawRecordsBatch(batch)
+    decodeRawRecordsBatch(next)
+    strictEqual(batch.undecodedRecords, undefined)
+    deepStrictEqual(batch.records, readRecordsBatch(Reader.from(buffer)).records)
+    deepStrictEqual(next.records, batch.records)
+  })
+}
+
+test('a single record is decoded at once, unless it is compressed', () => {
+  for (const compression of ['none', 'gzip'] as const) {
+    const writer = createRecordsBatch([{ topic: 'topic', value: Buffer.from('value') }], { compression })
+    const batch = readRecordsBatch(Reader.from(writer), 'data')
+
+    strictEqual(batch.records.length, compression === 'none' ? 1 : 0)
+    strictEqual(typeof batch.undecodedRecords, compression === 'none' ? 'undefined' : 'object')
+  }
 })
 
 test('raw parsing does not affect default decoding', () => {

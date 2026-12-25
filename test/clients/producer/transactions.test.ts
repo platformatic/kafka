@@ -1,7 +1,7 @@
 import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import {
   type FindCoordinatorRequest,
   type FindCoordinatorResponse
@@ -17,9 +17,11 @@ import {
   type Connection,
   EndTxnId,
   type Message,
+  type MessageConsumerMetadata,
   MessagesStreamModes,
   MultipleErrors,
   ProduceAcks,
+  type Producer,
   producerTransactionsChannel,
   ProtocolError,
   UnsupportedApiError,
@@ -38,7 +40,8 @@ import {
   mockedOperationId,
   mockMetadata,
   mockMethod,
-  mockUnavailableAPI
+  mockUnavailableAPI,
+  waitFor
 } from '../../helpers.ts'
 
 // EndTxn below v5 keeps the producer on the first version of the transaction protocol, which adds the partitions itself
@@ -1371,6 +1374,290 @@ test('addOffset should handle errors from the API', async t => {
       strictEqual((error as Error).message.includes(mockedErrorMessage), true)
       return true
     }
+  )
+})
+
+async function consumeForOffsets (t: TestContext, producer: Producer, partitions: number[], perPartition: number) {
+  const topic = await createTopic(t, true, partitions.length)
+
+  for (let i = 0; i < perPartition; i++) {
+    await producer.send({ messages: partitions.map(partition => ({ topic, partition, value: Buffer.from('value') })) })
+  }
+
+  const consumer = createConsumer(t, { autocommit: false })
+  const stream = await consumer.consume({ topics: [topic], mode: MessagesStreamModes.EARLIEST, maxWaitTime: 500 })
+  const messages: Message[] = []
+
+  for await (const message of stream) {
+    messages.push(message)
+
+    if (messages.length === partitions.length * perPartition) {
+      break
+    }
+  }
+
+  // The offsets are visible shortly after the transaction is committed
+  async function verifyCommitted (expected: bigint[]): Promise<void> {
+    await waitFor(
+      async () => {
+        const offsets = await consumer.listCommittedOffsets({ topics: [{ topic, partitions }] })
+        deepStrictEqual(offsets.get(topic), expected)
+      },
+      { timeout: 10000 }
+    )
+  }
+
+  return { consumer, messages, verifyCommitted }
+}
+
+// Runs the handler instead of each request of an API
+function interceptRequests (
+  producer: Producer,
+  apiName: string,
+  handler: (send: () => void, args: any[]) => void
+): void {
+  mockMethod(
+    producer,
+    kGetApi,
+    () => true,
+    null,
+    undefined,
+    (original, name, callback, ...rest) => {
+      if (name !== apiName) {
+        original(name, callback, ...rest)
+        return true
+      }
+
+      original(
+        name,
+        (error: Error | null, api: any) => {
+          const intercepted = (...args: any[]) => handler(() => api(...args), args)
+          // The version of the transaction protocol is chosen from the versions of the APIs
+          callback(error, Object.assign(intercepted, { version: api?.version }))
+        },
+        ...rest
+      )
+      return true
+    }
+  )
+}
+
+test('addOffset should commit the offsets of all the concurrent calls', async t => {
+  const producer = createProducer(t, { idempotent: true, transactionalId: randomUUID() })
+  const { consumer, messages, verifyCommitted } = await consumeForOffsets(t, producer, [0, 1, 2], 2)
+
+  const transaction = await producer.beginTransaction()
+  await transaction.addConsumer(consumer)
+  await Promise.all(messages.map(message => transaction.addOffset(message)))
+  await transaction.commit()
+
+  await verifyCommitted([2n, 2n, 2n])
+})
+
+test('addOffset should not go back to an older offset when a call is retried', async t => {
+  const producer = createProducer(t, { idempotent: true, transactionalId: randomUUID(), retryDelay: 100 })
+  const { consumer, messages, verifyCommitted } = await consumeForOffsets(t, producer, [0], 3)
+  let requests = 0
+
+  interceptRequests(producer, 'TxnOffsetCommit', (send, args) => {
+    if (++requests === 1) {
+      args.at(-1)(new ProtocolError('CONCURRENT_TRANSACTIONS'))
+      return
+    }
+
+    send()
+  })
+
+  const transaction = await producer.beginTransaction()
+  await transaction.addConsumer(consumer)
+  await Promise.all(messages.map(message => transaction.addOffset(message)))
+  await transaction.commit()
+
+  strictEqual(requests >= 4, true)
+  await verifyCommitted([3n])
+})
+
+test('addOffset should not commit the offset of a rejected call', async t => {
+  const { consumer, messages, verifyCommitted } = await consumeForOffsets(t, createProducer(t), [0], 3)
+  // This producer has no metadata of the topic yet, so both calls are waiting before the first request is sent
+  const producer = createProducer(t, { idempotent: true, transactionalId: randomUUID() })
+
+  const metadata = messages[2].metadata.consumer as MessageConsumerMetadata
+  const staleMessage = {
+    ...messages[2],
+    metadata: { ...messages[2].metadata, consumer: { ...metadata, generationId: metadata.generationId - 1 } }
+  } as Message
+
+  const transaction = await producer.beginTransaction()
+  await transaction.addConsumer(consumer)
+  const results = await Promise.allSettled([transaction.addOffset(messages[0]), transaction.addOffset(staleMessage)])
+  await transaction.commit()
+
+  deepStrictEqual(
+    results.map(result => result.status),
+    ['fulfilled', 'rejected']
+  )
+  await verifyCommitted([1n])
+})
+
+test('addOffset should not wait for a call of an aborted transaction', async t => {
+  const producer = createProducer(t, { idempotent: true, transactionalId: randomUUID() })
+  const { consumer, messages, verifyCommitted } = await consumeForOffsets(t, producer, [0], 1)
+  const { promise: received, resolve: onReceived } = Promise.withResolvers<() => void>()
+  let requests = 0
+
+  interceptRequests(producer, 'TxnOffsetCommit', (send, args) => {
+    // Hold the response of the first transaction
+    if (++requests === 1) {
+      const callback = args.at(-1)
+      args[args.length - 1] = (...response: any[]) => onReceived(() => callback(...response))
+    }
+
+    send()
+  })
+
+  const aborted = await producer.beginTransaction()
+  await aborted.addConsumer(consumer)
+  const pending = aborted.addOffset(messages[0])
+  const complete = await received
+  await aborted.abort()
+
+  const transaction = await producer.beginTransaction()
+  await transaction.addConsumer(consumer)
+  const added = transaction.addOffset(messages[0])
+  complete()
+  await Promise.all([pending, added])
+  await transaction.commit()
+
+  strictEqual(requests >= 2, true)
+  await verifyCommitted([1n])
+})
+
+test('addOffset should not be retried in the transaction which follows an aborted one', async t => {
+  const producer = createProducer(t, { idempotent: true, transactionalId: randomUUID(), retryDelay: 100 })
+  const { consumer, messages, verifyCommitted } = await consumeForOffsets(t, producer, [0], 3)
+  const { promise: received, resolve: onReceived } = Promise.withResolvers<() => void>()
+  let requests = 0
+
+  interceptRequests(producer, 'TxnOffsetCommit', (send, args) => {
+    // Hold the first response, which is an error that can be retried, until the next transaction is open
+    if (++requests === 1) {
+      onReceived(() => args.at(-1)(new ProtocolError('COORDINATOR_LOAD_IN_PROGRESS')))
+      return
+    }
+
+    send()
+  })
+
+  const aborted = await producer.beginTransaction()
+  await aborted.addConsumer(consumer)
+  const stale = Promise.allSettled([aborted.addOffset(messages[2])])
+  const fail = await received
+  await aborted.abort()
+
+  const transaction = await producer.beginTransaction()
+  await transaction.addConsumer(consumer)
+  await transaction.addOffset(messages[0])
+  fail()
+  const [result] = await stale
+  await transaction.commit()
+
+  await verifyCommitted([1n])
+  strictEqual(result.status, 'rejected')
+  strictEqual(result.reason.errors.at(-1).message, 'The transaction ended before the request was sent.')
+})
+
+test('commit should not wait for the commit of a cancelled transaction', async t => {
+  const producer = createProducer(t, { idempotent: true, transactionalId: randomUUID(), retryDelay: 100 })
+  const { consumer, messages, verifyCommitted } = await consumeForOffsets(t, producer, [0], 1)
+  const { promise: received, resolve: onReceived } = Promise.withResolvers<() => void>()
+  let requests = 0
+
+  interceptRequests(producer, 'EndTxn', (send, args) => {
+    // Hold the first response, which is an error that can be retried, until the next transaction is committed
+    if (++requests === 1) {
+      onReceived(() => args.at(-1)(new ProtocolError('COORDINATOR_LOAD_IN_PROGRESS')))
+      return
+    }
+
+    send()
+  })
+
+  const cancelled = await producer.beginTransaction()
+  const pending = Promise.allSettled([cancelled.commit()])
+  const fail = await received
+  await cancelled.cancel()
+
+  const transaction = await producer.beginTransaction()
+  await transaction.addConsumer(consumer)
+  await transaction.addOffset(messages[0])
+  const committed = transaction.commit()
+  fail()
+  await committed
+  await pending
+
+  await verifyCommitted([1n])
+})
+
+test('addConsumer should add the groups of all the concurrent calls', async t => {
+  const producer = createProducer(t, {
+    idempotent: true,
+    transactionalId: randomUUID(),
+    apiVersions: transactionsV1ApiVersions
+  })
+  const consumers = [createConsumer(t), createConsumer(t)]
+  const transaction = await producer.beginTransaction()
+  const groups: string[] = []
+
+  mockMethod(
+    producer,
+    kGetApi,
+    () => true,
+    null,
+    undefined,
+    (original, name, callback) => {
+      if (name !== 'AddOffsetsToTxn') {
+        original(name, callback)
+        return true
+      }
+
+      callback(null, (...args: any[]) => {
+        groups.push(args[4])
+        setImmediate(args.at(-1), null, {})
+      })
+      return true
+    }
+  )
+
+  await Promise.all(consumers.map(consumer => transaction.addConsumer(consumer)))
+  deepStrictEqual(
+    groups,
+    consumers.map(consumer => consumer.groupId)
+  )
+
+  await transaction.cancel()
+})
+
+test('send should add the partitions of all the concurrent calls to the transaction', async t => {
+  const producer = createProducer(t, {
+    idempotent: true,
+    transactionalId: randomUUID(),
+    apiVersions: transactionsV1ApiVersions
+  })
+  const testTopic = await createTopic(t, true, 3)
+  const transaction = await producer.beginTransaction()
+
+  // Without its partition in the transaction, a request is rejected by the broker
+  const results = await Promise.all(
+    [0, 1, 2].map(partition =>
+      transaction.send({ messages: [{ topic: testTopic, partition, value: Buffer.from('value') }] })
+    )
+  )
+  await transaction.commit()
+
+  deepStrictEqual(
+    results.map(result => result.offsets?.[0].partition),
+    [0, 1, 2]
   )
 })
 

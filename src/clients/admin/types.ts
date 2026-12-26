@@ -100,10 +100,6 @@ export interface CreateTopicsOptions {
   configs?: CreateTopicsRequestTopicConfig[]
 }
 
-export interface ListTopicsOptions {
-  includeInternals?: boolean
-}
-
 export interface DeleteTopicsOptions {
   topics: string[]
 }

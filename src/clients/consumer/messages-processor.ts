@@ -145,14 +145,18 @@ export class MessagesProcessor<Key, Value, HeaderKey, HeaderValue> {
 
   async run (isRevoked?: (message: unknown) => boolean): Promise<void> {
     const iterator = this.#stream.iterator({ destroyOnReturn: false })
-    const { promise: failed, resolve: fail } = Promise.withResolvers<void>()
-    this.#fail = fail
 
     try {
       while (!this.#failure) {
         // A failure must not wait for the next message, which may never come
         const next = iterator.next()
-        const result = await Promise.race([next, failed])
+
+        // Not Promise.race() with a promise which lives as long as the run: each race would add a reaction to it, and
+        // every message read would be retained until the end
+        const { promise, resolve, reject } = Promise.withResolvers<Awaited<typeof next> | void>()
+        this.#fail = resolve
+        next.then(resolve, reject)
+        const result = await promise
 
         if (!result || this.#failure) {
           next.catch(noop)

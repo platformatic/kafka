@@ -352,92 +352,10 @@ jobs:
           path: regression/artifacts
           if-no-files-found: ignore
 
-  performance:
-    name: Performance / Kafka ${{ matrix.kafka-version }} / ${{ matrix.suite }}
-    strategy:
-      fail-fast: false
-      # Only one benchmark job may use the dedicated hardware at a time.
-      max-parallel: 1
-      matrix:
-        kafka-version: [7.5.0, 7.6.0, 7.7.0, 7.8.0, 7.9.0, 8.0.0, 8.1.0, 8.2.0]
-        suite: [performance, produce, consume]
-        include:
-          - kafka-version: 1.1.0
-            suite: produce
-          - kafka-version: 1.1.0
-            suite: consume
-    runs-on: [self-hosted, kafka-regression]
-    environment: regression
-    timeout-minutes: 180
-    env:
-      KAFKA_VERSION: ${{ matrix.kafka-version }}
-      # Keep the existing baseline lane identity; reports distinguish each isolated workload.
-      REGRESSION_LANE: linux-kafka-${{ matrix.kafka-version }}-node-24
-      PERFORMANCE_LANE: performance-kafka-${{ matrix.kafka-version }}-${{ matrix.suite }}-node-24
-      COMPOSE_PROJECT_NAME: performance-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
-      COMPOSE_FILE: ${{ matrix.kafka-version == '1.1.0' && 'docker-compose.legacy.yml' || (matrix.suite == 'performance' && 'docker-compose.yml' || 'docker-compose.yml:docker-compose.perf.yml') }}
-      KAFKA_SINGLE_PORT: ${{ matrix.kafka-version == '1.1.0' && '29001' || '9001' }}
-      PROTOCOL_BENCH_BROKERS: ${{ matrix.kafka-version == '1.1.0' && 'localhost:29001' || 'localhost:9001' }}
-      PROTOCOL_TIER: ${{ matrix.kafka-version == '1.1.0' && '2' || '1' }}
-      PERFORMANCE_SUITE: ${{ matrix.suite }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-      - name: Use supported Node.js Version
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: 26.x
-      - name: Setup pnpm
-        uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
-        with:
-          version: 12.30.1
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Build
-        run: pnpm run build
-      - name: Start performance cluster
-        run: |
-          if [ "$PERFORMANCE_SUITE" = performance ]; then
-            docker compose up -d --wait broker-cluster-1 broker-cluster-2 broker-cluster-3
-          else
-            docker compose up -d --wait broker-single
-          fi
-      - name: Run performance suite
-        run: |
-          if [ "$PERFORMANCE_SUITE" = performance ]; then
-            bash ./scripts/run-regression-suite.sh performance "$KAFKA_VERSION" "$PERFORMANCE_LANE"
-          else
-            bash ./scripts/run-regression-suite.sh protocol "$KAFKA_VERSION" "$PERFORMANCE_LANE" "$PROTOCOL_TIER" "$PERFORMANCE_SUITE"
-          fi
-      - name: Collect performance diagnostics
-        if: always()
-        run: bash ./scripts/collect-kafka-diagnostics.sh "$PERFORMANCE_LANE"
-      - name: Stop performance cluster
-        if: always()
-        run: docker compose down --volumes --remove-orphans
-      - name: Upload performance artifacts
-        if: always()
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
-        env:
-          ARTIFACT_NAME: regression-artifacts-performance-${{ matrix.kafka-version }}-${{ matrix.suite }}
-        with:
-          script: |
-            const { pathToFileURL } = require('node:url')
-            const { uploadArtifacts } = await import(pathToFileURL(`${process.env.GITHUB_WORKSPACE}/scripts/upload-artifacts.js`).href)
-            await uploadArtifacts(process.env.ARTIFACT_NAME, 'regression/artifacts')
-
   report:
     name: Report regression results
     environment: regression
-    needs:
-      [
-        modern-regression,
-        redpanda-regression,
-        eventhubs-regression,
-        oracle-authentication,
-        legacy-regression,
-        performance
-      ]
+    needs: [modern-regression, redpanda-regression, eventhubs-regression, oracle-authentication, legacy-regression]
     if: ${{ always() }}
     runs-on: ubuntu-26.04
     steps:
@@ -454,7 +372,6 @@ jobs:
           EVENTHUBS_RESULT: ${{ needs.eventhubs-regression.result }}
           ORACLE_RESULT: ${{ needs.oracle-authentication.result }}
           LEGACY_RESULT: ${{ needs.legacy-regression.result }}
-          PERFORMANCE_RESULT: ${{ needs.performance.result }}
         run: |
           summary=regression/artifacts/regression-summary.md
           mkdir -p regression/artifacts
@@ -501,22 +418,6 @@ jobs:
             else
               printf 'Legacy lane report was not produced.\n'
             fi
-            printf '\n## Performance — dedicated runner\n\n'
-            printf -- '- Matrix result: `%s`\n\n' "$PERFORMANCE_RESULT"
-            for version in 7.5.0 7.6.0 7.7.0 7.8.0 7.9.0 8.0.0 8.1.0 8.2.0 1.1.0; do
-              for suite in performance produce consume; do
-                if [ "$version" = 1.1.0 ] && [ "$suite" = performance ]; then
-                  continue
-                fi
-                report="regression/artifacts/performance-kafka-${version}-${suite}-node-24-report.md"
-                if [ -f "$report" ]; then
-                  cat "$report"
-                else
-                  printf '### Kafka %s / %s\n\nNo performance report was produced.\n' "$version" "$suite"
-                fi
-                printf '\n'
-              done
-            done
           } > "$summary"
           cp "$summary" "$GITHUB_STEP_SUMMARY"
       - name: Upload aggregate regression report
@@ -527,7 +428,7 @@ jobs:
           path: regression/artifacts
           if-no-files-found: ignore
       - name: Notify regression failure on Slack
-        if: ${{ always() && (needs.modern-regression.result != 'success' || needs.redpanda-regression.result != 'success' || needs.eventhubs-regression.result == 'failure' || needs.eventhubs-regression.result == 'cancelled' || (github.ref == 'refs/heads/main' && needs.eventhubs-regression.result != 'success') || needs.oracle-authentication.result == 'failure' || needs.oracle-authentication.result == 'cancelled' || (github.ref == 'refs/heads/main' && needs.oracle-authentication.result != 'success') || needs.legacy-regression.result != 'success' || needs.performance.result != 'success') }}
+        if: ${{ always() && (needs.modern-regression.result != 'success' || needs.redpanda-regression.result != 'success' || needs.eventhubs-regression.result == 'failure' || needs.eventhubs-regression.result == 'cancelled' || (github.ref == 'refs/heads/main' && needs.eventhubs-regression.result != 'success') || needs.oracle-authentication.result == 'failure' || needs.oracle-authentication.result == 'cancelled' || (github.ref == 'refs/heads/main' && needs.oracle-authentication.result != 'success') || needs.legacy-regression.result != 'success') }}
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
           REGRESSION_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -537,16 +438,15 @@ jobs:
           EVENTHUBS_RESULT: ${{ needs.eventhubs-regression.result }}
           ORACLE_RESULT: ${{ needs.oracle-authentication.result }}
           LEGACY_RESULT: ${{ needs.legacy-regression.result }}
-          PERFORMANCE_RESULT: ${{ needs.performance.result }}
         run: |
           message=$(printf \
-            'Kafka regression tests did not complete successfully.\nRepository: %s\nCommit: %.12s\nModern: %s\nRedpanda: %s\nEvent Hubs: %s\nOracle Streaming: %s\nLegacy: %s\nPerformance: %s\nRun: %s' \
-            "$GITHUB_REPOSITORY" "$REGRESSION_HEAD_SHA" "$MODERN_RESULT" "$REDPANDA_RESULT" "$EVENTHUBS_RESULT" "$ORACLE_RESULT" "$LEGACY_RESULT" "$PERFORMANCE_RESULT" "$REGRESSION_RUN_URL")
+            'Kafka regression tests did not complete successfully.\nRepository: %s\nCommit: %.12s\nModern: %s\nRedpanda: %s\nEvent Hubs: %s\nOracle Streaming: %s\nLegacy: %s\nRun: %s' \
+            "$GITHUB_REPOSITORY" "$REGRESSION_HEAD_SHA" "$MODERN_RESULT" "$REDPANDA_RESULT" "$EVENTHUBS_RESULT" "$ORACLE_RESULT" "$LEGACY_RESULT" "$REGRESSION_RUN_URL")
           jq -n --arg text "$message" '{ text: $text }' | \
             curl --fail-with-body --retry 3 \
               --header 'content-type: application/json' \
               --data-binary @- \
               "$SLACK_WEBHOOK_URL"
       - name: Fail aggregate job when a lane failed
-        if: ${{ always() && (needs.modern-regression.result != 'success' || needs.redpanda-regression.result != 'success' || needs.eventhubs-regression.result == 'failure' || needs.eventhubs-regression.result == 'cancelled' || (github.ref == 'refs/heads/main' && needs.eventhubs-regression.result != 'success') || needs.oracle-authentication.result == 'failure' || needs.oracle-authentication.result == 'cancelled' || (github.ref == 'refs/heads/main' && needs.oracle-authentication.result != 'success') || needs.legacy-regression.result != 'success' || needs.performance.result != 'success') }}
+        if: ${{ always() && (needs.modern-regression.result != 'success' || needs.redpanda-regression.result != 'success' || needs.eventhubs-regression.result == 'failure' || needs.eventhubs-regression.result == 'cancelled' || (github.ref == 'refs/heads/main' && needs.eventhubs-regression.result != 'success') || needs.oracle-authentication.result == 'failure' || needs.oracle-authentication.result == 'cancelled' || (github.ref == 'refs/heads/main' && needs.oracle-authentication.result != 'success') || needs.legacy-regression.result != 'success') }}
         run: exit 1

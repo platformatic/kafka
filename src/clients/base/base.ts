@@ -46,9 +46,10 @@ import {
   type BrokerWithRack,
   type ClusterMetadata,
   type ClusterTopicMetadata,
+  type ListTopicsOptions,
   type MetadataOptions
 } from './types.ts'
-import { baseOptionsValidator, metadataOptionsValidator } from './validators.ts'
+import { baseOptionsValidator, listTopicsOptionsValidator, metadataOptionsValidator } from './validators.ts'
 
 export const kClientId = Symbol('plt.kafka.base.clientId')
 export const kBootstrapBrokers = Symbol('plt.kafka.base.bootstrapBrokers')
@@ -61,6 +62,7 @@ export const kConnections = Symbol('plt.kafka.base.connections')
 export const kCreateConnectionPool = Symbol('plt.kafka.base.createConnectionPool')
 export const kClosed = Symbol('plt.kafka.base.closed')
 export const kListApis = Symbol('plt.kafka.base.listApis')
+export const kFeatures = Symbol('plt.kafka.base.features')
 export const kMetadata = Symbol('plt.kafka.base.metadata')
 export const kAcceptMetadataResponse = Symbol('plt.kafka.base.acceptMetadataResponse')
 export const kCheckNotClosed = Symbol('plt.kafka.base.checkNotClosed')
@@ -88,6 +90,27 @@ export interface NodeEndpoint extends BrokerWithRack {
 }
 
 let currentInstance = 0
+
+// The levels of the features which all the brokers have agreed on. Only ApiVersions v3 or later reports them.
+function finalizedFeatures (
+  response: ApiVersionsResponse & {
+    finalizedFeaturesEpoch?: bigint
+    finalizedFeatures?: { name: string; maxVersionLevel: number }[]
+  }
+): Map<string, number> {
+  const features = new Map<string, number>()
+
+  // The list is only valid when its epoch is known
+  if ((response.finalizedFeaturesEpoch ?? -1n) < 0n) {
+    return features
+  }
+
+  for (const feature of response.finalizedFeatures ?? []) {
+    features.set(feature.name, feature.maxVersionLevel)
+  }
+
+  return features
+}
 
 interface KnownBroker extends BrokerWithRack {
   lastSeen: number
@@ -127,6 +150,7 @@ export class Base<
   [kContext]: unknown;
   [kBootstrapBrokers]: Broker[];
   [kApis]: ApiVersionsResponseApi[];
+  [kFeatures]: Map<string, number> | undefined;
   [kOptions]: OptionsType;
   [kConnections]: ConnectionPool;
   [kClosed]: boolean;
@@ -271,6 +295,39 @@ export class Base<
     return callback[kCallbackPromise]
   }
 
+  listTopics (options: ListTopicsOptions, callback: Callback<string[]>): void
+  listTopics (options?: ListTopicsOptions): Promise<string[]>
+  listTopics (options?: ListTopicsOptions, callback?: CallbackWithPromise<string[]>): void | Promise<string[]> {
+    if (!callback) {
+      callback = createPromisifiedCallback<string[]>()
+    }
+
+    if (this[kCheckNotClosed](callback)) {
+      return callback[kCallbackPromise]
+    }
+
+    if (!options) {
+      options = {}
+    }
+
+    const validationError = this[kValidateOptions](options, listTopicsOptionsValidator, '/options', false)
+    if (validationError) {
+      callback(validationError)
+      return callback[kCallbackPromise]
+    }
+
+    baseMetadataChannel.traceCallback(
+      this.#listTopics,
+      1,
+      createDiagnosticContext({ client: this, operation: 'listTopics', options }),
+      this,
+      options,
+      callback
+    )
+
+    return callback[kCallbackPromise]
+  }
+
   connectToBrokers (nodeIds: number[] | null, callback: CallbackWithPromise<Map<number, Connection>>): void
   connectToBrokers (nodeIds?: number[] | null): Promise<Map<number, Connection>>
   connectToBrokers (
@@ -412,12 +469,108 @@ export class Base<
               return
             }
 
+            this[kFeatures] = finalizedFeatures(metadata!)
             deduplicateCallback(null, metadata!.apiKeys)
           },
           0
         )
       },
       callback
+    )
+  }
+
+  #listTopics (options: ListTopicsOptions, callback: CallbackWithPromise<string[]>): void {
+    const includeInternals = options.includeInternals ?? false
+    const patterns = options.patterns
+
+    this[kPerformDeduplicated]<string[]>(
+      // Calls with a different includeInternals must not share the response
+      `listTopics-${includeInternals}`,
+      deduplicateCallback => {
+        this[kPerformWithRetry]<MetadataResponse>(
+          'metadata',
+          retryCallback => {
+            this[kGetBootstrapConnection]((error, connection) => {
+              if (error) {
+                retryCallback(error)
+                return
+              }
+
+              this[kGetApi]<MetadataRequest, MetadataResponse>('Metadata', (error, api) => {
+                if (error) {
+                  retryCallback(error)
+                  return
+                }
+
+                api!(connection!, null, false, false, (error, response) => {
+                  // Topic names remain usable when only partition metadata has errors.
+                  if (
+                    error instanceof ResponseError &&
+                    error.errors.length > 0 &&
+                    (error.response as MetadataResponse).topics.every(topic => topic.errorCode === 0) &&
+                    (error.response as MetadataResponse).topics.some(topic =>
+                      topic.partitions.some(partition => partition.errorCode !== 0)
+                    )
+                  ) {
+                    retryCallback(null, error.response as MetadataResponse)
+                    return
+                  }
+
+                  retryCallback(error, response)
+                })
+              })
+            })
+          },
+          (error, metadata) => {
+            if (error) {
+              deduplicateCallback(new MultipleErrors('Listing topics failed.', [error]))
+              return
+            }
+
+            const topics: Set<string> = new Set()
+
+            for (const { name, isInternal } of metadata!.topics) {
+              /* c8 ignore next 3 - Sometimes internal topics might be returned by Kafka */
+              if (isInternal && !includeInternals) {
+                continue
+              }
+
+              topics.add(name!)
+            }
+
+            deduplicateCallback(null, Array.from(topics).sort())
+          },
+          0
+        )
+      },
+      (error, topics) => {
+        if (error) {
+          callback(error)
+          return
+        } else if (!patterns) {
+          callback(null, topics)
+          return
+        }
+
+        const filtered: string[] = []
+        for (const topic of topics!) {
+          let valid = false
+
+          for (const pattern of patterns) {
+            // search() ignores lastIndex, which test() would advance for a global or sticky expression
+            if (typeof pattern === 'string' ? pattern === topic : topic.search(pattern) !== -1) {
+              valid = true
+              break
+            }
+          }
+
+          if (valid) {
+            filtered.push(topic)
+          }
+        }
+
+        callback(null, filtered)
+      }
     )
   }
 
@@ -627,7 +780,8 @@ export class Base<
 
   [kGetApi]<RequestArguments extends Array<unknown>, ResponseType> (
     name: string,
-    callback: Callback<API<RequestArguments, ResponseType>>
+    callback: Callback<API<RequestArguments, ResponseType>>,
+    maxVersion?: number
   ) {
     const id = protocolAPIsByName[name]
     const supported = supportedApis[id]
@@ -646,7 +800,7 @@ export class Base<
         }
 
         this[kApis] = apis!
-        this[kGetApi](name, callback)
+        this[kGetApi](name, callback, maxVersion)
       })
 
       return
@@ -659,6 +813,12 @@ export class Base<
     }
 
     let candidateVersion = Math.min(broker.maxVersion, supported.maxVersion)
+
+    // Some requests must not use the newest versions, as those of a transaction of the first version of the protocol
+    if (typeof maxVersion === 'number') {
+      candidateVersion = Math.min(candidateVersion, maxVersion)
+    }
+
     let overriden = false
 
     const context: ApiVersionContext = {

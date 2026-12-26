@@ -42,7 +42,8 @@ start `broker-single` (which also starts ZooKeeper), and invoke `./scripts/run-p
 or `2 consume`. Use a fresh project for each sweep. Tier 2 disables codec pinning and remains a
 non-comparable sanity check. Do not apply the modern Compose file to the legacy project.
 
-CI creates separate jobs for each version and sweep. They execute sequentially on the dedicated runner;
+The [Performance Tests workflow](../../.github/workflows/performance.yml) creates separate CI jobs for each
+version and sweep. They execute sequentially on the dedicated runner;
 each job provisions its cluster once and collects diagnostics before removing it, even after failure.
 Keep local sweeps sequential too: distinct ports prevent collisions but do not isolate CPU and memory load.
 
@@ -110,7 +111,7 @@ A quick smoke run, roughly two minutes:
 ```bash
 PROTOCOL_BENCH_REPETITIONS=1 PROTOCOL_BENCH_WARMUPS=0 \
 PROTOCOL_BENCH_CONSUME=5000 PROTOCOL_BENCH_BATCH=5000 \
-  taskset -c 6,7 ./scripts/node benchmarks/protocol-versions/consume-versions.ts
+  taskset -c 6,7 node benchmarks/protocol-versions/consume-versions.ts
 ```
 
 ## Getting numbers that mean something

@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { test } from 'node:test'
 import * as apis from '../../../src/apis/index.ts'
+import { type MetadataResponse } from '../../../src/apis/metadata/metadata-v12.ts'
 import { createPromisifiedCallback } from '../../../src/apis/callbacks.ts'
 import {
   kBootstrapBrokers,
@@ -712,64 +713,31 @@ test('metadata should cache metadata according to metadataMaxAge', async t => {
 })
 
 test('metadata should only fetch missing topics if requested to', async t => {
-  const client = createBase(t, {
-    metadataMaxAge: 2000 // 2 second
-  })
-
-  // Keep topic creation outside the cache lifetime being measured.
+  const metadataMaxAge = 2000
+  const client = createBase(t, { metadataMaxAge })
   const testTopic1 = await createTopic(t, true)
   const testTopic2 = await createTopic(t, true)
 
-  // First metadata request should fetch from broker
-  const metadata1 = await client.metadata({
-    topics: [testTopic1],
-    autocreateTopics: true
-  })
+  // Both updates can occur in the same millisecond. Count metadata events to distinguish cache hits.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const updates: string[][] = []
+  client.on('client:metadata', metadata => updates.push([...metadata.topics.keys()]))
 
-  // Record the last update timestamp
-  const lastUpdate1 = metadata1.lastUpdate
+  const first = await client.metadata({ topics: [testTopic1] })
+  await client.metadata({ topics: [testTopic1] })
+  deepStrictEqual(updates, [[testTopic1]])
 
-  // Second immediate request should use cache
-  const metadata2 = await client.metadata({
-    topics: [testTopic1]
-  })
+  const second = await client.metadata({ topics: [testTopic2] })
+  const cached = await client.metadata({ topics: [testTopic1, testTopic2] })
+  deepStrictEqual(updates, [[testTopic1], [testTopic2]])
+  strictEqual(cached.topics.get(testTopic1), first.topics.get(testTopic1))
+  strictEqual(cached.topics.get(testTopic2), second.topics.get(testTopic2))
 
-  // The timestamps should be the same if cache was used
-  strictEqual(metadata2.lastUpdate, lastUpdate1)
-
-  // Make the two updates distinguishable even on a fast broker.
-  await sleep(1)
-
-  // Third request for a different topic should fetch from broker
-  const metadata3 = await client.metadata({
-    topics: [testTopic2],
-    autocreateTopics: true
-  })
-
-  const lastUpdate2 = metadata3.lastUpdate
-
-  strictEqual(metadata3.lastUpdate, lastUpdate2)
-  ok(metadata3.lastUpdate > lastUpdate1)
-
-  // Fourth request for the first topic should still use cache
-  const metadata4 = await client.metadata({
-    topics: [testTopic1, testTopic2]
-  })
-
-  strictEqual(metadata4.lastUpdate, lastUpdate2)
-  strictEqual(metadata4.topics.get(testTopic1)!.lastUpdate, lastUpdate1)
-  strictEqual(metadata4.topics.get(testTopic2)!.lastUpdate, lastUpdate2)
-
-  // Wait for cache to expire
-  await sleep(2500)
-
-  // Third request after delay should fetch from broker again
-  const metadata5 = await client.metadata({
-    topics: [testTopic1, testTopic2]
-  })
-
-  // The timestamp should be updated
-  strictEqual(metadata5.lastUpdate > lastUpdate2, true)
+  t.mock.timers.tick(metadataMaxAge + 1)
+  const refreshed = await client.metadata({ topics: [testTopic1, testTopic2] })
+  strictEqual(updates.length, 3)
+  deepStrictEqual(new Set(updates[2]), new Set([testTopic1, testTopic2]))
+  ok(refreshed.lastUpdate > second.lastUpdate)
 })
 
 test('metadata should support force update option', async t => {
@@ -2042,4 +2010,145 @@ test('updateLeaders should refuse the leaders it cannot apply', async t => {
     false
   )
   strictEqual(client.currentMetadata!.topics.get(topic)!.partitions[0].leaderEpoch, leaderEpoch + 1)
+})
+
+function mockListTopicsMetadata (client: Base, names: string[]) {
+  const response: MetadataResponse = {
+    throttleTimeMs: 0,
+    brokers: [],
+    clusterId: 'cluster',
+    controllerId: 0,
+    topics: names.map(name => ({
+      errorCode: 0,
+      name,
+      topicId: randomUUID(),
+      isInternal: name.startsWith('__'),
+      partitions: [],
+      topicAuthorizedOperations: 0
+    }))
+  }
+
+  const requests = { count: 0 }
+  const connection = {
+    send<ReturnType> (
+      _apiKey: number,
+      _apiVersion: number,
+      _payload: () => Writer,
+      _responseParser: ResponseParser<ReturnType>,
+      _hasRequestHeaderTaggedFields: boolean,
+      _hasResponseHeaderTaggedFields: boolean,
+      callback: Callback<ReturnType>
+    ) {
+      requests.count++
+      // Answer later, so that concurrent calls overlap
+      setImmediate(() => callback(null, response as ReturnType))
+    }
+  } as unknown as Connection
+
+  client[kApis] = [{ apiKey: 3, name: 'Metadata', minVersion: 12, maxVersion: 12 }]
+  client[kGetBootstrapConnection] = callback => callback(null, connection)
+
+  return requests
+}
+
+test('listTopics should filter the topics by patterns', async t => {
+  const client = createBase(t)
+  mockListTopicsMetadata(client, ['orders-2', 'payments', '__internal', 'orders-1', 'audit'])
+
+  deepStrictEqual(await client.listTopics(), ['audit', 'orders-1', 'orders-2', 'payments'])
+  deepStrictEqual(await client.listTopics({ patterns: [/^orders-/, 'payments'] }), [
+    'orders-1',
+    'orders-2',
+    'payments'
+  ])
+
+  // A string only matches the exact name
+  deepStrictEqual(await client.listTopics({ patterns: ['orders'] }), [])
+  deepStrictEqual(await client.listTopics({ patterns: [] }), [])
+
+  // A global expression matches the same topics every time
+  const global = /orders/g
+  deepStrictEqual(await client.listTopics({ patterns: [global] }), ['orders-1', 'orders-2'])
+  deepStrictEqual(await client.listTopics({ patterns: [global] }), ['orders-1', 'orders-2'])
+
+  // Internal topics are only matched when they are included
+  deepStrictEqual(await client.listTopics({ patterns: [/^__/] }), [])
+  deepStrictEqual(await client.listTopics({ patterns: [/^__/], includeInternals: true }), ['__internal'])
+})
+
+test('listTopics should not share the response of calls with a different includeInternals', async t => {
+  const client = createBase(t)
+  const requests = mockListTopicsMetadata(client, ['__internal', 'topic'])
+
+  const [withoutInternals, withInternals, again] = await Promise.all([
+    client.listTopics(),
+    client.listTopics({ includeInternals: true }),
+    client.listTopics({ patterns: [/./] })
+  ])
+
+  deepStrictEqual(withoutInternals, ['topic'])
+  deepStrictEqual(withInternals, ['__internal', 'topic'])
+  deepStrictEqual(again, ['topic'])
+  // Calls with the same includeInternals still share one request
+  strictEqual(requests.count, 2)
+})
+
+test('listTopics should list topics of the cluster', async t => {
+  const client = createBase(t)
+  const topic = await createTopic(t, true)
+
+  deepStrictEqual(await client.listTopics({ patterns: [topic] }), [topic])
+  deepStrictEqual(await client.listTopics({ patterns: [new RegExp(`^${topic}$`)] }), [topic])
+})
+
+test('listTopics should support diagnostic channels', async t => {
+  const client = createBase(t)
+  mockListTopicsMetadata(client, ['topic'])
+  const options = { patterns: ['topic'] }
+
+  const verifyTracingChannel = createTracingChannelVerifier(baseMetadataChannel, 'client', {
+    start (context: ClientDiagnosticEvent) {
+      deepStrictEqual(context, { client, operation: 'listTopics', options, operationId: mockedOperationId })
+    },
+    asyncStart (context: ClientDiagnosticEvent) {
+      deepStrictEqual(context.result, ['topic'])
+    },
+    error (context: ClientDiagnosticEvent) {
+      ok(typeof context === 'undefined')
+    }
+  })
+
+  await client.listTopics(options)
+  verifyTracingChannel()
+})
+
+test('listTopics should support the callback API', (t, done) => {
+  const client = createBase(t)
+  mockListTopicsMetadata(client, ['topic'])
+
+  client.listTopics({ patterns: [/^t/] }, (error, topics) => {
+    strictEqual(error, null)
+    deepStrictEqual(topics, ['topic'])
+    done()
+  })
+})
+
+test('listTopics should return validation error in strict mode', async t => {
+  const client = createBase(t, { strict: true })
+
+  // @ts-expect-error - Intentionally passing invalid patterns
+  await rejects(client.listTopics({ patterns: 'topic' }), { message: '/options/patterns must be array.' })
+  // @ts-expect-error - Intentionally passing invalid patterns
+  await rejects(client.listTopics({ patterns: [1] }), (error: Error) => {
+    ok(error instanceof UserError)
+    ok(error.message.includes('/options/patterns/0'))
+    return true
+  })
+})
+
+test('listTopics should fail when the client is closed', async t => {
+  const client = createBase(t)
+  await client.close()
+
+  await rejects(client.listTopics(), { message: 'Client is closed.' })
 })

@@ -13,7 +13,7 @@ on:
         type: boolean
         default: false
       skip_regression:
-        description: 'Skip requiring a successful regression run'
+        description: 'Skip requiring successful regression and performance runs'
         required: false
         type: boolean
         default: false
@@ -28,48 +28,48 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-      - name: Require successful regression
+      - name: Require successful regression and performance
         if: ${{ inputs.skip_regression != true }}
         id: regression
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          runs=$(gh api --method GET \
-            "repos/${GITHUB_REPOSITORY}/actions/workflows/regression.yml/runs" \
-            -f branch="$GITHUB_REF_NAME" \
-            -f head_sha="$GITHUB_SHA" \
-            -f per_page=100)
-          run=$(printf '%s' "$runs" | jq -c '.workflow_runs | sort_by(.created_at) | last // empty')
+          # Both independent workflows must validate the exact pre-bump commit.
+          for suite in regression performance; do
+            runs=$(gh api --method GET \
+              "repos/${GITHUB_REPOSITORY}/actions/workflows/${suite}.yml/runs" \
+              -f branch="$GITHUB_REF_NAME" \
+              -f head_sha="$GITHUB_SHA" \
+              -f per_page=100)
+            run=$(printf '%s' "$runs" | jq -c '.workflow_runs | sort_by(.created_at) | last // empty')
 
-          if [ -z "$run" ]; then
-            printf 'No regression run found for %s.\n' "$GITHUB_SHA" >&2
-            exit 1
-          fi
+            if [ -z "$run" ]; then
+              printf 'No %s run found for %s.\n' "$suite" "$GITHUB_SHA" >&2
+              exit 1
+            fi
 
-          run_id=$(printf '%s' "$run" | jq -r '.id')
-          status=$(printf '%s' "$run" | jq -r '.status')
-          conclusion=$(printf '%s' "$run" | jq -r '.conclusion')
-          run_url=$(printf '%s' "$run" | jq -r '.html_url')
+            run_id=$(printf '%s' "$run" | jq -r '.id')
+            status=$(printf '%s' "$run" | jq -r '.status')
+            conclusion=$(printf '%s' "$run" | jq -r '.conclusion')
+            run_url=$(printf '%s' "$run" | jq -r '.html_url')
 
-          if [ "$status" != 'completed' ] || [ "$conclusion" != 'success' ]; then
-            printf 'Regression run %s is not clean: status=%s, conclusion=%s\n%s\n' \
-              "$run_id" "$status" "$conclusion" "$run_url" >&2
-            exit 1
-          fi
+            if [ "$status" != 'completed' ] || [ "$conclusion" != 'success' ]; then
+              printf '%s run %s is not clean: status=%s, conclusion=%s\n%s\n' \
+                "$suite" "$run_id" "$status" "$conclusion" "$run_url" >&2
+              exit 1
+            fi
 
-          mkdir -p release-artifacts
-          gh run download "$run_id" \
-            --repo "$GITHUB_REPOSITORY" \
-            --name "regression-artifacts-${run_id}" \
-            --dir release-artifacts
+            mkdir -p release-artifacts
+            gh run download "$run_id" \
+              --repo "$GITHUB_REPOSITORY" \
+              --name "${suite}-artifacts-${run_id}" \
+              --dir release-artifacts
 
-          if [ ! -s release-artifacts/regression-summary.md ]; then
-            printf 'Regression run %s has no regression-summary.md artifact.\n' "$run_id" >&2
-            exit 1
-          fi
-
-          printf 'run-id=%s\n' "$run_id" >> "$GITHUB_OUTPUT"
-          printf 'run-url=%s\n' "$run_url" >> "$GITHUB_OUTPUT"
+            if [ ! -s "release-artifacts/${suite}-summary.md" ]; then
+              printf '%s run %s has no %s-summary.md artifact.\n' "$suite" "$run_id" "$suite" >&2
+              exit 1
+            fi
+          done
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
         with:
@@ -99,8 +99,8 @@ jobs:
         run: git push origin HEAD:${{ github.ref }}
       - name: Update npm
         run: npm install -g npm@11.16.0
-      - name: Stage release on NPM
-        run: pnpm stage publish --access public --tag ${{ inputs.prerelease == true && 'next' || 'latest' }} --provenance --publish-branch ${{ github.ref_name }} --no-git-checks
+      - name: Publish release on NPM
+        run: pnpm publish --access public --tag ${{ inputs.prerelease == true && 'next' || 'latest' }} --provenance --publish-branch ${{ github.ref_name }} --no-git-checks
       - name: Create draft release notes
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -122,13 +122,15 @@ jobs:
           compare="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$PREVIOUS_TAG...v$RELEASE_VERSION"
           printf "## What's Changed\n%s\n\n**Full Changelog**: %s\n" "$changes" "$compare" |
             gh release edit "v$RELEASE_VERSION" --repo "$GITHUB_REPOSITORY" --notes-file -
-      - name: Attach regression summary
+      - name: Attach regression and performance summaries
         if: ${{ inputs.skip_regression != true }}
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ steps.bump.outputs.version }}
         run: |
-          gh release upload "v$RELEASE_VERSION" release-artifacts/regression-summary.md
+          gh release upload "v$RELEASE_VERSION" \
+            release-artifacts/regression-summary.md \
+            release-artifacts/performance-summary.md
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

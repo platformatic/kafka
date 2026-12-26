@@ -303,7 +303,7 @@ export const protocolAPIsById: Record<number, string> = Object.freeze({
 })
 
 export const supportedApis: Record<number, SupportedAPI> = Object.freeze({
-  0: { name: 'Produce', id: 0, supported: true, minVersion: 3, maxVersion: 11 },
+  0: { name: 'Produce', id: 0, supported: true, minVersion: 3, maxVersion: 12 },
   1: { name: 'Fetch', id: 1, supported: true, minVersion: 4, maxVersion: 17 },
   2: { name: 'ListOffsets', id: 2, supported: true, minVersion: 0, maxVersion: 9 },
   3: { name: 'Metadata', id: 3, supported: true, minVersion: 0, maxVersion: 12 },
@@ -329,9 +329,9 @@ export const supportedApis: Record<number, SupportedAPI> = Object.freeze({
   23: { name: 'OffsetForLeaderEpoch', id: 23, supported: true, minVersion: 0, maxVersion: 4 },
   24: { name: 'AddPartitionsToTxn', id: 24, supported: true, minVersion: 0, maxVersion: 5 },
   25: { name: 'AddOffsetsToTxn', id: 25, supported: true, minVersion: 0, maxVersion: 4 },
-  26: { name: 'EndTxn', id: 26, supported: true, minVersion: 0, maxVersion: 4 },
+  26: { name: 'EndTxn', id: 26, supported: true, minVersion: 0, maxVersion: 5 },
   27: { name: 'WriteTxnMarkers', id: 27, supported: false, minVersion: -1, maxVersion: -1 },
-  28: { name: 'TxnOffsetCommit', id: 28, supported: true, minVersion: 0, maxVersion: 4 },
+  28: { name: 'TxnOffsetCommit', id: 28, supported: true, minVersion: 0, maxVersion: 5 },
   29: { name: 'DescribeAcls', id: 29, supported: true, minVersion: 0, maxVersion: 3 },
   30: { name: 'CreateAcls', id: 30, supported: true, minVersion: 0, maxVersion: 3 },
   31: { name: 'DeleteAcls', id: 31, supported: true, minVersion: 0, maxVersion: 3 },

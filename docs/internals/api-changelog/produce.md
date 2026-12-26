@@ -1,9 +1,10 @@
 # Produce (API key 0)
 
-Intended range: v3-v11.
+Intended range: v3-v12.
 
 | Version | Request                                              | Response                                     |
 | ------- | ---------------------------------------------------- | -------------------------------------------- |
+| v12     | Adds the partitions to the transaction (KIP-890).    | Unchanged.                                   |
 | v11     | Unchanged.                                           | Supports `TRANSACTION_ABORTABLE`.            |
 | v10     | Unchanged.                                           | Adds current leaders and node endpoints.     |
 | v9      | Uses flexible encoding and tagged fields.            | Uses flexible encoding and tagged fields.    |

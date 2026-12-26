@@ -2,7 +2,9 @@ import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { EventEmitter } from 'node:events'
 import { test, type TestContext } from 'node:test'
-import { setImmediate as nextTurn } from 'node:timers/promises'
+import { setImmediate } from 'node:timers/promises'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { kCreateConnectionPool } from '../../../src/clients/base/base.ts'
 import {
   type ClientDiagnosticEvent,
@@ -489,6 +491,55 @@ test('process should not read ahead more messages than the buffer of the stream'
   strictEqual(handled.length, messages.length)
 })
 
+test('process should not retain the messages which are already handled', async () => {
+  setFlagsFromString('--expose-gc')
+  const gc = runInNewContext('gc') as () => void
+
+  const total = 2000
+  const handled: WeakRef<object>[] = []
+  let retained = total
+
+  const stream = {
+    ...fakeStream(0, () => {}),
+    iterator () {
+      return (async function * () {
+        for (let i = 0; i < total; i++) {
+          yield {
+            topic: 'topic',
+            partition: 0,
+            offset: BigInt(i),
+            key: null,
+            commit (callback: (error?: Error) => void) {
+              callback()
+            }
+          }
+        }
+      })()
+    }
+  }
+
+  const processor = new MessagesProcessor<string, string, string, string>(
+    stream as unknown as MessagesStream<string, string, string, string>,
+    async message => {
+      handled.push(new WeakRef(message))
+
+      if (handled.length === total) {
+        // A WeakRef keeps its target until the end of the job which created it
+        await setImmediate()
+        gc()
+        retained = handled.filter(reference => reference.deref()).length
+      }
+    },
+    { concurrency: 1, ordering: 'partition' },
+    () => true
+  )
+
+  await processor.run()
+
+  // The processor compacts its queues after 1024 records, so it can still hold some of them
+  ok(retained < total * 0.75, `${retained} of the ${total} messages are still retained`)
+})
+
 test('process should run the messages of a partition at once with the none ordering', async t => {
   const topic = await createTopic(t, true)
   await produce(
@@ -906,10 +957,10 @@ test('process should forget revoked partition tracks before stale handlers finis
   })
 
   push(0n)
-  await nextTurn()
+  await setImmediate()
   reassign()
   push(10n)
-  await nextTurn()
+  await setImmediate()
 
   // The new assignment can commit before the old handler finishes.
   deepStrictEqual(committed, ['0:10'])
@@ -933,17 +984,17 @@ for (const ordering of ['key', 'partition'] as const) {
 
     push(0n)
     push(1n)
-    await nextTurn()
+    await setImmediate()
     deepStrictEqual(started, [0n])
     reassign()
     push(10n)
     push(11n)
-    await nextTurn()
+    await setImmediate()
     deepStrictEqual(started, [0n, 10n])
 
     // Completing the old handler must neither start offset 1 nor release offset 11 early.
     old.resolve()
-    await nextTurn()
+    await setImmediate()
     deepStrictEqual(started, [0n, 10n])
     current.resolve()
     stream.push(null)
@@ -977,10 +1028,10 @@ test('process should keep a reassigned track when skipping stale runnable entrie
   // Partition 1 occupies the only slot. Both assignments of partition 0 queue behind it.
   push(0n, 1)
   push(0n)
-  await nextTurn()
+  await setImmediate()
   reassign()
   push(10n)
-  await nextTurn()
+  await setImmediate()
   gate.resolve()
   stream.push(null)
   await processing

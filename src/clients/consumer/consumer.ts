@@ -72,6 +72,7 @@ import {
 import { type ConnectionPool } from '../../network/connection-pool.ts'
 import { type Connection } from '../../network/connection.ts'
 import { IS_CONTROL, IS_TRANSACTIONAL } from '../../protocol/records.ts'
+import { defaultAsyncDecompressionThreshold, withAsyncDecompression } from './async-decompression.ts'
 import { Writer } from '../../protocol/writer.ts'
 import {
   kAutocommit,
@@ -1249,6 +1250,13 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
               if (options.rawRecords === true) {
                 api = api!.bind({ rawRecords: true })
+              }
+
+              // true uses the default threshold, while a number is the threshold in bytes
+              const asyncDecompression = this[kOptions].asyncDecompression
+              if (options.rawRecords !== true && (asyncDecompression === true || typeof asyncDecompression === 'number')) {
+                const threshold = asyncDecompression === true ? defaultAsyncDecompressionThreshold : asyncDecompression
+                api = withAsyncDecompression(api!, threshold)
               }
 
               api!(

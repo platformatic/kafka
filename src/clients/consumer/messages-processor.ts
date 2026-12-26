@@ -41,6 +41,7 @@ const pendingPerHandler = 4
 interface Track<Key, Value, HeaderKey, HeaderValue> {
   entries: Entry<Key, Value, HeaderKey, HeaderValue>[]
   head: number
+  lanes: Map<string, Entry<Key, Value, HeaderKey, HeaderValue>[]>
   // The last message below which every message is done, which is the one to commit
   committable?: Message<Key, Value, HeaderKey, HeaderValue>
 }
@@ -110,7 +111,6 @@ export class MessagesProcessor<Key, Value, HeaderKey, HeaderValue> {
   #maxStarvedPending: number
   #isAssigned: (topic: string, partition: number) => boolean
   #tracks: Map<string, Track<Key, Value, HeaderKey, HeaderValue>>
-  #lanes: Map<string, Entry<Key, Value, HeaderKey, HeaderValue>[]>
   #runnable: Entry<Key, Value, HeaderKey, HeaderValue>[]
   #runnableHead: number
   #inflight: number
@@ -136,7 +136,6 @@ export class MessagesProcessor<Key, Value, HeaderKey, HeaderValue> {
     this.#maxStarvedPending = Math.max(this.#maxPending, stream.readableHighWaterMark)
     this.#isAssigned = isAssigned
     this.#tracks = new Map()
-    this.#lanes = new Map()
     this.#runnable = []
     this.#runnableHead = 0
     this.#inflight = 0
@@ -144,7 +143,7 @@ export class MessagesProcessor<Key, Value, HeaderKey, HeaderValue> {
     this.#commits = 0
   }
 
-  async run (): Promise<void> {
+  async run (isRevoked?: (message: unknown) => boolean): Promise<void> {
     const iterator = this.#stream.iterator({ destroyOnReturn: false })
 
     try {
@@ -166,6 +165,11 @@ export class MessagesProcessor<Key, Value, HeaderKey, HeaderValue> {
 
         if (result.done) {
           break
+        }
+
+        // The Readable can still contain messages from a previous assignment of this partition.
+        if (isRevoked?.(result.value)) {
+          continue
         }
 
         this.#accept(result.value as Message<Key, Value, HeaderKey, HeaderValue>)
@@ -194,18 +198,52 @@ export class MessagesProcessor<Key, Value, HeaderKey, HeaderValue> {
     }
   }
 
+  forgetRevokedPartitions (assigned: Set<string>): void {
+    for (const key of this.#tracks.keys()) {
+      if (!assigned.has(key)) {
+        this.#forgetTrack(key)
+      }
+    }
+  }
+
+  #forgetTrack (key: string): void {
+    const track = this.#tracks.get(key)
+    if (!track) {
+      return
+    }
+
+    this.#tracks.delete(key)
+    track.entries.length = 0
+    track.committable = undefined
+
+    let dropped = 0
+    for (const waiting of track.lanes.values()) {
+      dropped += waiting.length
+    }
+    track.lanes.clear()
+
+    if (dropped > 0) {
+      this.#pending -= dropped
+      this.#notify()
+    }
+  }
+
   #accept (message: Message<Key, Value, HeaderKey, HeaderValue>): void {
     const key = partitionKey(message.topic, message.partition)
 
     // Buffered before its partition was revoked: the next owner starts from the committed offset
     if (!this.#isAssigned(message.topic, message.partition)) {
-      this.#tracks.delete(key)
+      this.#forgetTrack(key)
       return
     }
 
     let track = this.#tracks.get(key)
     if (!track) {
-      track = { entries: [], head: 0 }
+      track = {
+        entries: [],
+        head: 0,
+        lanes: new Map()
+      }
       this.#tracks.set(key, track)
     }
 
@@ -223,7 +261,7 @@ export class MessagesProcessor<Key, Value, HeaderKey, HeaderValue> {
       message,
       key,
       track,
-      lane: this.#laneOf(key, message),
+      lane: this.#laneOf(message),
       done: false
     }
 
@@ -233,12 +271,12 @@ export class MessagesProcessor<Key, Value, HeaderKey, HeaderValue> {
     if (typeof entry.lane === 'undefined') {
       this.#runnable.push(entry)
     } else {
-      const waiting = this.#lanes.get(entry.lane)
+      const waiting = track.lanes.get(entry.lane)
 
       if (waiting) {
         waiting.push(entry)
       } else {
-        this.#lanes.set(entry.lane, [])
+        track.lanes.set(entry.lane, [])
         this.#runnable.push(entry)
       }
     }
@@ -255,17 +293,16 @@ export class MessagesProcessor<Key, Value, HeaderKey, HeaderValue> {
     )
   }
 
-  #laneOf (key: string, message: Message<Key, Value, HeaderKey, HeaderValue>): string | undefined {
+  #laneOf (message: Message<Key, Value, HeaderKey, HeaderValue>): string | undefined {
     if (this.#ordering === MessagesProcessOrderings.NONE) {
       return undefined
     }
 
     if (this.#ordering === MessagesProcessOrderings.PARTITION) {
-      return key
+      return ''
     }
 
-    const identity = keyIdentity(message.key)
-    return typeof identity === 'undefined' ? key : key + '\u0000' + identity
+    return keyIdentity(message.key) ?? ''
   }
 
   #pump (): void {
@@ -278,13 +315,14 @@ export class MessagesProcessor<Key, Value, HeaderKey, HeaderValue> {
       }
 
       // Revoked while it waited: it is not handled and not committed
-      if (
-        entry.track !== this.#tracks.get(entry.key) ||
-        !this.#isAssigned(entry.message.topic, entry.message.partition)
-      ) {
-        this.#tracks.delete(entry.key)
+      if (entry.track !== this.#tracks.get(entry.key)) {
         this.#pending--
-        this.#release(entry)
+        continue
+      }
+
+      if (!this.#isAssigned(entry.message.topic, entry.message.partition)) {
+        this.#forgetTrack(entry.key)
+        this.#pending--
         continue
       }
 
@@ -335,7 +373,7 @@ export class MessagesProcessor<Key, Value, HeaderKey, HeaderValue> {
     }
 
     if (!this.#isAssigned(entry.message.topic, entry.message.partition)) {
-      this.#tracks.delete(entry.key)
+      this.#forgetTrack(entry.key)
       return
     }
 
@@ -386,13 +424,17 @@ export class MessagesProcessor<Key, Value, HeaderKey, HeaderValue> {
       return
     }
 
-    const waiting = this.#lanes.get(entry.lane)!
+    const waiting = entry.track.lanes.get(entry.lane)
+    if (!waiting) {
+      return
+    }
+
     const next = waiting.shift()
 
     if (next) {
       this.#runnable.push(next)
     } else {
-      this.#lanes.delete(entry.lane)
+      entry.track.lanes.delete(entry.lane)
     }
   }
 

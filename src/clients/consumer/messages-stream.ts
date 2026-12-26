@@ -3008,7 +3008,13 @@ export class MessagesStream<
           cb(error)
         }
 
-        const result = hook(data, type, message, onHookSettled) as Promise<void>
+        let result: Promise<void>
+        try {
+          result = hook(data, type, message, onHookSettled) as Promise<void>
+        } catch (error) {
+          onHookSettled(error as Error)
+          return
+        }
 
         if (typeof result?.then === 'function') {
           result.then(() => onHookSettled(null), onHookSettled)

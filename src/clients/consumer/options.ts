@@ -265,8 +265,8 @@ export const groupIdAndOptionsSchema = {
 
 /*
   Default per-partition fetch limit, which matches the max.partition.fetch.bytes default of the Java client.
-  A larger value lets a single fetch response hold a very large amount of records, which are all decoded and
-  pushed to the stream in one synchronous pass: this blocks the event loop and raises the peak memory usage.
+  A larger value lets a single fetch response hold a very large amount of records. Their batches stay in memory as they
+  were received until they are delivered, and at most one batch of each partition is decoded at a time.
 */
 export const defaultMaxBytesPerPartition = 1_048_576 // 1 MB
 export const defaultBatchSize = 100

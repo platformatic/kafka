@@ -17,9 +17,11 @@ import {
 import { findErrorBy, ProtocolError, protocolErrors, ResponseError, UserError } from '../../errors.ts'
 import type { ConnectionPool, ConnectionPoolEventPayload } from '../../network/connection-pool.ts'
 import {
+  decodeRawRecordsBatch,
   IS_CONTROL,
   IS_LOG_APPEND_TIME,
   TimestampTypes,
+  type KafkaRecord,
   type Message,
   type MessageJSON,
   type MessageMetadata,
@@ -35,6 +37,7 @@ import {
   kHasLingeringCommits,
   kGetFetchNode,
   kInstance,
+  kLazyRecords,
   kPendingCommitTargets,
   kRefreshOffsetsAndFetch,
   kResumeFetch,
@@ -90,6 +93,20 @@ export function noopDeserializer (data?: Buffer): Buffer | undefined {
 
 // The deserializers of this package which do not read the headers of the message they are given
 const dataOnlyDeserializers = new Set<unknown>([noopDeserializer, stringDeserializer, jsonDeserializer])
+
+/*
+  Replaces each record once it is delivered, so that a handled message does not stay in memory until the rest of its
+  batch is delivered. Its offset is before any other one, so a resumed delivery skips it.
+*/
+const deliveredRecord: KafkaRecord = {
+  length: 0,
+  attributes: 0,
+  timestampDelta: 0n,
+  offsetDelta: -1,
+  key: null,
+  value: null,
+  headers: []
+}
 
 export function defaultCorruptedMessageHandler (): boolean {
   return true
@@ -312,6 +329,8 @@ export class MessagesStream<
   #partitionBackoffs: Map<string, NodeJS.Timeout>
   #pausedPartitions: Map<string, PausedTopic>
   #pendingDeserializations: number
+  // Whether batches are decoded when they are delivered, rather than all at once when a response is parsed
+  #lazyRecords: boolean
   #backoffFetchPending: boolean
   #fetchErrorTimer: NodeJS.Timeout | undefined
   #keyDeserializer: DeserializerWithHeaders<Key, HeaderKey, HeaderValue>
@@ -447,6 +466,8 @@ export class MessagesStream<
     this.#partitionBackoffs = new Map()
     this.#pausedPartitions = new Map()
     this.#pendingDeserializations = 0
+    // The before-deserialization hooks run on all the records of a response before any is delivered
+    this.#lazyRecords = !registry && !beforeDeserialization
     this.#backoffFetchPending = false
     this.#fetchErrorTimer = undefined
     this.#keyDeserializer =
@@ -1243,7 +1264,13 @@ export class MessagesStream<
 
         const inflight = { startedAt: Date.now() }
         this.#inflightNodes.set(node, inflight)
-        this.#consumer.fetch({ ...this.#options, node, topics: nodeRequests, connectionPool: this[kConnections] }, (
+        this.#consumer.fetch({
+          ...this.#options,
+          node,
+          topics: nodeRequests,
+          connectionPool: this[kConnections],
+          [kLazyRecords]: this.#lazyRecords
+        }, (
           error,
           response
         ) => {
@@ -1704,6 +1731,29 @@ export class MessagesStream<
               continue
             }
 
+            if (batch.undecodedRecords) {
+              try {
+                decodeRawRecordsBatch(batch)
+              } catch {
+                /*
+                  Fetch again from here and decode the records while the response is parsed, so that the failure is
+                  retried and reported like any other failed fetch.
+                */
+                const requestedOffset = requestedOffsets.get(key)!
+                this.#offsetsToFetch.set(
+                  key,
+                  pending?.[0]?.offset ?? (requestedOffset > firstOffset ? requestedOffset : firstOffset)
+                )
+                this.#lazyRecords = false
+
+                if (canPush) {
+                  process.nextTick(() => this.#fetch())
+                }
+
+                return false
+              }
+            }
+
             // Find the first undelivered record without rescanning the prefix on every resume.
             const requestedDelta = requestedOffsets.get(key)! - firstOffset
             let start = 0
@@ -2033,6 +2083,8 @@ export class MessagesStream<
                   consumerReceivesChannel.end.publish(diagnosticContext)
                 }
               }
+
+              batch.records[index] = deliveredRecord
             }
 
             if (roundEnded) {
@@ -2042,6 +2094,9 @@ export class MessagesStream<
             if (pausedWhileDelivering) {
               break
             }
+
+            // Every record was delivered, so the decoded batch is not needed anymore
+            batch.records = []
           }
 
           if (roundEnded) {

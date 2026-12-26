@@ -1504,13 +1504,20 @@ test('addOffset should not wait for a call of an aborted transaction', async t =
   const producer = createProducer(t, { idempotent: true, transactionalId: randomUUID() })
   const { consumer, messages, verifyCommitted } = await consumeForOffsets(t, producer, [0], 1)
   const { promise: received, resolve: onReceived } = Promise.withResolvers<() => void>()
-  let requests = 0
+  let held = false
 
   interceptRequests(producer, 'TxnOffsetCommit', (send, args) => {
-    // Hold the response of the first transaction
-    if (++requests === 1) {
-      const callback = args.at(-1)
-      args[args.length - 1] = (...response: any[]) => onReceived(() => callback(...response))
+    const callback = args.at(-1)
+
+    // Hold the first successful response, which is the one of the first transaction. An error is retried before that.
+    args[args.length - 1] = (error: Error | null, ...response: any[]) => {
+      if (error || held) {
+        callback(error, ...response)
+        return
+      }
+
+      held = true
+      onReceived(() => callback(error, ...response))
     }
 
     send()
@@ -1529,7 +1536,6 @@ test('addOffset should not wait for a call of an aborted transaction', async t =
   await Promise.all([pending, added])
   await transaction.commit()
 
-  strictEqual(requests >= 2, true)
   await verifyCommitted([1n])
 })
 

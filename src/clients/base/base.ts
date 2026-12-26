@@ -765,7 +765,7 @@ export class Base<
     if (inflights.length === 1) {
       this.emitWithDebug('client', 'performDeduplicated', operationId)
       operation((error, result) => {
-        this.#inflightDeduplications.set(operationId, [])
+        this.#inflightDeduplications.delete(operationId)
 
         for (const cb of inflights!) {
           cb(error, result)

@@ -380,8 +380,10 @@ With autocommit enabled, the offset of a skipped or continued record remains eli
 In batch mode, `CONTINUE` also skips the failed record instead of delivering it with a degraded payload.
 
 With `autocommit: false`, the error handler's `commit()` commits the failed record's offset plus one.
-If you call it after the partition was revoked, the commit resolves and the consumer emits
-`consumer:group:commit:skipped`, even if the partition has since been assigned back to the same consumer.
+You can still call it after closing the stream while the consumer continuously owns the partition.
+If the partition was revoked or the consumer lost its group membership, the commit resolves without
+sending the offset and the consumer emits `consumer:group:commit:skipped`. This also applies if the same
+consumer has since been assigned the partition again.
 
 **In batch mode, it does not wait for the pending batch to be emitted.** It can also commit earlier valid
 messages in the same partition that have not been emitted yet. If the stream closes before emitting them,

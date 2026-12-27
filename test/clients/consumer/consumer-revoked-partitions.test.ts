@@ -4,13 +4,21 @@ import { test, type TestContext } from 'node:test'
 import type { CallbackWithPromise } from '../../../src/apis/callbacks.ts'
 import type { FetchRequestTopic, FetchResponse } from '../../../src/apis/consumer/fetch-v17.ts'
 import { kConnections, kGetApi, kGetBootstrapConnection, kGetConnection } from '../../../src/clients/base/base.ts'
-import { consumerGroupHeartbeatV0, ResponseError, type Consumer, type MessagesStream } from '../../../src/index.ts'
+import { encodeConsumerProtocolAssignment } from '../../../src/clients/consumer/consumer-protocol.ts'
+import {
+  COOPERATIVE_STICKY_ASSIGNOR,
+  consumerGroupHeartbeatV0,
+  ProtocolError,
+  ResponseError,
+  type Consumer,
+  type MessagesStream
+} from '../../../src/index.ts'
 import type { RecordsBatch } from '../../../src/protocol/records.ts'
 import type { DeserializationErrorContext } from '../../../src/clients/consumer/types.ts'
 import { createConsumer, mockConnectionPoolGet, mockMetadata, mockMethod, waitFor } from '../../helpers.ts'
 
-// These tests drive a real Consumer (KIP-848 consumer group protocol) and a real MessagesStream.
-// Only the network is mocked: the coordinator answers heartbeats with the assignment chosen by the test,
+// These tests drive a real Consumer and a real MessagesStream.
+// Only the network is mocked: the coordinator returns the assignment chosen by the test,
 // and the partition leader serves records from a fixed log.
 
 const topic = 'test-topic'
@@ -75,11 +83,16 @@ function createFetchResponse (partitions: Map<number, bigint>, records: Map<numb
   }
 }
 
-function createGroup (t: TestContext, rebalanceTimeout: number = 6000) {
+function createGroup (
+  t: TestContext,
+  protocol: 'consumer' | 'roundrobin' | typeof COOPERATIVE_STICKY_ASSIGNOR = 'consumer',
+  rebalanceTimeout: number = 6000
+) {
   const timers = { heartbeatInterval: heartbeatIntervalMs, sessionTimeout: rebalanceTimeout, rebalanceTimeout }
   const consumer = createConsumer(t, {
     ...timers,
-    groupProtocol: 'consumer',
+    groupProtocol: protocol === 'consumer' ? 'consumer' : 'classic',
+    ...(protocol === COOPERATIVE_STICKY_ASSIGNOR && { protocols: [{ name: protocol, version: 3 }] }),
     retryDelay: 0,
     maxWaitTime: 10
   })
@@ -87,10 +100,13 @@ function createGroup (t: TestContext, rebalanceTimeout: number = 6000) {
   // What the coordinator assigns to the member on the next heartbeat, and errors to return instead
   const group = {
     consumer,
+    generation: 0,
     assignment: [0, 1] as number[] | null,
+    committedOffsets: [-1n, -1n],
     heartbeatErrors: [] as Error[],
     commitError: null as Error | null,
     fetches: [] as FetchRequest[],
+    onSync: (respond: () => void) => respond(),
     onFetch: (_request: FetchRequest): boolean => false
   }
 
@@ -116,9 +132,8 @@ function createGroup (t: TestContext, rebalanceTimeout: number = 6000) {
     return true
   })
 
-  // Nothing was ever committed for the group
   mockMethod(consumer, 'listCommittedOffsets', () => true, null, null, (_original, _options, callback) => {
-    callback(null, new Map([[topic, [-1n, -1n]]]))
+    callback(null, new Map([[topic, [...group.committedOffsets]]]))
     return true
   })
 
@@ -140,6 +155,33 @@ function createGroup (t: TestContext, rebalanceTimeout: number = 6000) {
             { version: 6 }
           )
         )
+        break
+      case 'JoinGroup':
+        callback(null, (...args: any[]) => {
+          group.generation++
+          args.at(-1)(null, {
+            memberId: consumer.memberId ?? `follower-${group.generation}`,
+            leader: 'leader',
+            generationId: group.generation,
+            protocolName: protocol,
+            members: []
+          })
+        })
+        break
+      case 'SyncGroup':
+        callback(null, (...args: any[]) => {
+          const assignment = encodeConsumerProtocolAssignment({
+            version: 0,
+            assignedPartitions: [{ topic, partitions: group.assignment! }]
+          })
+          group.onSync(() => args.at(-1)(null, { assignment }))
+        })
+        break
+      case 'Heartbeat':
+        callback(null, (...args: any[]) => args.at(-1)(group.heartbeatErrors.shift() ?? null, {}))
+        break
+      case 'LeaveGroup':
+        callback(null, (...args: any[]) => args.at(-1)(null, {}))
         break
       case 'ConsumerGroupHeartbeat':
         callback(
@@ -169,7 +211,9 @@ function createGroup (t: TestContext, rebalanceTimeout: number = 6000) {
                 memberEpoch: 1,
                 heartbeatIntervalMs,
                 // A null assignment means no change
-                assignment: group.assignment ? { topicPartitions: [{ topicId, partitions: [...group.assignment] }] } : null
+                assignment: group.assignment
+                  ? { topicPartitions: group.assignment.length ? [{ topicId, partitions: [...group.assignment] }] : [] }
+                  : null
               })
             },
             { version: 1 }
@@ -297,7 +341,7 @@ for (const outcome of ['commit', 'timeout', 'rejoin error']) {
 }
 
 async function testRevocationDrain (t: TestContext, outcome: string) {
-  const group = createGroup(t, outcome === 'timeout' ? 250 : 6000)
+  const group = createGroup(t, 'consumer', outcome === 'timeout' ? 250 : 6000)
   const { stream } = await startConsuming(group, true)
   t.after(() => stream.close())
   stream.pause()
@@ -330,22 +374,26 @@ async function testRevocationDrain (t: TestContext, outcome: string) {
   strictEqual(stream.destroyed, false)
 }
 
-for (const batch of [false, 2] as const) {
-  test(`a delayed deserialization error commit belongs to its original assignment (batch: ${batch})`, async t => {
-    const group = createGroup(t)
-    const failures: DeserializationErrorContext[][] = [[], []]
-    group.onFetch = request => {
-      if (request.partitions.get(0) !== 0n) {
-        return false
-      }
-      const records = new Map([[0, createRecordsBatch(0n, 1)]])
-      if (request.partitions.get(1) === 0n) {
-        records.set(1, createRecordsBatch(0n, 1))
-      }
-      request.respond(records)
-      return true
+function deserializationFailures (
+  t: TestContext,
+  group: ReturnType<typeof createGroup>,
+  batch: false | number,
+  onFailure?: () => void
+) {
+  const failures: DeserializationErrorContext[][] = [[], []]
+  group.onFetch = request => {
+    if (request.partitions.get(0) !== 0n) {
+      return false
     }
+    const records = new Map([[0, createRecordsBatch(0n, 1)]])
+    if (request.partitions.get(1) === 0n) {
+      records.set(1, createRecordsBatch(0n, 1))
+    }
+    request.respond(records)
+    return true
+  }
 
+  async function openStream () {
     const stream = await group.consumer.consume({
       topics: [topic],
       mode: 'committed',
@@ -359,6 +407,7 @@ for (const batch of [false, 2] as const) {
       },
       onDeserializationError (context) {
         failures[context.partition].push(context)
+        onFailure?.()
         return 'skip'
       }
     })
@@ -368,29 +417,174 @@ for (const batch of [false, 2] as const) {
       return true
     })
     stream.resume()
-    await waitFor(() => strictEqual(failures[1].length, 1))
+    return stream
+  }
 
-    group.assignment = [1]
-    await waitForAssignment(group.consumer, [1])
-    group.assignment = [0, 1]
+  const commit = t.mock.method(group.consumer, 'commit')
+  const skipped: unknown[] = []
+  group.consumer.on('consumer:group:commit:skipped', event => skipped.push(event))
+
+  async function checkReplay () {
     await waitFor(() => strictEqual(failures[0].length, 2))
-
-    // Only the new error handler can acknowledge the replay of p0 at the same offset.
     const [revoked, replay] = failures[0]
-    const [retained] = failures[1]
-    const commit = t.mock.method(group.consumer, 'commit')
-    const skipped: unknown[] = []
-    group.consumer.on('consumer:group:commit:skipped', event => skipped.push(event))
+    deepStrictEqual([revoked.offset, replay.offset], [0n, 0n])
+    const previousCommits = commit.mock.callCount()
+    const previousSkips = skipped.length
     await revoked.commit()
+    strictEqual(commit.mock.callCount(), previousCommits)
+    deepStrictEqual(skipped.slice(previousSkips), [
+      { groupId: group.consumer.groupId, generationId: group.consumer.generationId, topic, partition: 0, offset: 1n }
+    ])
+
+    await replay.commit()
+    strictEqual(commit.mock.callCount(), previousCommits + 1)
+    deepStrictEqual(commit.mock.calls[previousCommits].arguments[0].offsets, [
+      { topic, partition: 0, offset: 1n, leaderEpoch: 0 }
+    ])
+    strictEqual(skipped.length, previousSkips + 1)
+  }
+
+  return { openStream, failures, commit, skipped, checkReplay }
+}
+
+for (const batch of [false, 2] as const) {
+  for (const protocol of ['consumer', COOPERATIVE_STICKY_ASSIGNOR] as const) {
+    test(`a delayed deserialization error commit belongs to its original assignment (${protocol}, batch: ${batch})`, async t => {
+      const group = createGroup(t, protocol)
+      const { openStream, failures, commit, skipped, checkReplay } = deserializationFailures(t, group, batch)
+      await openStream()
+      await waitFor(() => strictEqual(failures[1].length, 1))
+      const [retained] = failures[1]
+
+      for (const partitions of [[1], [0, 1]]) {
+        group.assignment = partitions
+        if (protocol === COOPERATIVE_STICKY_ASSIGNOR) {
+          group.heartbeatErrors.push(new ProtocolError('REBALANCE_IN_PROGRESS'))
+        }
+        await waitForAssignment(group.consumer, partitions)
+      }
+
+      await retained.commit()
+      strictEqual(commit.mock.callCount(), 1)
+      deepStrictEqual(commit.mock.calls[0].arguments[0].offsets, [{ topic, partition: 1, offset: 1n, leaderEpoch: 0 }])
+      strictEqual(skipped.length, 0)
+      await checkReplay()
+    })
+  }
+
+  test(`losing classic membership invalidates saved deserialization commits (batch: ${batch})`, async t => {
+    const group = createGroup(t, 'roundrobin')
+    group.committedOffsets = [0n, 0n]
+    const { openStream, failures, checkReplay } = deserializationFailures(t, group, batch)
+    await openStream()
+    await waitFor(() => strictEqual(failures[0].length, 1))
+    strictEqual(group.consumer.memberId, 'follower-1')
+
+    group.heartbeatErrors.push(new ProtocolError('UNKNOWN_MEMBER_ID'))
+    await checkReplay()
+    strictEqual(group.consumer.memberId, 'follower-2')
+    strictEqual(group.consumer.generationId, 2)
+  })
+
+  for (const [protocol, reason] of [
+    ['roundrobin', 'UNKNOWN_MEMBER_ID'],
+    ['roundrobin', 'REBALANCE_IN_PROGRESS'],
+    [COOPERATIVE_STICKY_ASSIGNOR, 'FENCED_INSTANCE_ID']
+  ] as const) {
+    test(`skip error commits from a late Fetch during ${reason} (batch: ${batch})`, { timeout: 5000 }, async t => {
+      const group = createGroup(t, protocol)
+      group.committedOffsets = [0n, 0n]
+      if (reason === 'FENCED_INSTANCE_ID') {
+        group.consumer.groupInstanceId = 'static-member'
+      }
+      const { openStream, failures, commit, skipped, checkReplay } = deserializationFailures(t, group, batch)
+      const fetch = Promise.withResolvers<FetchRequest>()
+      const sync = Promise.withResolvers<() => void>()
+      const respond = group.onFetch
+      group.onFetch = request => {
+        group.onFetch = respond
+        fetch.resolve(request)
+        return true
+      }
+      await openStream()
+      const held = await fetch.promise
+      group.onSync = sync.resolve
+      group.heartbeatErrors.push(new ProtocolError(reason))
+      const finishSync = await sync.promise
+
+      // The error still reaches the handler. Its commit must neither queue now nor work after SyncGroup.
+      held.respond(new Map([[0, createRecordsBatch(0n, 1)]]))
+      const immediate = failures[0][0].commit()
+      finishSync()
+      await immediate
+      strictEqual(commit.mock.callCount(), 0)
+      deepStrictEqual(skipped, [
+        { groupId: group.consumer.groupId, generationId: group.consumer.generationId, topic, partition: 0, offset: 1n }
+      ])
+      await checkReplay()
+    })
+  }
+
+  test(`a rejoin from an error handler invalidates commits for the same Fetch (batch: ${batch})`, { timeout: 5000 }, async t => {
+    const group = createGroup(t, 'roundrobin')
+    group.committedOffsets = [0n, 0n]
+    const sync = Promise.withResolvers<() => void>()
+    let rejoin: Promise<string> | undefined
+    const { openStream, failures, commit, skipped, checkReplay } = deserializationFailures(t, group, batch, () => {
+      if (!rejoin) {
+        group.onSync = sync.resolve
+        rejoin = group.consumer.joinGroup()
+      }
+    })
+    await openStream()
+    const finishSync = await sync.promise
+    // p0 triggered the rejoin, then p1 failed in the same Fetch.
+    const [late] = failures[1]
+    finishSync()
+    await rejoin
+    await late.commit()
+    strictEqual(commit.mock.callCount(), 0)
+    deepStrictEqual(skipped, [
+      { groupId: group.consumer.groupId, generationId: group.consumer.generationId, topic, partition: 1, offset: 1n }
+    ])
+    await checkReplay()
+  })
+
+  test(`a fenced heartbeat listener cannot commit a stale deserialization error (batch: ${batch})`, async t => {
+    const group = createGroup(t)
+    const { openStream, failures, commit, skipped } = deserializationFailures(t, group, batch)
+    await openStream()
+    await waitFor(() => strictEqual(failures[0].length, 1))
+
+    const done = new Promise<void>(resolve => {
+      group.consumer.once('consumer:heartbeat:error', () => resolve(failures[0][0].commit()))
+    })
+    group.heartbeatErrors.push(fencedHeartbeatError())
+    await done
     strictEqual(commit.mock.callCount(), 0)
     deepStrictEqual(skipped, [
       { groupId: group.consumer.groupId, generationId: group.consumer.generationId, topic, partition: 0, offset: 1n }
     ])
+  })
 
-    await retained.commit()
-    await replay.commit()
-    strictEqual(stream.offsetsCommitted.get(`${topic}:1`), 1n)
-    strictEqual(stream.offsetsCommitted.get(`${topic}:0`), 1n)
+  test(`a closed stream's deserialization commits expire on revocation (batch: ${batch})`, async t => {
+    const group = createGroup(t)
+    const { openStream, failures, commit, skipped, checkReplay } = deserializationFailures(t, group, batch)
+    const stream = await openStream()
+    await waitFor(() => strictEqual(failures[1].length, 1))
+    await stream.close()
+
+    // Closing the stream alone does not release the consumer's partitions.
+    await failures[1][0].commit()
+    strictEqual(commit.mock.callCount(), 1)
+    deepStrictEqual(commit.mock.calls[0].arguments[0].offsets, [{ topic, partition: 1, offset: 1n, leaderEpoch: 0 }])
+    strictEqual(skipped.length, 0)
+
+    group.assignment = []
+    await waitForAssignment(group.consumer, [])
+    group.assignment = [0, 1]
+    await openStream()
+    await checkReplay()
   })
 }
 
@@ -446,6 +640,23 @@ test('should fetch a partition without committed offsets from the fallback offse
   strictEqual(received.includes('p0:3'), false)
 })
 
+function fencedHeartbeatError () {
+  return new ResponseError(
+    consumerGroupHeartbeatV0.api.key,
+    0,
+    { '/': [110, null] },
+    {
+      throttleTimeMs: 0,
+      errorCode: 110,
+      errorMessage: 'fenced',
+      memberId: '',
+      memberEpoch: 0,
+      heartbeatIntervalMs,
+      assignment: null
+    }
+  )
+}
+
 test('should fetch a partition without committed offsets from the fallback offset after a fenced member gets it back (consumer protocol)', async t => {
   const group = createGroup(t)
   const { stream, received, held } = await consumeFirstBatchAndHoldNextFetch(group)
@@ -455,22 +666,7 @@ test('should fetch a partition without committed offsets from the fallback offse
   // Hold the new assignment until the test is done with the fenced member.
   group.assignment = null
   const fenced = once(group.consumer, 'consumer:heartbeat:error')
-  group.heartbeatErrors.push(
-    new ResponseError(
-      consumerGroupHeartbeatV0.api.key,
-      0,
-      { '/': [110, null] },
-      {
-        throttleTimeMs: 0,
-        errorCode: 110,
-        errorMessage: 'fenced',
-        memberId: '',
-        memberEpoch: 0,
-        heartbeatIntervalMs,
-        assignment: null
-      }
-    )
-  )
+  group.heartbeatErrors.push(fencedHeartbeatError())
   await fenced
   deepStrictEqual(group.consumer.assignments, [])
 

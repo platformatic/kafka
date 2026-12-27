@@ -9,6 +9,7 @@ export const kPendingCommitTargets = Symbol('plt.kafka.messagesStream.pendingCom
 export const kHasLingeringCommits = Symbol('plt.kafka.messagesStream.hasLingeringCommits')
 export const kFlushLingeringCommits = Symbol('plt.kafka.messagesStream.flushLingeringCommits')
 export const kRevokingPartitions = Symbol('plt.kafka.consumer.revokingPartitions')
+export const kDeserializationAssignments = Symbol('plt.kafka.consumer.deserializationAssignments')
 export const kResumeFetch = Symbol('plt.kafka.messagesStream.resumeFetch')
 export const kUpdateCommittedOffset = Symbol('plt.kafka.messagesStream.updateCommittedOffset')
 export const kGetFetchNode = Symbol('plt.kafka.consumer.getFetchNode')

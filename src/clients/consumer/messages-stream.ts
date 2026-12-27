@@ -332,6 +332,7 @@ export class MessagesStream<
   #metricsConsumedMessages: Counter | undefined
   #corruptedMessageHandler: CorruptedMessageHandler
   #deserializationErrorHandler: DeserializationErrorHandler | undefined
+  #deserializationAssignments?: Map<string, symbol>
   #context: unknown
   #onConsumerGroupJoin: () => void
   #onBrokerDisconnect: (payload: ConnectionPoolEventPayload & { reason?: 'idle' }) => void
@@ -1864,7 +1865,7 @@ export class MessagesStream<
                   // Handlers are given a function, which is only worth creating when deserialization fails.
                   // It can explicitly commit a failed record even in batch mode.
                   const commitFailedMessage = (
-                    autocommit ? noopCallback : this.#commit.bind(this, topic, partition, offset + 1n, leaderEpoch)
+                    autocommit ? noopCallback : this.#deserializationCommitter(topic, partition, offset + 1n, leaderEpoch)
                   ) as Message['commit']
                   const context: DeserializationErrorContext = {
                     error,
@@ -2199,6 +2200,27 @@ export class MessagesStream<
 
     if (typeof previous === 'undefined' || previous < offset) {
       this.#offsetsCommitted.set(key, offset)
+    }
+  }
+
+  // A handler can save commit() until after the same partition has been revoked and assigned back.
+  // Only partitions with a deserialization failure need an identity, shared until revocation.
+  #deserializationCommitter (topic: string, partition: number, offset: bigint, leaderEpoch: number) {
+    const key = partitionKey(topic, partition)
+    this.#deserializationAssignments ??= new Map()
+    let assignment = this.#deserializationAssignments.get(key)
+    if (!assignment) {
+      assignment = Symbol(key)
+      this.#deserializationAssignments.set(key, assignment)
+    }
+
+    return (callback?: CallbackWithPromise<void>) => {
+      if (this.#deserializationAssignments?.get(key) === assignment) {
+        return this.#commit(topic, partition, offset, leaderEpoch, callback)
+      }
+
+      this.#commitSkipped(topic, partition, offset)
+      return callback ? callback(null) : Promise.resolve()
     }
   }
 
@@ -2681,6 +2703,7 @@ export class MessagesStream<
       if (!assigned.has(key)) {
         clearTimeout(this.#partitionBackoffs.get(key))
         this.#partitionBackoffs.delete(key)
+        this.#deserializationAssignments?.delete(key)
         forgotten = true
 
         // Other modes keep their positions, but their outstanding responses must still be invalidated.

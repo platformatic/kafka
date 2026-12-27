@@ -6,6 +6,7 @@ import type { FetchRequestTopic, FetchResponse } from '../../../src/apis/consume
 import { kConnections, kGetApi, kGetBootstrapConnection, kGetConnection } from '../../../src/clients/base/base.ts'
 import { consumerGroupHeartbeatV0, ResponseError, type Consumer, type MessagesStream } from '../../../src/index.ts'
 import type { RecordsBatch } from '../../../src/protocol/records.ts'
+import type { DeserializationErrorContext } from '../../../src/clients/consumer/types.ts'
 import { createConsumer, mockConnectionPoolGet, mockMetadata, mockMethod, waitFor } from '../../helpers.ts'
 
 // These tests drive a real Consumer (KIP-848 consumer group protocol) and a real MessagesStream.
@@ -327,6 +328,70 @@ async function testRevocationDrain (t: TestContext, outcome: string) {
   }
   await waitForAssignment(group.consumer, [1])
   strictEqual(stream.destroyed, false)
+}
+
+for (const batch of [false, 2] as const) {
+  test(`a delayed deserialization error commit belongs to its original assignment (batch: ${batch})`, async t => {
+    const group = createGroup(t)
+    const failures: DeserializationErrorContext[][] = [[], []]
+    group.onFetch = request => {
+      if (request.partitions.get(0) !== 0n) {
+        return false
+      }
+      const records = new Map([[0, createRecordsBatch(0n, 1)]])
+      if (request.partitions.get(1) === 0n) {
+        records.set(1, createRecordsBatch(0n, 1))
+      }
+      request.respond(records)
+      return true
+    }
+
+    const stream = await group.consumer.consume({
+      topics: [topic],
+      mode: 'committed',
+      fallbackMode: 'earliest',
+      autocommit: false,
+      batch,
+      deserializers: {
+        value () {
+          throw new Error('Invalid record')
+        }
+      },
+      onDeserializationError (context) {
+        failures[context.partition].push(context)
+        return 'skip'
+      }
+    })
+    t.after(() => stream.close())
+    mockConnectionPoolGet(stream[kConnections], () => true, null, null, (_original, broker, callback) => {
+      callback(null, { instanceId: broker.nodeId, send () {} })
+      return true
+    })
+    stream.resume()
+    await waitFor(() => strictEqual(failures[1].length, 1))
+
+    group.assignment = [1]
+    await waitForAssignment(group.consumer, [1])
+    group.assignment = [0, 1]
+    await waitFor(() => strictEqual(failures[0].length, 2))
+
+    // Only the new error handler can acknowledge the replay of p0 at the same offset.
+    const [revoked, replay] = failures[0]
+    const [retained] = failures[1]
+    const commit = t.mock.method(group.consumer, 'commit')
+    const skipped: unknown[] = []
+    group.consumer.on('consumer:group:commit:skipped', event => skipped.push(event))
+    await revoked.commit()
+    strictEqual(commit.mock.callCount(), 0)
+    deepStrictEqual(skipped, [
+      { groupId: group.consumer.groupId, generationId: group.consumer.generationId, topic, partition: 0, offset: 1n }
+    ])
+
+    await retained.commit()
+    await replay.commit()
+    strictEqual(stream.offsetsCommitted.get(`${topic}:1`), 1n)
+    strictEqual(stream.offsetsCommitted.get(`${topic}:0`), 1n)
+  })
 }
 
 test('a superseding heartbeat restarts fetches for a retained partition during the drain', async t => {

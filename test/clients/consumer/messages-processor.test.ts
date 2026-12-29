@@ -1,9 +1,11 @@
 import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { EventEmitter } from 'node:events'
 import { test, type TestContext } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { setFlagsFromString } from 'node:v8'
 import { runInNewContext } from 'node:vm'
+import { kCreateConnectionPool } from '../../../src/clients/base/base.ts'
 import {
   type ClientDiagnosticEvent,
   type CommitOptions,
@@ -15,7 +17,7 @@ import {
   type DiagnosticContext,
   type Message,
   type MessagesProcessOptions,
-  type MessagesStream,
+  MessagesStream,
   MessagesStreamFallbackModes,
   MessagesStreamModes,
   sleep,
@@ -24,6 +26,7 @@ import {
   UserError
 } from '../../../src/index.ts'
 import { MessagesProcessor } from '../../../src/clients/consumer/messages-processor.ts'
+import { kForgetRevokedPartitions } from '../../../src/symbols.ts'
 import {
   createConsumer,
   createGroupId,
@@ -894,4 +897,144 @@ test('process should publish its consumer and stream on the diagnostic channel',
 
   strictEqual(handled?.value, '0')
   verifyTracingChannel()
+})
+
+function createProcessStream (partitions: number[] = [0]) {
+  const consumer = Object.assign(new EventEmitter(), {
+    assignments: [{ topic: 'topic', partitions }],
+    isActive: () => true,
+    isConnected: () => true,
+    [kCreateConnectionPool]: () => ({
+      close (callback: (error: Error | null) => void) {
+        callback(null)
+      }
+    })
+  }) as unknown as Consumer<string, string, string, string>
+
+  const stream = new MessagesStream<string, string, string, string>(consumer, {
+    topics: ['topic'],
+    mode: MessagesStreamModes.MANUAL,
+    offsets: partitions.map(partition => ({ topic: 'topic', partition, offset: 0n })),
+    autocommit: false
+  })
+  stream._construct = callback => callback()
+  stream._read = () => {}
+
+  const committed: string[] = []
+  function push (offset: bigint, partition = 0, commit?: (callback: (error?: Error) => void) => void) {
+    stream.push({
+      topic: 'topic',
+      partition,
+      offset,
+      key: 'same',
+      commit (callback: (error?: Error) => void) {
+        committed.push(`${partition}:${offset}`)
+        if (commit) {
+          commit(callback)
+        } else {
+          process.nextTick(callback)
+        }
+      }
+    })
+  }
+
+  function reassign () {
+    consumer.assignments = [{ topic: 'topic', partitions: partitions.filter(partition => partition !== 0) }]
+    stream[kForgetRevokedPartitions]()
+    consumer.assignments = [{ topic: 'topic', partitions }]
+    stream[kForgetRevokedPartitions]()
+  }
+
+  return { stream, committed, push, reassign }
+}
+
+test('process should forget revoked partition tracks before stale handlers finish', { timeout: 5_000 }, async () => {
+  const { stream, committed, push, reassign } = createProcessStream()
+  const old = Promise.withResolvers<void>()
+  const processing = stream.process(message => message.offset === 0n ? old.promise : undefined, {
+    concurrency: 2,
+    ordering: 'none'
+  })
+
+  push(0n)
+  await setImmediate()
+  reassign()
+  push(10n)
+  await setImmediate()
+
+  // The new assignment can commit before the old handler finishes.
+  deepStrictEqual(committed, ['0:10'])
+  old.resolve()
+  stream.push(null)
+  await processing
+  deepStrictEqual(committed, ['0:10'])
+})
+
+for (const ordering of ['key', 'partition'] as const) {
+  test(`process should isolate lanes across reassignment (${ordering})`, { timeout: 5_000 }, async () => {
+    const { stream, committed, push, reassign } = createProcessStream()
+    const started: bigint[] = []
+    const old = Promise.withResolvers<void>()
+    const current = Promise.withResolvers<void>()
+    const processing = stream.process(async message => {
+      started.push(message.offset)
+      if (message.offset === 0n) await old.promise
+      if (message.offset === 10n) await current.promise
+    }, { concurrency: 3, ordering })
+
+    push(0n)
+    push(1n)
+    await setImmediate()
+    deepStrictEqual(started, [0n])
+    reassign()
+    push(10n)
+    push(11n)
+    await setImmediate()
+    deepStrictEqual(started, [0n, 10n])
+
+    // Completing the old handler must neither start offset 1 nor release offset 11 early.
+    old.resolve()
+    await setImmediate()
+    deepStrictEqual(started, [0n, 10n])
+    current.resolve()
+    stream.push(null)
+    await processing
+    deepStrictEqual(started, [0n, 10n, 11n])
+    deepStrictEqual(committed, ['0:10', '0:11'])
+  })
+}
+
+test('process should ignore a failed commit from before revocation after reassignment', { timeout: 5_000 }, async () => {
+  const { stream, push, reassign } = createProcessStream()
+  const started = Promise.withResolvers<(error?: Error) => void>()
+  const processing = stream.process(() => {})
+  push(0n, 0, started.resolve)
+  const finish = await started.promise
+  reassign()
+  finish(new Error('stale commit'))
+  stream.push(null)
+  await processing
+})
+
+test('process should keep a reassigned track when skipping stale runnable entries', { timeout: 5_000 }, async () => {
+  const { stream, committed, push, reassign } = createProcessStream([0, 1])
+  const handled: string[] = []
+  const gate = Promise.withResolvers<void>()
+  const processing = stream.process(async message => {
+    if (message.partition === 1) await gate.promise
+    handled.push(`${message.partition}:${message.offset}`)
+  }, { concurrency: 1, ordering: 'none' })
+
+  // Partition 1 occupies the only slot. Both assignments of partition 0 queue behind it.
+  push(0n, 1)
+  push(0n)
+  await setImmediate()
+  reassign()
+  push(10n)
+  await setImmediate()
+  gate.resolve()
+  stream.push(null)
+  await processing
+  deepStrictEqual(handled, ['1:0', '0:10'])
+  deepStrictEqual(committed, ['1:0', '0:10'])
 })

@@ -3,8 +3,9 @@ import { once } from 'node:events'
 import { test, type TestContext } from 'node:test'
 import type { CallbackWithPromise } from '../../../src/apis/callbacks.ts'
 import type { FetchRequestTopic, FetchResponse } from '../../../src/apis/consumer/fetch-v17.ts'
+import type { OffsetCommitRequestTopic } from '../../../src/apis/consumer/offset-commit-v9.ts'
 import { kConnections, kGetApi, kGetBootstrapConnection, kGetConnection } from '../../../src/clients/base/base.ts'
-import { consumerGroupHeartbeatV0, ResponseError, type Consumer, type MessagesStream } from '../../../src/index.ts'
+import { consumerGroupHeartbeatV0, ProtocolError, ResponseError, type Consumer, type MessagesStream } from '../../../src/index.ts'
 import type { RecordsBatch } from '../../../src/protocol/records.ts'
 import { createConsumer, mockConnectionPoolGet, mockMetadata, mockMethod, waitFor } from '../../helpers.ts'
 
@@ -89,6 +90,8 @@ function createGroup (t: TestContext, rebalanceTimeout: number = 6000) {
     assignment: [0, 1] as number[] | null,
     heartbeatErrors: [] as Error[],
     commitError: null as Error | null,
+    onCommitLookup: undefined as ((resume: () => void) => void) | undefined,
+    onCommit: undefined as ((topics: OffsetCommitRequestTopic[], callback: CallbackWithPromise<unknown>) => void) | undefined,
     fetches: [] as FetchRequest[],
     onFetch: (_request: FetchRequest): boolean => false
   }
@@ -209,9 +212,22 @@ function createGroup (t: TestContext, rebalanceTimeout: number = 6000) {
           }
         )
         break
-      case 'OffsetCommit':
-        callback(null, (...args: unknown[]) => (args.at(-1) as CallbackWithPromise<unknown>)(group.commitError, {}))
+      case 'OffsetCommit': {
+        const send = (...args: unknown[]) => {
+          const finish = args.at(-1) as CallbackWithPromise<unknown>
+          if (group.onCommit) {
+            group.onCommit(args.at(-2) as OffsetCommitRequestTopic[], finish)
+          } else {
+            finish(group.commitError, {})
+          }
+        }
+        if (group.onCommitLookup) {
+          group.onCommitLookup(() => callback(null, send))
+        } else {
+          callback(null, send)
+        }
         break
+      }
       default:
         callback(new Error(`Unexpected API ${name}`))
     }
@@ -222,12 +238,13 @@ function createGroup (t: TestContext, rebalanceTimeout: number = 6000) {
   return group
 }
 
-async function startConsuming (group: ReturnType<typeof createGroup>, waitForPendingCommitsOnRebalance: boolean = false) {
+async function createStream (group: ReturnType<typeof createGroup>, waitForPendingCommitsOnRebalance = false, commitLinger = 0) {
   const stream = (await group.consumer.consume({
     topics: [topic],
     mode: 'committed',
     fallbackMode: 'earliest',
     autocommit: false,
+    commitLinger,
     waitForPendingCommitsOnRebalance
   })) as MessagesStream<Buffer, Buffer, Buffer, Buffer>
 
@@ -236,6 +253,11 @@ async function startConsuming (group: ReturnType<typeof createGroup>, waitForPen
     return true
   })
 
+  return stream
+}
+
+async function startConsuming (group: ReturnType<typeof createGroup>, waitForPendingCommitsOnRebalance: boolean = false) {
+  const stream = await createStream(group, waitForPendingCommitsOnRebalance)
   const received: string[] = []
   stream.on('data', message => received.push(`p${message.partition}:${message.offset}`))
 
@@ -439,3 +461,71 @@ test('should not skip records of a partition which stays assigned when another p
     Array.from({ length: Number(offset) }, (_, i) => `p0:${i}`)
   )
 })
+
+for (const { code, keepOne, duringRetry } of [
+  { code: 'STALE_MEMBER_EPOCH', keepOne: false },
+  { code: 'STALE_MEMBER_EPOCH', keepOne: true },
+  { code: 'NOT_COORDINATOR', keepOne: false },
+  { code: 'NOT_COORDINATOR', keepOne: true },
+  { code: 'NOT_COORDINATOR', keepOne: false, duringRetry: true },
+  { code: 'NOT_COORDINATOR', keepOne: true, duringRetry: true }
+]) {
+  const timing = duringRetry ? 'during retry' : 'before error'
+  const scenario = `${code}, revoke ${timing}, keep one: ${keepOne}`
+  test(`process retries only continuously assigned partitions (${scenario})`, { timeout: 5000 }, async t => {
+    const group = createGroup(t, 250)
+    const partitions = keepOne ? [0, 1] : [0]
+    const requests: number[][] = []
+    const first = Promise.withResolvers<CallbackWithPromise<unknown>>()
+    group.onCommit = (topics, finish) => {
+      requests.push(topics[0].partitions.map(partition => partition.partitionIndex))
+      if (requests.length === 1) {
+        first.resolve(finish)
+      } else {
+        finish(null, {})
+      }
+    }
+    group.onFetch = request => {
+      group.onFetch = () => false
+      request.respond(new Map(partitions.map(partition => [partition, createRecordsBatch(0n, 1)])))
+      return true
+    }
+
+    // Linger until the revocation flushes both partitions in the same request.
+    const stream = await createStream(group, false, 60000)
+    t.after(() => stream.close())
+    const processing = stream.process(() => {})
+    await waitFor(() => strictEqual(stream.offsetsToCommit.size, partitions.length))
+    group.assignment = [1]
+    const finish = await first.promise
+    const flushed = once(stream, 'autocommit')
+    const { apiCode } = new ProtocolError(code)
+    const error = new ResponseError(8, 9, { 'topics.0.partitions.0': [apiCode, null] }, {})
+    let retries = 0
+    group.consumer.on('client:performWithRetry:retry', operation => {
+      if (operation === 'commit') retries++
+    })
+
+    let resume = () => finish(error)
+    if (duringRetry) {
+      // Hold the retry at API lookup until p0 has been revoked and assigned back.
+      const lookup = Promise.withResolvers<() => void>()
+      group.onCommitLookup = lookup.resolve
+      finish(error)
+      resume = await lookup.promise
+    }
+
+    await waitForAssignment(group.consumer, [1])
+    group.assignment = [0, 1]
+    await waitForAssignment(group.consumer, [0, 1])
+    resume()
+
+    const [result] = await flushed
+    strictEqual(retries, code === 'NOT_COORDINATOR' && (keepOne || duringRetry) ? 1 : 0)
+    strictEqual(result, keepOne ? null : error)
+    deepStrictEqual(requests, keepOne ? [[0, 1], [1]] : [[0]])
+    strictEqual(stream.destroyed, false)
+    await stream.close()
+    await processing
+  })
+}

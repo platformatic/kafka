@@ -1,6 +1,8 @@
 import { deepStrictEqual, ok, rejects, strictEqual } from 'node:assert'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { test } from 'node:test'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import * as Prometheus from 'prom-client'
 import type { Callback } from '../../../src/apis/definitions.ts'
 import type { ProduceResponse } from '../../../src/apis/producer/produce-v11.ts'
@@ -2092,6 +2094,44 @@ test('send should not make two waiting requests wait for each other', async t =>
       ]
     ]
   )
+})
+
+test('send should not retain the messages which are already produced', async t => {
+  setFlagsFromString('--expose-gc')
+  const gc = runInNewContext('gc') as () => void
+
+  // Not the advertised address, so that a send is what opens the connection to the leader
+  const bootstrapBrokers = kafkaBootstrapServers.map(broker => broker.replace('localhost', '127.0.0.1'))
+  const producer = createProducer(t, { idempotent: true, bootstrapBrokers })
+  const testTopic = await createTopic(t, true)
+
+  // Nothing is sent to the brokers, as other tests set quotas on them while this one runs
+  mockAPI(producer[kConnections], produceV11.api.key, null, null, (_original, ...args) => {
+    const callback = args.at(-1) as ProduceApiCallback
+    setImmediate(() => callback(null, createProduceResponse(testTopic, 0)))
+    return true
+  })
+
+  const total = 200
+  const produced: WeakRef<Buffer>[] = []
+
+  const produce = async () => {
+    while (produced.length < total) {
+      const value = Buffer.from('value')
+      produced.push(new WeakRef(value))
+      await producer.send({ messages: [{ topic: testTopic, value }] })
+    }
+  }
+
+  // There is always a send waiting for the other one
+  await Promise.all([produce(), produce()])
+
+  // A WeakRef keeps its target until the end of the job which created it
+  await sleep(0)
+  gc()
+
+  const retained = produced.filter(reference => reference.deref()).length
+  ok(retained < total * 0.1, `${retained} of the ${total} messages are still retained`)
 })
 
 test('send should fail all the calls which shared a request', async t => {

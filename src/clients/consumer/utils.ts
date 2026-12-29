@@ -1,5 +1,20 @@
 import type { FetchResponse } from '../../apis/consumer/fetch-v17.ts'
 import { findErrorBy, ResponseError } from '../../errors.ts'
+import type { CommitOptions, CommitOptionsPartition } from './types.ts'
+
+// Only streams create these requests. A caller's CommitOptions is never filtered.
+// A partition that comes back during a retry belongs to a different assignment.
+export class StreamCommit implements CommitOptions {
+  offsets: CommitOptionsPartition[]
+
+  constructor (offsets: CommitOptionsPartition[]) {
+    this.offsets = offsets
+  }
+
+  forgetRevokedPartitions (assigned: Set<string>): void {
+    this.offsets = this.offsets.filter(({ topic, partition }) => assigned.has(partitionKey(topic, partition)))
+  }
+}
 
 export function recoverableFetchResponse (error: Error | null): FetchResponse | undefined {
   const latest = findErrorBy<ResponseError>(error, 'code', ResponseError.code, { latestAttempt: true })

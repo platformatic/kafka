@@ -156,7 +156,7 @@ import {
   type OffsetsWithTimestamps,
   type PreferredReadReplica
 } from './types.ts'
-import { nextFetchEpoch, partitionKey, recoverableFetchResponse } from './utils.ts'
+import { nextFetchEpoch, partitionKey, recoverableFetchResponse, StreamCommit } from './utils.ts'
 import {
   commitOptionsValidator,
   consumeOptionsValidator,
@@ -599,7 +599,12 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     consumerCommitsChannel.traceCallback(
       this.#commit,
       1,
-      createDiagnosticContext({ client: this, operation: 'commit', options }),
+      createDiagnosticContext({
+        client: this,
+        operation: 'commit',
+        // Keep the original offsets in the trace even if a rebalance trims the request.
+        options: options instanceof StreamCommit ? { offsets: options.offsets } : options
+      }),
       this,
       options,
       callback
@@ -1406,35 +1411,48 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     })
   }
 
-  #commit (options: CommitOptions, callback: CallbackWithPromise<void>, rejoinAttempts: number = 0): void {
+  #commit (
+    options: CommitOptions,
+    callback: CallbackWithPromise<void>,
+    rejoinAttempts: number = 0,
+    retryError: Error | null = null
+  ): void {
     let sent: MembershipSnapshot | undefined
 
     this.#performGroupOperation<OffsetCommitResponse>(
       'commit',
       (connection, groupCallback) => {
-        const topics = new Map<string, OffsetCommitRequestTopic>()
-
-        for (const { topic, partition, offset, leaderEpoch } of options.offsets) {
-          let topicOffsets = topics.get(topic)
-          if (!topicOffsets) {
-            topicOffsets = { name: topic, partitions: [] }
-            topics.set(topic, topicOffsets)
-          }
-
-          topicOffsets.partitions.push({
-            partitionIndex: partition,
-            committedOffset: offset,
-            committedLeaderEpoch: leaderEpoch,
-            committedMetadata: null
-          })
-        }
-
         this[kGetApi]<OffsetCommitRequest, OffsetCommitResponse>('OffsetCommit', (error, api) => {
           if (error) {
             groupCallback(error)
             return
           }
 
+          // A rejoin or coordinator lookup may outlive the assignment that issued this commit.
+          if (options instanceof StreamCommit && options.offsets.length === 0) {
+            groupCallback(null)
+            return
+          }
+
+          const topics = new Map<string, OffsetCommitRequestTopic>()
+
+          for (const { topic, partition, offset, leaderEpoch } of options.offsets) {
+            let topicOffsets = topics.get(topic)
+            if (!topicOffsets) {
+              topicOffsets = { name: topic, partitions: [] }
+              topics.set(topic, topicOffsets)
+            }
+
+            topicOffsets.partitions.push({
+              partitionIndex: partition,
+              committedOffset: offset,
+              committedLeaderEpoch: leaderEpoch,
+              committedMetadata: null
+            })
+          }
+
+          // Once a retry goes on the wire its response supersedes the previous failure.
+          retryError = null
           sent = { memberId: this.memberId, generationId: this.generationId }
           api!(
             connection,
@@ -1448,6 +1466,12 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         })
       },
       error => {
+        // A revocation during backoff or API lookup can skip the send after a failed attempt.
+        if ((error || retryError) && options instanceof StreamCommit && options.offsets.length === 0) {
+          callback(error ?? retryError)
+          return
+        }
+
         if (error && this[kRevokingPartitions] && findErrorBy(error, 'needsRejoin', true)) {
           this.#finishDrain?.()
           callback(error)
@@ -1472,7 +1496,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
               return
             }
 
-            this.#commit(options, callback, rejoinAttempts + 1)
+            this.#commit(options, callback, rejoinAttempts + 1, error)
           })
           return
         }
@@ -1500,7 +1524,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
               return
             }
 
-            this.#commit(options, callback, rejoinAttempts + 1)
+            this.#commit(options, callback, rejoinAttempts + 1, error)
           })
           return
         }
@@ -1523,6 +1547,10 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         }
 
         callback(error)
+      },
+      error => {
+        retryError = error
+        return options instanceof StreamCommit && options.offsets.length === 0
       }
     )
   }
@@ -3290,7 +3318,8 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   #performGroupOperation<ReturnType> (
     operationId: string,
     operation: (connection: Connection, callback: CallbackWithPromise<ReturnType>) => void,
-    callback: CallbackWithPromise<ReturnType>
+    callback: CallbackWithPromise<ReturnType>,
+    shouldSkipRetry?: (error: Error) => boolean
   ): void | Promise<ReturnType> {
     this[kPerformWithRetry]<ReturnType>(
       operationId,
@@ -3346,6 +3375,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       // Join retries own the loading deadline; generic request retries must not overrun it.
       error =>
         this[kClosed] ||
+        shouldSkipRetry?.(error) ||
         ((operationId === 'joinGroup' || operationId === 'syncGroup') &&
           !!findErrorBy(error, 'apiId', 'COORDINATOR_LOAD_IN_PROGRESS'))
     )

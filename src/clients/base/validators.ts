@@ -10,6 +10,7 @@ const pattern4 = new RegExp("^\\S+$", "u");
 const pattern5 = new RegExp("^(0|[1-9][0-9]*)$", "u");
 const pattern7 = new RegExp(".+", "u");
 const func1 = Object.prototype.hasOwnProperty;
+const emptyObj0 = Object.create(null);
 
 function validate20(data, {instancePath="", parentData, parentDataProperty, rootData=data, dynamicAnchors={}}={}){
 let vErrors = null;
@@ -1244,7 +1245,7 @@ let valid19 = false;
 let passing8 = null;
 const _errs107 = errors;
 if(data33 && typeof data33 == "object" && !Array.isArray(data33)){
-var props0 = {};
+var props0 = Object.create(emptyObj0);
 for(const key4 in data33){
 if(pattern7.test(key4)){
 if(typeof data33[key4] !== "string"){

@@ -258,6 +258,8 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   #metricsProducedMessages: Counter | undefined
   #coordinatorId: number | undefined
   #transaction: Transaction<Key, Value, HeaderKey, HeaderValue> | undefined
+  // For each member of a group and partition, the last offset added to the current transaction
+  #transactionOffsets: Map<string, bigint>
   #useTransactionsV2: boolean | undefined
   #streams: Set<ProducerStream<Key, Value, HeaderKey, HeaderValue>>
   #linger: number
@@ -314,6 +316,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
     this.#partitionsRoundRobin = new NumericMap()
     this.#sequences = new NumericMap()
+    this.#transactionOffsets = new Map()
     this.#keySerializer = serializers?.key ?? (noopSerializer as Serializer<Key>)
     this.#valueSerializer = serializers?.value ?? (noopSerializer as Serializer<Value>)
     this.#headerKeySerializer = serializers?.headerKey ?? (noopSerializer as Serializer<HeaderKey>)
@@ -662,6 +665,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     }
 
     this.#transaction = new Transaction(this)
+    this.#transactionOffsets = new Map()
 
     producerTransactionsChannel.traceCallback(
       this.#transaction[kTransactionPrepare],
@@ -895,7 +899,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     }
 
     this[kPerformDeduplicated](
-      'addPartitionsToTransaction',
+      `addPartitionsToTransaction-${transactionId}:${JSON.stringify(transactions)}`,
       deduplicateCallback => {
         this[kPerformWithRetry]<void>(
           'addPartitionsToTransaction',
@@ -909,6 +913,10 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
               this[kGetApi]<AddPartitionsToTxnRequest, AddOffsetsToTxnResponse>('AddPartitionsToTxn', (error, api) => {
                 if (error) {
                   retryCallback(this.#handleError(error))
+                  return
+                }
+
+                if (!this.#isCurrentTransaction(transactionId, retryCallback)) {
                   return
                 }
 
@@ -955,7 +963,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     }
 
     this[kPerformDeduplicated](
-      'addOffsetsToTransaction',
+      `addOffsetsToTransaction-${transactionId}:${groupId}`,
       deduplicateCallback => {
         this[kPerformWithRetry]<void>(
           'addOffsetsToTransaction',
@@ -969,6 +977,10 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
               this[kGetApi]<AddOffsetsToTxnRequest, AddOffsetsToTxnResponse>('AddOffsetsToTxn', (error, api) => {
                 if (error) {
                   retryCallback(this.#handleError(error))
+                  return
+                }
+
+                if (!this.#isCurrentTransaction(transactionId, retryCallback)) {
                   return
                 }
 
@@ -1012,8 +1024,13 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       return
     }
 
+    const { groupId, generationId, memberId, coordinatorId } = message.metadata.consumer as MessageConsumerMetadata
+    const offsets = this.#transactionOffsets
+    const offsetKey = `${groupId}:${generationId}:${memberId}:${message.topic}:${message.partition}`
+    offsets.set(offsetKey, message.offset)
+
     this[kPerformDeduplicated](
-      'commit',
+      `commit-${transactionId}:${offsetKey}:${message.offset}`,
       deduplicateCallback => {
         this[kPerformWithRetry]<void>(
           'commit',
@@ -1023,9 +1040,6 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                 retryCallback(error)
                 return
               }
-
-              const { groupId, generationId, memberId, coordinatorId } = message.metadata
-                .consumer as MessageConsumerMetadata
 
               this[kGetConnection](metadata!.brokers.get(coordinatorId)!, (error, connection) => {
                 if (error) {
@@ -1040,6 +1054,10 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                   }
 
                   const { topic, partition } = message
+
+                  if (!this.#isCurrentTransaction(transactionId, retryCallback)) {
+                    return
+                  }
 
                   api!(
                     connection!,
@@ -1056,7 +1074,8 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
                         partitions: [
                           {
                             partitionIndex: message.partition!,
-                            committedOffset: message.offset! + 1n,
+                            // A retry can run after a newer offset was sent, and it must not bring the old one back
+                            committedOffset: offsets.get(offsetKey)! + 1n,
                             committedLeaderEpoch: metadata!.topics.get(topic)!.partitions[partition].leaderEpoch
                           }
                         ]
@@ -1089,7 +1108,7 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
     }
 
     this[kPerformDeduplicated](
-      'endTransaction',
+      `endTransaction-${transactionId}`,
       deduplicateCallback => {
         this[kPerformWithRetry]<void>(
           'endTransaction',
@@ -1103,6 +1122,10 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
               this[kGetApi]<EndTxnRequest, EndTxnResponse>('EndTxn', (error, api) => {
                 if (error) {
                   retryCallback(this.#handleError(error))
+                  return
+                }
+
+                if (!this.#isCurrentTransaction(transactionId, retryCallback)) {
                   return
                 }
 
@@ -2650,6 +2673,16 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         callback(null, connection)
       })
     })
+  }
+
+  // An attempt can start or get its connection after its transaction ended, and it must not be sent as part of the next one
+  #isCurrentTransaction (transactionId: number, callback: (error: Error) => void): boolean {
+    if (transactionId === this.#transaction?.[kInstance]) {
+      return true
+    }
+
+    callback(new UserError('The transaction ended before the request was sent.'))
+    return false
   }
 
   #handleFencingError (error: Error): void {

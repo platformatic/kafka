@@ -1,4 +1,4 @@
-import { deepStrictEqual, match, ok, strictEqual, throws } from 'node:assert'
+import { deepStrictEqual, match, ok, rejects, strictEqual, throws } from 'node:assert'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
@@ -11,6 +11,7 @@ import { MultipleErrors, NetworkError, TimeoutError, UserError } from '../../src
 import {
   type DeserializationErrorContext,
   DeserializationErrorActions,
+  type Message,
   MessagesStreamModes,
   noopDeserializer,
   SchemaValidationError,
@@ -2107,4 +2108,138 @@ test('still destroys the stream on Schema Registry failures without an error han
 
   const error = await Array.fromAsync(stream).catch((error: Error) => error)
   ok(error instanceof Error)
+})
+
+// Any schema ID works, as the fake registry always answers with an Avro string schema
+const avroHello = Buffer.from([0, 0, 0, 0, 1, 10, ...Buffer.from('hello')])
+const avroWorld = Buffer.from([0, 0, 0, 0, 1, 10, ...Buffer.from('world')])
+
+test('getSchemaId validates the length of the value', () => {
+  const registry = new ConfluentSchemaRegistry({ url: 'http://127.0.0.1:1' })
+
+  strictEqual(registry.getSchemaId(null, 'value'), undefined)
+  strictEqual(registry.getSchemaId(Buffer.alloc(0), 'value'), undefined)
+
+  for (let length = 1; length < 5; length++) {
+    throws(() => registry.getSchemaId(Buffer.alloc(length), 'value'), {
+      code: 'PLT_KFK_USER',
+      message: `A value of length ${length} is too short to contain a schema ID.`
+    })
+    strictEqual(registry.getSchemaId(Buffer.alloc(length), 'key'), undefined)
+  }
+
+  strictEqual(registry.getSchemaId(Buffer.from([0, 0, 0, 0, 1]), 'value'), 1)
+
+  // The first byte is not checked
+  strictEqual(registry.getSchemaId(Buffer.from([1, 0, 0, 0, 1]), 'value'), 1)
+})
+
+type StringMessage = Message<string, string, string, string>
+
+// Every way to read a stream, each committing what it has read
+const streamReaders: Record<string, (stream: any, onMessage: (message: StringMessage) => void) => Promise<void>> = {
+  async 'for await' (stream, onMessage) {
+    for await (const message of stream) {
+      onMessage(message)
+      await message.commit()
+    }
+  },
+  async 'data events' (stream, onMessage) {
+    const commits: Promise<void>[] = []
+    stream.on('data', (message: StringMessage) => {
+      onMessage(message)
+      commits.push(message.commit() as Promise<void>)
+    })
+    await once(stream, 'end')
+    await Promise.all(commits)
+  },
+  async 'process()' (stream, onMessage) {
+    await stream.process(onMessage)
+  },
+  async batches (stream, onMessage) {
+    for await (const batch of stream) {
+      batch.messages.forEach(onMessage)
+      await batch.commit()
+    }
+  }
+}
+
+for (const [name, read] of Object.entries(streamReaders)) {
+  test(`skips only the values which are too short to contain a schema ID - ${name}`, async t => {
+    const topic = await createTopic(t, true)
+    const { url } = await createFakeRegistry(t)
+    const producer = createProducer(t)
+    const values = [avroHello, Buffer.from([0]), Buffer.alloc(0), undefined, Buffer.from([0, 0, 0, 1]), avroWorld]
+    await producer.send({ messages: values.map(value => ({ topic, value })) })
+
+    const groupId = `test-consumer-group-${randomUUID()}`
+    const registry = new ConfluentSchemaRegistry<string, string, string, string>({ url })
+    const failures: DeserializationErrorContext[] = []
+    const received: [bigint, unknown][] = []
+
+    const consumer = createConsumer(t, { registry, groupId })
+    const stream = await consumer.consume({
+      topics: [topic],
+      maxFetches: 1,
+      autocommit: false,
+      mode: MessagesStreamModes.EARLIEST,
+      ...(name === 'batches' && { batch: 10 }),
+      onDeserializationError (context) {
+        failures.push(context)
+        return DeserializationErrorActions.SKIP
+      }
+    })
+
+    await read(stream, message => {
+      received.push([message.offset, message.value])
+    })
+
+    deepStrictEqual(received, [
+      [0n, 'hello'],
+      [2n, Buffer.alloc(0)],
+      [3n, Buffer.alloc(0)],
+      [5n, 'world']
+    ])
+    deepStrictEqual(
+      failures.map(({ offset, payloadType, error }) => [offset, payloadType, (error as UserError).code]),
+      [
+        [1n, 'value', 'PLT_KFK_USER'],
+        [4n, 'value', 'PLT_KFK_USER']
+      ]
+    )
+
+    const committed = await consumer.listCommittedOffsets({ topics: [{ topic, partitions: [0] }] })
+    deepStrictEqual(committed.get(topic), [6n])
+  })
+}
+
+test('destroys the stream when a value is too short to contain a schema ID and there is no error handler', async t => {
+  const topic = await createTopic(t, true)
+  const { url } = await createFakeRegistry(t)
+  const producer = createProducer(t)
+  await producer.send({ messages: [{ topic, value: Buffer.from([0]) }] })
+
+  const consumer = createConsumer(t, { registry: new ConfluentSchemaRegistry({ url }) })
+  const stream = await consumer.consume({ topics: [topic], maxFetches: 1, mode: MessagesStreamModes.EARLIEST })
+
+  await rejects(Array.fromAsync(stream), {
+    code: 'PLT_KFK_USER',
+    message: 'A value of length 1 is too short to contain a schema ID.'
+  })
+})
+
+test('consumes the empty value written by the registry serializers for a message without a value', async t => {
+  const topic = await createTopic(t, true)
+  const { url } = await createFakeRegistry(t)
+  const registry = new ConfluentSchemaRegistry<string, string, string, string>({ url })
+  const producer = createProducer(t, { registry })
+  await producer.send({ messages: [{ topic, key: 'key' }] })
+
+  const consumer = createConsumer(t, { registry })
+  const stream = await consumer.consume({ topics: [topic], maxFetches: 1, mode: MessagesStreamModes.EARLIEST })
+  const messages = await Array.fromAsync(stream)
+
+  strictEqual(messages.length, 1)
+  strictEqual(messages[0].key, 'key')
+  deepStrictEqual(messages[0].value, Buffer.alloc(0))
 })

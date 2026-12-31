@@ -354,6 +354,15 @@ export class ConfluentSchemaRegistry<
         return undefined
       }
 
+      // Empty values have no schema ID and are deserialized as they are
+      if (message.length === 0) {
+        return undefined
+      }
+
+      if (message.length < 5) {
+        throw new UserError(`A value of length ${message.length} is too short to contain a schema ID.`)
+      }
+
       return message.readInt32BE(1)
     }
 

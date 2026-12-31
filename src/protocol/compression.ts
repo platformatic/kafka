@@ -4,15 +4,19 @@ import zlib from 'node:zlib'
 import { UnsupportedCompressionError } from '../errors.ts'
 
 const { gzip, zstdCompressSync, zstdDecompressSync, gzipSync, gunzipSync } = zlib
+const { gunzip, zstdDecompress } = zlib
 
 export type SyncCompressionPhase = (data: Buffer | DynamicBuffer) => Buffer
 export type AsyncCompressionPhase = (data: Buffer | DynamicBuffer) => Promise<Buffer>
 export type CompressionOperation = (data: Buffer) => Buffer
+export type CallbackCompressionPhase = (data: Buffer, callback: (error: Error | null, result?: Buffer) => void) => void
 
 export interface CompressionAlgorithmSpecification {
   compress?: AsyncCompressionPhase
   compressSync: SyncCompressionPhase
   decompressSync: SyncCompressionPhase
+  // Decompresses on the libuv thread pool, see the asyncDecompression option of the consumer
+  decompress?: CallbackCompressionPhase
   bitmask: number
   available?: boolean
 }
@@ -45,6 +49,45 @@ function gzipAsync (data: Buffer | DynamicBuffer): Promise<Buffer> {
   })
 
   return promise
+}
+
+/*
+  Node.js returns to the main thread after each chunk of output, and with the default chunk of 16 KB a batch of 1 MB
+  still costs the main thread a quarter to a half of what decompressing it synchronously costs. So the chunk is sized
+  to hold the whole output: gzip records its size, otherwise it is estimated from the compressed size.
+*/
+const MIN_DECOMPRESSION_CHUNK = 64 * 1024
+const MAX_DECOMPRESSION_CHUNK = 8 * 1024 * 1024
+const ESTIMATED_COMPRESSION_RATIO = 4
+
+// The last four bytes of a gzip member are the size of its content, modulo 2^32
+function gzipContentSize (data: Buffer): number {
+  return data.length >= 18 ? data.readUInt32LE(data.length - 4) : 0
+}
+
+function decompressAsync (
+  operation: typeof gunzip,
+  data: Buffer,
+  expectedSize: number,
+  callback: (error: Error | null, result?: Buffer) => void
+): void {
+  // One byte more than the output, otherwise a full chunk makes Node.js allocate another one before it can end
+  const size = (expectedSize || data.length * ESTIMATED_COMPRESSION_RATIO) + 1
+  const chunkSize = Math.min(Math.max(size, MIN_DECOMPRESSION_CHUNK), MAX_DECOMPRESSION_CHUNK)
+
+  operation(data, { chunkSize }, (error, result) => {
+    if (error) {
+      callback(error)
+      return
+    }
+
+    // The output keeps its whole chunk alive, so it is copied when the estimate left most of the chunk unused
+    if (result.buffer.byteLength - result.byteLength > result.byteLength >> 2) {
+      result = Buffer.copyBytesFrom(result)
+    }
+
+    callback(null, result)
+  })
 }
 
 const snappyCompressSync: CompressionOperation = snappyCompress
@@ -101,6 +144,9 @@ export const compressionsAlgorithms = {
     decompressSync (data: Buffer | DynamicBuffer): Buffer {
       return gunzipSync(ensureBuffer(data)) as Buffer
     },
+    decompress (data: Buffer, callback: (error: Error | null, result?: Buffer) => void): void {
+      decompressAsync(gunzip, data, gzipContentSize(data), callback)
+    },
     bitmask: 1,
     available: true
   },
@@ -140,6 +186,15 @@ export const compressionsAlgorithms = {
       }
 
       return zstdDecompressSync(ensureBuffer(data))
+    },
+    /* c8 ignore next 8 - Tests are only run on Node.js versions that support zstd */
+    decompress (data: Buffer, callback: (error: Error | null, result?: Buffer) => void): void {
+      if (!zstdDecompress) {
+        callback(new UnsupportedCompressionError('zstd is not supported in the current Node.js version'))
+        return
+      }
+
+      decompressAsync(zstdDecompress as typeof gunzip, data, 0, callback)
     },
     bitmask: 4,
     available: typeof zstdCompressSync === 'function'

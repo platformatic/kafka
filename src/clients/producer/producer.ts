@@ -2147,6 +2147,9 @@ export class Producer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
           this.#startOrderedSend(waiter)
         }
       }
+
+      // The first send on a connection is retained until it closes, and would retain all the ones after it
+      operation.waiters = undefined
     }
 
     this.#notifySends(operation.messages, operation.sends, error, result)

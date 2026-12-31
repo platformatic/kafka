@@ -181,6 +181,34 @@ function bindToResource<Argument, ReturnType> (
   return arg => resource.runInAsyncScope(fn, undefined, arg)
 }
 
+// Completing a task of a queue starts the next one. If that completes right away as well, it would run inside the
+// previous one and a long queue would overflow the stack, so it waits here for the previous one to return.
+function createCompletionRunner (): (completion: () => void) => void {
+  const completions: (() => void)[] = []
+  let running = false
+
+  return completion => {
+    completions.push(completion)
+
+    if (running) {
+      return
+    }
+
+    running = true
+
+    try {
+      // This also runs the completions which are added in the meantime
+      let next: (() => void) | undefined
+      while ((next = completions.shift())) {
+        next()
+      }
+    } finally {
+      completions.length = 0
+      running = false
+    }
+  }
+}
+
 /*
   Returns the buffers to write to the socket for a request.
 
@@ -312,6 +340,8 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
   #afterDrainRequests: PendingRequest[]
   #payloadQueue: fastq.queue<(callback: CallbackWithPromise<void>) => void>
   #requestsQueue: fastq.queue<(callback: CallbackWithPromise<any>) => void>
+  #completePayload = createCompletionRunner()
+  #completeRequest = createCompletionRunner()
   #inflightRequests: Map<number, PendingRequest>
   #responseBuffer: DynamicBuffer
   #responseReader: Reader
@@ -750,7 +780,12 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
         const completePayloadQueue = (): void => {
           if (!payloadQueueCompleted) {
             payloadQueueCompleted = true
-            payloadQueueCallback(null)
+
+            if (this.#payloadQueue.length() > 0) {
+              this.#completePayload(() => payloadQueueCallback(null))
+            } else {
+              payloadQueueCallback(null)
+            }
           }
         }
 
@@ -1014,7 +1049,8 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
         this.#status !== ConnectionStatuses.AUTHENTICATING &&
         this.#status !== ConnectionStatuses.REAUTHENTICATING
       ) {
-        request.callback(this.#fatalError ?? new NetworkError('Connection closed', this.#brokerProperties), undefined)
+        const error = this.#fatalError ?? new NetworkError('Connection closed', this.#brokerProperties)
+        this.#completeRequest(() => request.runInAsyncScope(request.callback, undefined, error, undefined))
         return false
       }
 
@@ -1052,7 +1088,7 @@ export class Connection extends TypedEventEmitter<ConnectionEvents> {
       }
 
       if (request.noResponse) {
-        request.callback(null, canWrite)
+        this.#completeRequest(() => request.runInAsyncScope(request.callback, undefined, null, canWrite))
       }
 
       loggers.protocol('Sending request.', {

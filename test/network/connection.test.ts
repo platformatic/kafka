@@ -2642,6 +2642,102 @@ test('Connection should fail requests with response started while closing a conn
   strictEqual(connection.status, ConnectionStatuses.CLOSED)
 })
 
+// Without the fix each of these requests runs inside the previous one and the stack overflows after about 1000 of them
+const longQueue = 10_000
+
+test('Connection should fail all the requests of a long queue when the connection closes', async t => {
+  const { server, port } = await createServer(t)
+  const connection = new Connection('test-client')
+  t.after(() => connection.close())
+
+  server.on('connection', socket => {
+    socket.on('error', () => {})
+    socket.once('data', () => socket.destroy())
+  })
+
+  await connection.connect('localhost', port)
+
+  const results = await Promise.allSettled(Array.from({ length: longQueue }, () => sendDummyRequest(connection, false)))
+
+  for (const result of results) {
+    strictEqual((result as PromiseRejectedResult).reason?.message, 'Connection closed')
+  }
+})
+
+test('Connection.close should fail all the queued requests before calling the callback', async t => {
+  const { port } = await createServer(t)
+  const connection = new Connection('test-client')
+  await connection.connect('localhost', port)
+
+  let failed = 0
+  for (let i = 0; i < 100; i++) {
+    connection.send(
+      0,
+      0,
+      () => Writer.create().appendInt32(42),
+      () => {},
+      false,
+      false,
+      () => {
+        failed++
+      }
+    )
+  }
+
+  const { promise, resolve } = Promise.withResolvers<number>()
+  connection.close(() => resolve(failed))
+  strictEqual(await promise, 100)
+})
+
+test('Connection should send a long queue of requests without a response', { timeout: 10_000 }, async t => {
+  const { server, port } = await createServer(t)
+  const connection = new Connection('test-client', { maxInflights: 1 })
+  t.after(() => connection.close())
+
+  // The first request keeps the others in the queue until its response is received
+  server.on('connection', socket => {
+    socket.once('data', (data: Buffer) => {
+      respondToRequests(socket, data)
+      socket.resume()
+    })
+  })
+
+  await connection.connect('localhost', port)
+
+  await Promise.all([
+    sendDummyRequest(connection, false),
+    ...Array.from({ length: longQueue }, () => sendDummyRequest(connection, true))
+  ])
+  strictEqual(connection.status, ConnectionStatuses.CONNECTED)
+})
+
+test('Connection should send a long queue of requests after an asynchronous payload', { timeout: 10_000 }, async t => {
+  const { server, port } = await createServer(t)
+  const connection = new Connection('test-client')
+  t.after(() => connection.close())
+  server.on('connection', socket => socket.resume())
+
+  await connection.connect('localhost', port)
+
+  const { promise, resolve, reject } = Promise.withResolvers<void>()
+  connection.send(
+    0,
+    0,
+    async () => {
+      const writer = Writer.create().appendInt32(42)
+      writer.context.noResponse = true
+      return writer
+    },
+    () => {},
+    false,
+    false,
+    error => (error ? reject(error) : resolve())
+  )
+
+  await Promise.all([promise, ...Array.from({ length: longQueue }, () => sendDummyRequest(connection, true))])
+  strictEqual(connection.status, ConnectionStatuses.CONNECTED)
+})
+
 // Answers every request frame with an empty response carrying the same correlation id
 function respondToRequests (socket: Socket, data: Buffer): void {
   let offset = 0

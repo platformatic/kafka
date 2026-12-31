@@ -22,7 +22,7 @@ importers:
         version: 1.0.0(ajv@8.21.0)
       avsc:
         specifier: ^5.7.9
-        version: 5.7.9
+        version: 5.7.10
       debug:
         specifier: ^4.4.3
         version: 4.4.3(supports-color@8.1.1)
@@ -1066,8 +1066,8 @@ packages:
     resolution: {integrity: sha512-wvUjBtSGN7+7SjNpq/9M2Tg350UZD3q62IFZLbRAR1bSMlCo1ZaeW+BJ+D090e4hIIZLBcTDWe4Mh4jvUDajzQ==}
     engines: {node: '>= 0.4'}
 
-  avsc@5.7.9:
-    resolution: {integrity: sha512-yOA4wFeI7ET3v32Di/sUybQ+ttP20JHSW3mxLuNGeO0uD6PPcvLrIQXSvy/rhJOWU5JrYh7U4OHplWMmtAtjMg==}
+  avsc@5.7.10:
+    resolution: {integrity: sha512-lYAGVXQZLFf4V0L8/Smzd950GYLbNjC9yHA7UhD20hCiFzjyfUFvgABeP2kEOL0rVIVv2JD3Wywkb+HLcxBzbg==}
     engines: {node: '>=0.11'}
 
   b4a@1.9.1:
@@ -3672,7 +3672,7 @@ snapshots:
     dependencies:
       possible-typed-array-names: 1.1.0
 
-  avsc@5.7.9: {}
+  avsc@5.7.10: {}
 
   b4a@1.9.1: {}
 

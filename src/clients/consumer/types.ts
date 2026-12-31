@@ -5,6 +5,7 @@ import { type GroupProtocols } from '../../apis/enumerations.ts'
 import { type ConnectionPool } from '../../network/connection-pool.ts'
 import { type KafkaRecord, type Message, type MessageJSON } from '../../protocol/records.ts'
 import { type SchemaRegistry } from '../../registries/abstract.ts'
+import { type kLazyRecords } from '../../symbols.ts'
 import { type BaseOptions, type ClusterMetadata, type TopicWithPartitionAndOffset } from '../base/types.ts'
 import { type BeforeDeserializationHook, type BeforeHookPayloadType, type Deserializers } from '../serde.ts'
 
@@ -261,6 +262,8 @@ export type FetchOptions<Key, Value, HeaderKey, HeaderValue> = Pick<
   topics: FetchRequestTopic[]
   connectionPool?: ConnectionPool
   rawRecords?: boolean
+  // Used by MessagesStream, which decodes the batches when it delivers them
+  [kLazyRecords]?: boolean
 }
 
 export interface CommitOptionsPartition extends TopicWithPartitionAndOffset {

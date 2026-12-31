@@ -1,4 +1,4 @@
-import { strictEqual } from 'node:assert'
+import { ok, strictEqual } from 'node:assert'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { MessagesStreamModes } from '../../src/index.ts'
@@ -6,6 +6,7 @@ import {
   assertResourceStability,
   collectMessages,
   createRegressionConsumer,
+  createRegressionProducer,
   createRegressionTopic,
   createResourceSampler,
   produceJsonMessages,
@@ -45,4 +46,32 @@ test('regression: resource sampler captures stable memory during sustained consu
 
   strictEqual(messages.length, total)
   assertResourceStability(samples)
+})
+
+test('regression: a large compressed response is not decoded before it is read', { timeout: 60_000 }, async t => {
+  // 40 MB of values which are a few hundred KB once compressed, so that a single fetch returns all of them
+  const batches = 40
+  const batchSize = 1000
+  const topic = await createRegressionTopic(t, 1)
+  const producer = createRegressionProducer(t, { compression: 'gzip' })
+  const value = 'x'.repeat(1024)
+  for (let i = 0; i < batches; i++) {
+    await producer.send({ messages: Array.from({ length: batchSize }, () => ({ topic, value })) })
+  }
+
+  const consumer = createRegressionConsumer(t)
+  const stream = await consumer.consume({ topics: [topic], mode: MessagesStreamModes.EARLIEST, autocommit: false })
+  const before = process.memoryUsage().arrayBuffers
+  const iterator = stream[Symbol.asyncIterator]()
+  await iterator.next()
+  const grown = process.memoryUsage().arrayBuffers - before
+
+  ok(grown < 10 * 1024 * 1024, `Reading one message grew the buffers by ${grown} bytes`)
+
+  let count = 1
+  while (count < batches * batchSize) {
+    await iterator.next()
+    count++
+  }
+  await iterator.return!()
 })

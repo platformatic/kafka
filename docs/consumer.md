@@ -244,6 +244,8 @@ leaving the gained partitions without a position. This applies to both group pro
 
 For `consume()`, `maxBytesPerPartition` controls the per-partition fetch limit used by the created `MessagesStream`. If omitted, it uses the consumer constructor `maxBytesPerPartition`; if that is also omitted, it uses 1MB or the effective `maxBytes` value for the `consume()` call, whichever is lower.
 
+`maxBytes` and `maxBytesPerPartition` limit what the broker sends, so for compressed topics they count compressed bytes. The record batches of a response are kept as they were received, and each one is decompressed and decoded when its first message is delivered to the stream. The partitions of a response take turns, so the decoded records in memory are about one batch for each partition of the response, plus `highWaterMark` messages: large batches need more memory than small ones. With a schema registry or a `beforeDeserialization` hook, all the batches of a response are decoded as soon as it is received.
+
 Larger values reduce the number of fetch round trips and can increase throughput when records are small, at the cost of higher memory usage and longer pauses of the event loop while each response is decoded.
 
 ### Autocommit and processing guarantees

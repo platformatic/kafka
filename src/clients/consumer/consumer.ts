@@ -75,6 +75,7 @@ import { IS_CONTROL, IS_TRANSACTIONAL } from '../../protocol/records.ts'
 import { Writer } from '../../protocol/writer.ts'
 import {
   kAutocommit,
+  kDeserializationAssignments,
   kFlushLingeringCommits,
   kHasLingeringCommits,
   kPendingCommitTargets,
@@ -205,7 +206,9 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   ConsumerOptions<Key, Value, HeaderKey, HeaderValue>,
   ConsumerEvents
 > {
-  [kRevokingPartitions]?: Set<string>
+  [kRevokingPartitions]?: Set<string>;
+  // Saved commits outlive their stream. Undefined is lazy, null blocks new tokens until the next assignment.
+  [kDeserializationAssignments]?: Map<string, symbol> | null
   groupId: string
   groupInstanceId: string | null
   generationId: number
@@ -2100,10 +2103,19 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
         if (error) {
           this.#cancelHeartbeat()
+          const fenced = (error as any).response?.errorCode === protocolErrors.FENCED_MEMBER_EPOCH.code
+          // A heartbeat error listener can call a saved commit synchronously.
+          if (
+            fenced ||
+            findErrorBy(error, 'apiId', 'FENCED_MEMBER_EPOCH') ||
+            findErrorBy(error, 'apiId', 'UNKNOWN_MEMBER_ID') ||
+            findErrorBy(error, 'apiId', 'FENCED_INSTANCE_ID')
+          ) {
+            this[kDeserializationAssignments] = null
+          }
           this.emitWithDebug('consumer:heartbeat', 'error', { error })
           this.#trackHeartbeatStall(options, error)
 
-          const fenced = (error as any).response?.errorCode === protocolErrors.FENCED_MEMBER_EPOCH.code
           if (fenced) {
             this.#assignments = []
             this.#setAssignments([])
@@ -2130,12 +2142,15 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
         this.#resetHeartbeatStall()
 
         this.#memberEpoch = response!.memberEpoch
+        if (this.#memberEpoch > 0 && this[kDeserializationAssignments] === null) {
+          this[kDeserializationAssignments] = undefined
+        }
 
         if (response!.memberId) {
           const changed = this.memberId !== response!.memberId
           this.memberId = response!.memberId
           if (changed) {
-            this.memberId = response!.memberId
+            this[kDeserializationAssignments] = null
             this.#consumerGroupHeartbeat(options, () => {})
             this.emitWithDebug('consumer:heartbeat', 'end')
             callback(null)
@@ -2712,6 +2727,11 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
     this.#cancelHeartbeat()
 
+    // After the eager drain, a late Fetch can still reach an error handler before SyncGroup.
+    if (!this.#isCooperativeProtocol()) {
+      this[kDeserializationAssignments] = null
+    }
+
     this.#createJoinGroupProtocols(options, (error, protocols) => {
       if (error) {
         this.#retryJoinGroup(options, callback, attempt, attemptErrors, error, deadline)
@@ -2870,6 +2890,7 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
 
     // A failed recovery ends this membership episode. Only a successful sync re-arms it.
     this.#membershipEstablished = false
+    this[kDeserializationAssignments] = null
     this.#finishDrain?.()
     this[kRevokingPartitions] = undefined
     this.emitWithDebug('consumer', 'group:lost', {
@@ -3639,6 +3660,14 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
       this.emitWithDebug('consumer', 'group:rebalance', { groupId: this.groupId })
     }
 
+    if (
+      protocolError.unknownMemberId ||
+      protocolError.fencedInstanceId ||
+      protocolError.apiId === 'ILLEGAL_GENERATION'
+    ) {
+      this[kDeserializationAssignments] = null
+    }
+
     // A cooperative member which lost its membership or generation no longer owns anything:
     // clear the assignments so the next JoinGroup advertises an empty ownedPartitions set
     // instead of re-claiming partitions the group has already reassigned elsewhere.
@@ -3734,6 +3763,19 @@ export class Consumer<Key = Buffer, Value = Buffer, HeaderKey = Buffer, HeaderVa
   #setAssignments (assignments: GroupAssignment[] | null): void {
     this.#finishDrain?.()
     this[kRevokingPartitions] = undefined
+
+    // Closed streams no longer receive revocations, but their saved commits can still be called.
+    const tokens = this[kDeserializationAssignments]
+    if (tokens === null && assignments?.length) {
+      this[kDeserializationAssignments] = undefined
+    } else if (tokens?.size) {
+      for (const { topic, partitions } of this.#diffGroupAssignments(this.assignments ?? [], assignments ?? [])) {
+        for (const partition of partitions) {
+          tokens.delete(partitionKey(topic, partition))
+        }
+      }
+    }
+
     this.assignments = assignments
     this.#syncPreferredReadReplicas()
 

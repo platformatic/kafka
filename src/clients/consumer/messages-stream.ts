@@ -28,6 +28,7 @@ import {
 import { runAsyncSeries } from '../../registries/abstract.ts'
 import {
   kAutocommit,
+  kDeserializationAssignments,
   kDeserializationError,
   kFlushLingeringCommits,
   kForgetRevokedPartitions,
@@ -1045,6 +1046,7 @@ export class MessagesStream<
     this.#deletedTopics.add(topic)
     for (const key of this.#offsetsToFetch.keys()) {
       if (key.startsWith(`${topic}:`)) {
+        this.#consumer[kDeserializationAssignments]?.delete(key)
         this.#offsetsToFetch.delete(key)
         this.#offsetsCommitted.delete(key)
         this.#partitionsEpochs.delete(key)
@@ -1880,7 +1882,9 @@ export class MessagesStream<
                   // Handlers are given a function, which is only worth creating when deserialization fails.
                   // It can explicitly commit a failed record even in batch mode.
                   const commitFailedMessage = (
-                    autocommit ? noopCallback : this.#commit.bind(this, topic, partition, offset + 1n, leaderEpoch)
+                    autocommit
+                      ? noopCallback
+                      : this.#deserializationCommitter(topic, partition, offset + 1n, leaderEpoch, offsetsEpoch)
                   ) as Message['commit']
                   const context: DeserializationErrorContext = {
                     error,
@@ -2218,6 +2222,31 @@ export class MessagesStream<
 
     if (typeof previous === 'undefined' || previous < offset) {
       this.#offsetsCommitted.set(key, offset)
+    }
+  }
+
+  // A handler can save commit() until after the same partition has been revoked and assigned back.
+  // Only partitions with a deserialization failure need an identity, shared until revocation.
+  #deserializationCommitter (topic: string, partition: number, offset: bigint, leaderEpoch: number, offsetsEpoch: number) {
+    const key = partitionKey(topic, partition)
+    let assignment: symbol | undefined
+    // A rejoin can start inside a deserializer. Never bind an old response to the next assignment.
+    if (offsetsEpoch === this.#offsetsEpoch && this.#consumer[kDeserializationAssignments] !== null) {
+      const tokens = (this.#consumer[kDeserializationAssignments] ??= new Map<string, symbol>())
+      assignment = tokens.get(key)
+      if (!assignment) {
+        assignment = Symbol(key)
+        tokens.set(key, assignment)
+      }
+    }
+
+    return (callback?: CallbackWithPromise<void>) => {
+      if (assignment && this.#consumer[kDeserializationAssignments]?.get(key) === assignment) {
+        return this.#commit(topic, partition, offset, leaderEpoch, callback)
+      }
+
+      this.#commitSkipped(topic, partition, offset)
+      return callback ? callback(null) : Promise.resolve()
     }
   }
 
